@@ -16,7 +16,7 @@ pnpm lint && bash scripts/lint-forbidden.sh
 
 # 4. Run tests with JUnit report
 mkdir -p "$NEXCORE_ACCEPTANCE_DIR/phase-0"
-pnpm test --reporter=junit --outputFile="$NEXCORE_ACCEPTANCE_DIR/phase-0/junit.xml"
+pnpm test -- --reporter=junit --outputFile="$NEXCORE_ACCEPTANCE_DIR/phase-0/junit.xml"
 
 # 5. CLI ping JSON
 pnpm --silent nexcore system.ping --json | grep -q '"ok":true'
