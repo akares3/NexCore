@@ -1,0 +1,10 @@
+flowchart TD
+  CLI["CLI: nexcore system.ping --json"] --> DA["defineAction Registry (packages/core)"]
+  MCP["Localhost MCP HTTP Server (127.0.0.1 Bearer Auth)"] --> DA
+  DA -->|--dry-run| ROLL["Rollback Preview (0 Audit Rows)"]
+  DA -->|Live Tx| TX["SQLite BEGIN IMMEDIATE (node:sqlite WAL + FK=ON)"]
+  TX --> AUD["audit_logs (idempotency_key + deduplicated_of_audit_id)"]
+  TX --> OUT["event_outbox (sequence_num + Crash Recovery)"]
+  TX --> DDL["61 Tables + 16 Triggers + Seeds (packages/database)"]
+  DDL --> GUARD["Boot Guard: 35 account system_role checks"]
+  GATE["Acceptance Gate C.0 (13 Checks)"] --> RES["acceptance-result.json"]

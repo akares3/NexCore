@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.turbo/
+coverage/
+*.db
+*.db-wal
+*.db-shm
+.obsidian/
+Sage/
+nexcore_master_plan_v2_1.md
+nexcore_master_plan_v2_2.md
+nexcore_master_plan_v2_4.md
+.DS_Store
+Thumbs.db

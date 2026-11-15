@@ -1,0 +1,26 @@
+{
+  "version": "2.5",
+  "phases": {
+    "0": {
+      "name": "Bootstrap, Core Tables Migration & Harness",
+      "tests": [
+        {
+          "test_id": "P0-T01",
+          "description": "system.ping JSON response, PRAGMA foreign_keys=ON enforcement, 61 tables, 16 triggers, seeds, and 35-role boot guard"
+        },
+        {
+          "test_id": "P0-T02",
+          "description": "system.ping --dry-run leaves audit_logs empty while live execution inserts +1 audit row"
+        },
+        {
+          "test_id": "P0-T03",
+          "description": "Idempotency key deduplication returns deduplicated:false then deduplicated:true with deduplicated_of_audit_id"
+        },
+        {
+          "test_id": "P0-T04",
+          "description": "Crash recovery injection points before-commit (rollback) and after-commit-before-outbox (durable commit + recovery)"
+        }
+      ]
+    }
+  }
+}

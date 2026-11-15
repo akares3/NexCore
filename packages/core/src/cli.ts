@@ -1,0 +1,142 @@
+import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { applySchemaAndSeeds, openDatabase, verifyBootGuard } from '@nexcore/database';
+import { executeRegisteredAction } from './define-action.js';
+import { startMcpServer } from './mcp-server.js';
+import './actions/system-ping.js';
+
+interface ParsedCliArgs {
+  positional: string[];
+  flags: Record<string, string | boolean>;
+}
+
+function parseCliArgs(argv: string[]): ParsedCliArgs {
+  const positional: string[] = [];
+  const flags: Record<string, string | boolean> = {};
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (!arg) continue;
+    if (arg.startsWith('--')) {
+      const eqIdx = arg.indexOf('=');
+      if (eqIdx !== -1) {
+        const key = arg.slice(2, eqIdx);
+        const val = arg.slice(eqIdx + 1);
+        flags[key] = val;
+      } else {
+        const key = arg.slice(2);
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith('--')) {
+          flags[key] = next;
+          i += 1;
+        } else {
+          flags[key] = true;
+        }
+      }
+    } else {
+      positional.push(arg);
+    }
+  }
+
+  return { positional, flags };
+}
+
+function ensureInitializedDatabase() {
+  const db = openDatabase();
+  const versionRow = db.prepare('PRAGMA user_version;').get() as { user_version: number } | undefined;
+  const userVersion = versionRow ? versionRow.user_version : 0;
+  if (userVersion < 1) {
+    applySchemaAndSeeds(db);
+  } else {
+    verifyBootGuard(db);
+  }
+  return db;
+}
+
+export async function runCli(argv: string[]): Promise<number> {
+  const { positional, flags } = parseCliArgs(argv);
+  const command = positional[0];
+
+  if (command === 'mcp' && positional[1] === 'serve') {
+    const host = typeof flags['host'] === 'string' ? flags['host'] : '127.0.0.1';
+    const portRaw = typeof flags['port'] === 'string' ? flags['port'] : '3100';
+    const port = Number.parseInt(portRaw, 10);
+    const token = typeof flags['token'] === 'string' ? flags['token'] : process.env['NEXCORE_MCP_TOKEN'] ?? '';
+
+    if (!Number.isInteger(port) || port <= 0) {
+      console.error(`Invalid --port: ${portRaw}`);
+      return 1;
+    }
+    if (!token) {
+      console.error('Missing --token for mcp serve');
+      return 1;
+    }
+
+    const db = ensureInitializedDatabase();
+    const server = await startMcpServer({
+      host,
+      port,
+      token,
+      db,
+      watchParentPid: true,
+    });
+
+    const shutdown = () => {
+      server.closeAllConnections?.();
+      server.close(() => {
+        db.close();
+        process.exit(0);
+      });
+    };
+
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+    return 0;
+  }
+
+  if (!command) {
+    console.error('Usage: nexcore <action> [--json] [--dry-run] [--idempotency-key=<key>] | nexcore mcp serve');
+    return 1;
+  }
+
+  const db = ensureInitializedDatabase();
+  try {
+    const dryRun = flags['dry-run'] === true;
+    const idempotencyKey =
+      typeof flags['idempotency-key'] === 'string' ? flags['idempotency-key'] : undefined;
+    const inputPayload: Record<string, unknown> = {};
+    if (typeof flags['message'] === 'string') {
+      inputPayload['message'] = flags['message'];
+    }
+
+    const result = executeRegisteredAction(command, inputPayload, {
+      db,
+      actorType: 'system',
+      dryRun,
+      idempotencyKey,
+    });
+
+    console.log(JSON.stringify(result));
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
+const isEntrypoint =
+  process.argv[1] !== undefined &&
+  pathToFileURL(fs.realpathSync(process.argv[1])).href === import.meta.url;
+
+if (isEntrypoint) {
+  runCli(process.argv.slice(2))
+    .then((code) => {
+      const isMcpServe = process.argv[2] === 'mcp' && process.argv[3] === 'serve';
+      if (!isMcpServe) {
+        process.exit(code);
+      }
+    })
+    .catch((err: unknown) => {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    });
+}

@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export NEXCORE_ACCEPTANCE_DIR="${NEXCORE_ACCEPTANCE_DIR:-$HOME/nexcore-acceptance}"
+TMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+# 1. Clean tree & frozen lockfile
+test -z "$(git status --porcelain)"
+corepack enable && pnpm install --frozen-lockfile
+
+# 2. Typecheck
+pnpm typecheck
+
+# 3. Lint & forbidden patterns
+pnpm lint && bash scripts/lint-forbidden.sh
+
+# 4. Run tests with JUnit report
+mkdir -p "$NEXCORE_ACCEPTANCE_DIR/phase-0"
+pnpm test --reporter=junit --outputFile="$NEXCORE_ACCEPTANCE_DIR/phase-0/junit.xml"
+
+# 5. CLI ping JSON
+pnpm --silent nexcore system.ping --json | grep -q '"ok":true'
+
+# 6. Dry-run vs real execution on isolated temp DB
+NEXCORE_DB="$TMP_DIR/p0.db" pnpm db:migrate
+NEXCORE_DB="$TMP_DIR/p0.db" pnpm --silent nexcore system.ping --json --dry-run | grep -q '"dryRun":true'
+test "$(sqlite3 "$TMP_DIR/p0.db" 'SELECT COUNT(*) FROM audit_logs')" -eq 0
+NEXCORE_DB="$TMP_DIR/p0.db" pnpm --silent nexcore system.ping --json >/dev/null
+test "$(sqlite3 "$TMP_DIR/p0.db" "SELECT COUNT(*) FROM audit_logs WHERE action_name='system.ping'")" -eq 1
+
+# 7. Idempotency check
+KEY="ping-$(date +%s)"
+NEXCORE_DB="$TMP_DIR/p0.db" pnpm --silent nexcore system.ping --json --idempotency-key="$KEY" | grep -q '"deduplicated":false'
+NEXCORE_DB="$TMP_DIR/p0.db" pnpm --silent nexcore system.ping --json --idempotency-key="$KEY" | grep -q '"deduplicated":true'
+
+# 8. Crash recovery injection points
+NEXCORE_CRASH_AT=before-commit pnpm vitest run packages/core/test/crash-recovery.test.ts
+NEXCORE_CRASH_AT=after-commit-before-outbox pnpm vitest run packages/core/test/crash-recovery.test.ts
+
+# 9. Localhost MCP server auth check
+MCP_TEST_TOKEN="tok-$(date +%s)"
+pnpm nexcore mcp serve --host 127.0.0.1 --port 3100 --token "$MCP_TEST_TOKEN" &
+MCP_PID=$!
+MCP_READY=0
+for _ in $(seq 1 40); do
+  if curl -s -o /dev/null http://127.0.0.1:3100/tools/list; then
+    MCP_READY=1
+    break
+  fi
+  sleep 0.25
+done
+test "$MCP_READY" -eq 1
+! curl -sf http://127.0.0.1:3100/tools/list >/dev/null
+curl -sf -H "Authorization: Bearer $MCP_TEST_TOKEN" http://127.0.0.1:3100/tools/list | grep -q 'system.ping'
+kill "$MCP_PID" 2>/dev/null || true
+wait "$MCP_PID" 2>/dev/null || true
+
+# 10. Clean install & pnpm verify
+rm -rf node_modules packages/*/node_modules
+pnpm install --frozen-lockfile && pnpm verify
+
+# 11. Verify manifest against JUnit XML
+node scripts/verify-manifest.mjs --phase 0 --manifest feature_list.json --junit "$NEXCORE_ACCEPTANCE_DIR/phase-0/junit.xml"
+
+# 12. Verify offline Mermaid diagrams
+test -s docs/diagrams/phase-0.mmd && test -s docs/diagrams/phase-0.html
+
+# 13. Verify ADRs and write acceptance-result.json
+test -s docs/adr/ADR-001-sqlite.md && test -s docs/adr/ADR-002-topology.md
+! grep -qi 'TBD' docs/adr/ADR-00*.md
+node scripts/write-acceptance-result.mjs --phase 0 --junit "$NEXCORE_ACCEPTANCE_DIR/phase-0/junit.xml" --out "$NEXCORE_ACCEPTANCE_DIR/phase-0/acceptance-result.json"
+test -z "$(git status --porcelain)"

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexCore ERP — Phase 0 Architecture Diagram</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem; background: #0f172a; color: #e2e8f0; }
+    h1 { font-size: 1.4rem; margin-bottom: 0.5rem; }
+    p { color: #94a3b8; margin-bottom: 1.5rem; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 1.25rem; margin-bottom: 1.5rem; }
+    svg { width: 100%; max-width: 960px; height: auto; display: block; }
+    pre { background: #020617; padding: 1rem; border-radius: 8px; overflow-x: auto; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h1>NexCore ERP — Phase 0 Architecture (Offline Self-Contained)</h1>
+  <p>Bootstrap, 61-Table DDL + 16 Triggers + Seeds, defineAction CLI &amp; Authenticated MCP Server</p>
+
+  <div class="card">
+    <svg viewBox="0 0 920 360" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Phase 0 Architecture">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+        </marker>
+      </defs>
+      <rect x="20" y="30" width="230" height="58" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="2" />
+      <text x="135" y="55" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="600">CLI (nexcore)</text>
+      <text x="135" y="74" text-anchor="middle" fill="#94a3b8" font-size="11">system.ping --json / --dry-run</text>
+
+      <rect x="20" y="130" width="230" height="58" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="2" />
+      <text x="135" y="155" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="600">MCP Server (127.0.0.1)</text>
+      <text x="135" y="174" text-anchor="middle" fill="#94a3b8" font-size="11">Bearer Token Auth (/tools/list)</text>
+
+      <rect x="330" y="75" width="240" height="72" rx="8" fill="#172554" stroke="#60a5fa" stroke-width="2" />
+      <text x="450" y="104" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="700">defineAction Engine</text>
+      <text x="450" y="124" text-anchor="middle" fill="#bfdbfe" font-size="11">Idempotency + DryRun + Crash Hooks</text>
+
+      <rect x="650" y="25" width="250" height="70" rx="8" fill="#064e3b" stroke="#34d399" stroke-width="2" />
+      <text x="775" y="53" text-anchor="middle" fill="#ecfdf5" font-size="13" font-weight="700">audit_logs + event_outbox</text>
+      <text x="775" y="72" text-anchor="middle" fill="#a7f3d0" font-size="11">Atomic BEGIN IMMEDIATE Commit</text>
+
+      <rect x="650" y="125" width="250" height="86" rx="8" fill="#1e1b4b" stroke="#a78bfa" stroke-width="2" />
+      <text x="775" y="153" text-anchor="middle" fill="#f5f3ff" font-size="13" font-weight="700">@nexcore/database (node:sqlite)</text>
+      <text x="775" y="172" text-anchor="middle" fill="#ddd6fe" font-size="11">PRAGMA foreign_keys=ON, WAL</text>
+      <text x="775" y="190" text-anchor="middle" fill="#ddd6fe" font-size="11">61 Tables, 16 Triggers, 35 Accounts</text>
+
+      <rect x="330" y="250" width="570" height="70" rx="8" fill="#3b0764" stroke="#e879f9" stroke-width="2" />
+      <text x="615" y="278" text-anchor="middle" fill="#fdf4ff" font-size="13" font-weight="700">Acceptance Gate C.0 (13 Checks)</text>
+      <text x="615" y="298" text-anchor="middle" fill="#f5d0fe" font-size="11">verify-manifest.mjs + write-acceptance-result.mjs -&gt; acceptance-result.json</text>
+
+      <line x1="250" y1="59" x2="328" y2="100" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="250" y1="159" x2="328" y2="122" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="570" y1="98" x2="648" y2="62" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="570" y1="125" x2="648" y2="164" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="775" y1="211" x2="775" y2="248" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+    </svg>
+  </div>
+
+  <div class="card">
+    <h2>Mermaid Source (<code>phase-0.mmd</code>)</h2>
+    <pre>flowchart TD
+  CLI["CLI: nexcore system.ping --json"] --&gt; DA["defineAction Registry (packages/core)"]
+  MCP["Localhost MCP HTTP Server (127.0.0.1 Bearer Auth)"] --&gt; DA
+  DA --&gt;|--dry-run| ROLL["Rollback Preview (0 Audit Rows)"]
+  DA --&gt;|Live Tx| TX["SQLite BEGIN IMMEDIATE (node:sqlite WAL + FK=ON)"]
+  TX --&gt; AUD["audit_logs (idempotency_key + deduplicated_of_audit_id)"]
+  TX --&gt; OUT["event_outbox (sequence_num + Crash Recovery)"]
+  TX --&gt; DDL["61 Tables + 16 Triggers + Seeds (packages/database)"]
+  DDL --&gt; GUARD["Boot Guard: 35 account system_role checks"]
+  GATE["Acceptance Gate C.0 (13 Checks)"] --&gt; RES["acceptance-result.json"]</pre>
+  </div>
+</body>
+</html>
