@@ -21,6 +21,31 @@
           "description": "Crash recovery injection points before-commit (rollback) and after-commit-before-outbox (durable commit + recovery)"
         }
       ]
+    },
+    "1": {
+      "name": "Core, Security, Seeds & DR",
+      "tests": [
+        {
+          "test_id": "P1-T01",
+          "description": "Argon2id PIN hashing, progressive lockout (5/10/15), core.rbac.override unlock, and PRAGMA foreign_keys=ON FK rejection"
+        },
+        {
+          "test_id": "P1-T02",
+          "description": "7 roles, 66 permissions, role_permissions seeds, ai_agent read-only enforcement, and revocable mcp_tokens"
+        },
+        {
+          "test_id": "P1-T03",
+          "description": "EventOutboxWorker sequence_num ordering, dead_letter handling, core.outbox.replay, and periodic stale processing recovery"
+        },
+        {
+          "test_id": "P1-T04",
+          "description": "Actual db:migrate -> db:rollback -> db:migrate cycle recording duration_ms in audit_logs"
+        },
+        {
+          "test_id": "P1-T05",
+          "description": "AES-256-GCM encrypted backups (16B salt + 12B nonce), wrong passphrase rejection, core.backup.restore, and auto-prune"
+        }
+      ]
     }
   }
 }

@@ -4,11 +4,23 @@ import { applySchemaAndSeeds, openDatabase, verifyBootGuard } from '@nexcore/dat
 import { executeRegisteredAction } from './define-action.js';
 import { startMcpServer } from './mcp-server.js';
 import './actions/system-ping.js';
+import './actions/core-actions.js';
 
 interface ParsedCliArgs {
   positional: string[];
   flags: Record<string, string | boolean>;
 }
+
+const CONTROL_FLAGS = new Set([
+  'json',
+  'dry-run',
+  'idempotency-key',
+  'actor-type',
+  'actor-id',
+  'device-id',
+  'reason',
+  'override-by-user-id',
+]);
 
 function parseCliArgs(argv: string[]): ParsedCliArgs {
   const positional: string[] = [];
@@ -41,11 +53,30 @@ function parseCliArgs(argv: string[]): ParsedCliArgs {
   return { positional, flags };
 }
 
+function buildActionPayload(flags: Record<string, string | boolean>): Record<string, unknown> {
+  const payload: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(flags)) {
+    if (CONTROL_FLAGS.has(key)) {
+      continue;
+    }
+    const snakeKey = key.replace(/-/g, '_');
+    payload[snakeKey] = value;
+  }
+  return payload;
+}
+
+function resolveActorType(raw: string | boolean | undefined): 'user' | 'ai_agent' | 'system' {
+  if (raw === 'user' || raw === 'ai_agent' || raw === 'system') {
+    return raw;
+  }
+  return 'system';
+}
+
 function ensureInitializedDatabase() {
   const db = openDatabase();
   const versionRow = db.prepare('PRAGMA user_version;').get() as { user_version: number } | undefined;
   const userVersion = versionRow ? versionRow.user_version : 0;
-  if (userVersion < 1) {
+  if (userVersion < 2) {
     applySchemaAndSeeds(db);
   } else {
     verifyBootGuard(db);
@@ -61,7 +92,8 @@ export async function runCli(argv: string[]): Promise<number> {
     const host = typeof flags['host'] === 'string' ? flags['host'] : '127.0.0.1';
     const portRaw = typeof flags['port'] === 'string' ? flags['port'] : '3100';
     const port = Number.parseInt(portRaw, 10);
-    const token = typeof flags['token'] === 'string' ? flags['token'] : process.env['NEXCORE_MCP_TOKEN'] ?? '';
+    const token =
+      typeof flags['token'] === 'string' ? flags['token'] : (process.env['NEXCORE_MCP_TOKEN'] ?? '');
 
     if (!Number.isInteger(port) || port <= 0) {
       console.error(`Invalid --port: ${portRaw}`);
@@ -95,7 +127,9 @@ export async function runCli(argv: string[]): Promise<number> {
   }
 
   if (!command) {
-    console.error('Usage: nexcore <action> [--json] [--dry-run] [--idempotency-key=<key>] | nexcore mcp serve');
+    console.error(
+      'Usage: nexcore <action> [--json] [--dry-run] [--idempotency-key=<key>] | nexcore mcp serve',
+    );
     return 1;
   }
 
@@ -104,16 +138,24 @@ export async function runCli(argv: string[]): Promise<number> {
     const dryRun = flags['dry-run'] === true;
     const idempotencyKey =
       typeof flags['idempotency-key'] === 'string' ? flags['idempotency-key'] : undefined;
-    const inputPayload: Record<string, unknown> = {};
-    if (typeof flags['message'] === 'string') {
-      inputPayload['message'] = flags['message'];
-    }
+    const actorType = resolveActorType(flags['actor-type']);
+    const actorId = typeof flags['actor-id'] === 'string' ? flags['actor-id'] : null;
+    const deviceId = typeof flags['device-id'] === 'string' ? flags['device-id'] : null;
+    const reason = typeof flags['reason'] === 'string' ? flags['reason'] : null;
+    const overrideByUserId =
+      typeof flags['override-by-user-id'] === 'string' ? flags['override-by-user-id'] : null;
+
+    const inputPayload = buildActionPayload(flags);
 
     const result = executeRegisteredAction(command, inputPayload, {
       db,
-      actorType: 'system',
+      actorType,
+      actorId,
+      deviceId,
       dryRun,
       idempotencyKey,
+      reason,
+      overrideByUserId,
     });
 
     console.log(JSON.stringify(result));

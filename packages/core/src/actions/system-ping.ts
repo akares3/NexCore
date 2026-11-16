@@ -32,6 +32,7 @@ export const systemPingAction = defineAction<SystemPingInput, SystemPingOutput>(
   description: 'Executes a system health ping through defineAction with audit and idempotency support.',
   supportsIdempotency: true,
   supportsDryRun: true,
+  isWrite: false,
   entityType: 'system',
   validate: parseSystemPingInput,
   getEntityId: () => 'system_ping',

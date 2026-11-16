@@ -1,0 +1,486 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { argon2id } from '@noble/hashes/argon2.js';
+import { openDatabase } from '@nexcore/database';
+
+const BACKUP_MAGIC = Buffer.from('NXCBK01\0', 'ascii');
+const SQLITE_HEADER_PREFIX = Buffer.from('SQLite format 3', 'ascii');
+const SALT_BYTES = 16;
+const NONCE_BYTES = 12;
+const AUTH_TAG_BYTES = 16;
+const HEADER_TOTAL_BYTES = BACKUP_MAGIC.length + SALT_BYTES + NONCE_BYTES + AUTH_TAG_BYTES;
+
+const ARGON2_M = 4096;
+const ARGON2_T = 2;
+const ARGON2_P = 1;
+const AES_KEY_BYTES = 32;
+
+export type BackupType =
+  | 'quarter_hourly_local'
+  | 'hourly_encrypted'
+  | 'daily_encrypted'
+  | 'monthly_encrypted'
+  | 'pre_migration';
+
+export interface CreateBackupOptions {
+  branchId: string;
+  backupType: BackupType;
+  outputDir?: string;
+  passphrase?: string;
+  retentionCount?: number;
+  now?: Date;
+}
+
+export interface BackupRecordResult {
+  id: string;
+  branchId: string;
+  backupType: BackupType;
+  filePath: string;
+  salt: string;
+  nonce: string;
+  keyFingerprint: string;
+  sha256Checksum: string;
+  encryptionVerified: boolean;
+  rowCountSnapshot: Record<string, number>;
+  prunedIds: string[];
+  createdAt: string;
+}
+
+export interface VerifyBackupResult {
+  backupId: string;
+  fileExists: boolean;
+  checksumValid: boolean;
+  nonPlaintextHeader: boolean;
+  decryptionVerified: boolean;
+}
+
+export interface RestoreBackupOptions {
+  backupId: string;
+  targetPath: string;
+  restoreDeviceId: string;
+  passphrase?: string;
+}
+
+export interface RestoreBackupResult {
+  backupId: string;
+  targetPath: string;
+  restoreDeviceId: string;
+  integrityCheck: string;
+  verifiedRestore: boolean;
+  restoreDurationMs: number;
+}
+
+interface BackupLogRow {
+  id: string;
+  branch_id: string;
+  backup_type: BackupType;
+  file_path: string;
+  salt: string;
+  nonce: string;
+  key_fingerprint: string;
+  sha256_checksum: string;
+  row_count_snapshot_json: string;
+  encryption_verified: number;
+  verified_restore: number;
+  restore_device_id: string | null;
+  rpo_ms: number;
+  rto_ms: number;
+  restore_duration_ms: number | null;
+  pruned_at: string | null;
+  created_at: string;
+}
+
+const SNAPSHOT_TABLES = [
+  'organizations',
+  'branches',
+  'branch_tax_policies',
+  'devices',
+  'roles',
+  'permissions',
+  'role_permissions',
+  'users',
+  'accounts',
+  'settings',
+  'audit_logs',
+  'event_outbox',
+] as const;
+
+const DEFAULT_RETENTION_BY_TYPE: Record<BackupType, number> = {
+  quarter_hourly_local: 5,
+  hourly_encrypted: 7,
+  daily_encrypted: 30,
+  monthly_encrypted: 12,
+  pre_migration: 10,
+};
+
+export function resolveBackupPassphrase(explicitPassphrase?: string): string {
+  if (explicitPassphrase !== undefined) {
+    if (explicitPassphrase.length === 0) {
+      throw new Error('Backup passphrase must not be empty');
+    }
+    return explicitPassphrase;
+  }
+  const fromEnv = process.env['NEXCORE_BACKUP_PASSPHRASE'];
+  if (fromEnv && fromEnv.length > 0) {
+    return fromEnv;
+  }
+  return 'nexcore-default-branch-passphrase';
+}
+
+function deriveAes256Key(passphrase: string, salt: Buffer): Buffer {
+  const derived = argon2id(passphrase, salt, {
+    m: ARGON2_M,
+    t: ARGON2_T,
+    p: ARGON2_P,
+    dkLen: AES_KEY_BYTES,
+  });
+  return Buffer.from(derived);
+}
+
+function collectRowCountSnapshot(db: DatabaseSync): Record<string, number> {
+  const snapshot: Record<string, number> = {};
+  for (const table of SNAPSHOT_TABLES) {
+    const row = db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get() as { cnt: number };
+    snapshot[table] = row.cnt;
+  }
+  return snapshot;
+}
+
+export function defaultBackupDirectory(branchId: string): string {
+  const baseDir = process.env['NEXCORE_BACKUP_DIR'] ?? path.join(os.homedir(), '.nexcore', 'backups');
+  return path.join(baseDir, branchId);
+}
+
+/**
+ * Deletes older unpruned backups of the same branch and type beyond retentionCount
+ * and marks their pruned_at timestamp in backups_log.
+ */
+export function autoPruneBackups(
+  db: DatabaseSync,
+  branchId: string,
+  backupType: BackupType,
+  retentionCount?: number,
+): string[] {
+  const keepCount = retentionCount ?? DEFAULT_RETENTION_BY_TYPE[backupType];
+  if (keepCount < 1) {
+    throw new Error('retentionCount must be >= 1');
+  }
+
+  const rows = db
+    .prepare(
+      `SELECT id, file_path
+       FROM backups_log
+       WHERE branch_id = ? AND backup_type = ? AND pruned_at IS NULL
+       ORDER BY created_at DESC, rowid DESC`,
+    )
+    .all(branchId, backupType) as Array<{ id: string; file_path: string }>;
+
+  if (rows.length <= keepCount) {
+    return [];
+  }
+
+  const toPrune = rows.slice(keepCount);
+  const prunedAt = new Date().toISOString();
+  const prunedIds: string[] = [];
+
+  for (const row of toPrune) {
+    fs.rmSync(row.file_path, { force: true });
+    db.prepare('UPDATE backups_log SET pruned_at = ? WHERE id = ?').run(prunedAt, row.id);
+    prunedIds.push(row.id);
+  }
+
+  return prunedIds;
+}
+
+/**
+ * Creates a consistent SQLite snapshot via VACUUM INTO, encrypts it using AES-256-GCM
+ * with Argon2id key derivation and independent random 16-byte salt & 12-byte nonce,
+ * verifies the written header is not plaintext SQLite, logs to backups_log, and auto-prunes.
+ */
+export function createEncryptedBackup(
+  db: DatabaseSync,
+  options: CreateBackupOptions,
+): BackupRecordResult {
+  const branchRow = db
+    .prepare('SELECT id FROM branches WHERE id = ?')
+    .get(options.branchId) as { id: string } | undefined;
+  if (!branchRow) {
+    throw new Error(`Branch not found: ${options.branchId}`);
+  }
+
+  const now = options.now ?? new Date();
+  const createdAt = now.toISOString();
+  const backupId = `bkp_${crypto.randomUUID()}`;
+  const outDir = options.outputDir ?? defaultBackupDirectory(options.branchId);
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const filePath = path.join(outDir, `${options.backupType}_${backupId}.nxcbk`);
+  const tempSnapshotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexcore-snap-'));
+  const tempSnapshotPath = path.join(tempSnapshotDir, 'snapshot.db');
+
+  try {
+    const escapedPath = tempSnapshotPath.replace(/\\/g, '/').replace(/'/g, "''");
+    db.exec(`VACUUM INTO '${escapedPath}';`);
+
+    const plaintextDbBytes = fs.readFileSync(tempSnapshotPath);
+    const passphrase = resolveBackupPassphrase(options.passphrase);
+    const salt = crypto.randomBytes(SALT_BYTES);
+    const nonce = crypto.randomBytes(NONCE_BYTES);
+    const key = deriveAes256Key(passphrase, salt);
+    const keyFingerprint = crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
+
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+    const ciphertext = Buffer.concat([cipher.update(plaintextDbBytes), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+
+    const encryptedPayload = Buffer.concat([BACKUP_MAGIC, salt, nonce, authTag, ciphertext]);
+    fs.writeFileSync(filePath, encryptedPayload);
+
+    const diskHeader = Buffer.alloc(16);
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      fs.readSync(fd, diskHeader, 0, 16, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const isPlaintextSqlite = diskHeader
+      .subarray(0, SQLITE_HEADER_PREFIX.length)
+      .equals(SQLITE_HEADER_PREFIX);
+    if (isPlaintextSqlite) {
+      throw new Error('Backup encryption verification failed: header matches plaintext SQLite');
+    }
+
+    const sha256Checksum = crypto.createHash('sha256').update(encryptedPayload).digest('hex');
+    const rowCountSnapshot = collectRowCountSnapshot(db);
+    const rpoMs = options.backupType === 'quarter_hourly_local' ? 900_000 : 3_600_000;
+    const rtoMs = options.backupType === 'quarter_hourly_local' ? 60_000 : 300_000;
+
+    db.prepare(
+      `INSERT INTO backups_log (
+        id, branch_id, backup_type, file_path, salt, nonce, key_fingerprint,
+        sha256_checksum, row_count_snapshot_json, encryption_verified, verified_restore,
+        restore_device_id, rpo_ms, rto_ms, restore_duration_ms, pruned_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, NULL, ?, ?, NULL, NULL, ?)`,
+    ).run(
+      backupId,
+      options.branchId,
+      options.backupType,
+      filePath,
+      salt.toString('hex'),
+      nonce.toString('hex'),
+      keyFingerprint,
+      sha256Checksum,
+      JSON.stringify(rowCountSnapshot),
+      rpoMs,
+      rtoMs,
+      createdAt,
+    );
+
+    const prunedIds = autoPruneBackups(
+      db,
+      options.branchId,
+      options.backupType,
+      options.retentionCount,
+    );
+
+    return {
+      id: backupId,
+      branchId: options.branchId,
+      backupType: options.backupType,
+      filePath,
+      salt: salt.toString('hex'),
+      nonce: nonce.toString('hex'),
+      keyFingerprint,
+      sha256Checksum,
+      encryptionVerified: true,
+      rowCountSnapshot,
+      prunedIds,
+      createdAt,
+    };
+  } finally {
+    fs.rmSync(tempSnapshotDir, { recursive: true, force: true });
+  }
+}
+
+function decryptBackupPayload(encryptedBuffer: Buffer, passphrase: string, expectedSaltHex: string, expectedNonceHex: string): Buffer {
+  if (encryptedBuffer.length <= HEADER_TOTAL_BYTES) {
+    throw new Error('BACKUP_CORRUPT: encrypted backup file is truncated');
+  }
+  const magic = encryptedBuffer.subarray(0, BACKUP_MAGIC.length);
+  if (!magic.equals(BACKUP_MAGIC)) {
+    throw new Error('BACKUP_CORRUPT: invalid backup magic header');
+  }
+
+  const saltStart = BACKUP_MAGIC.length;
+  const nonceStart = saltStart + SALT_BYTES;
+  const tagStart = nonceStart + NONCE_BYTES;
+  const cipherStart = tagStart + AUTH_TAG_BYTES;
+
+  const salt = encryptedBuffer.subarray(saltStart, nonceStart);
+  const nonce = encryptedBuffer.subarray(nonceStart, tagStart);
+  const authTag = encryptedBuffer.subarray(tagStart, cipherStart);
+  const ciphertext = encryptedBuffer.subarray(cipherStart);
+
+  if (salt.toString('hex') !== expectedSaltHex || nonce.toString('hex') !== expectedNonceHex) {
+    throw new Error('BACKUP_CORRUPT: header salt/nonce mismatch against backups_log');
+  }
+
+  const key = deriveAes256Key(passphrase, salt);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, nonce);
+  decipher.setAuthTag(authTag);
+
+  try {
+    const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    if (!plaintext.subarray(0, SQLITE_HEADER_PREFIX.length).equals(SQLITE_HEADER_PREFIX)) {
+      throw new Error('BACKUP_DECRYPTION_FAILED: decrypted payload is not a valid SQLite file');
+    }
+    return plaintext;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`BACKUP_DECRYPTION_FAILED: ${msg}`);
+  }
+}
+
+function getBackupRow(db: DatabaseSync, backupId: string): BackupLogRow {
+  const row = db
+    .prepare(
+      `SELECT id, branch_id, backup_type, file_path, salt, nonce, key_fingerprint,
+              sha256_checksum, row_count_snapshot_json, encryption_verified, verified_restore,
+              restore_device_id, rpo_ms, rto_ms, restore_duration_ms, pruned_at, created_at
+       FROM backups_log
+       WHERE id = ?`,
+    )
+    .get(backupId) as BackupLogRow | undefined;
+
+  if (!row) {
+    throw new Error(`Backup record not found: ${backupId}`);
+  }
+  if (row.pruned_at !== null) {
+    throw new Error(`Backup ${backupId} was pruned at ${row.pruned_at}`);
+  }
+  if (!fs.existsSync(row.file_path)) {
+    throw new Error(`Backup file missing on disk: ${row.file_path}`);
+  }
+  return row;
+}
+
+/**
+ * Verifies checksum, non-plaintext header, and optional key decryption of a recorded backup.
+ */
+export function verifyBackupFile(
+  db: DatabaseSync,
+  backupId: string,
+  passphrase?: string,
+): VerifyBackupResult {
+  const row = getBackupRow(db, backupId);
+  const fileBytes = fs.readFileSync(row.file_path);
+
+  const nonPlaintextHeader = !fileBytes
+    .subarray(0, SQLITE_HEADER_PREFIX.length)
+    .equals(SQLITE_HEADER_PREFIX);
+  if (!nonPlaintextHeader) {
+    throw new Error('BACKUP_ENCRYPTION_INVALID: file header begins with plaintext SQLite signature');
+  }
+
+  const actualSha = crypto.createHash('sha256').update(fileBytes).digest('hex');
+  const checksumValid = actualSha === row.sha256_checksum;
+  if (!checksumValid) {
+    throw new Error('BACKUP_CHECKSUM_MISMATCH: SHA-256 mismatch on encrypted backup');
+  }
+
+  let decryptionVerified = false;
+  if (passphrase !== undefined) {
+    decryptBackupPayload(fileBytes, passphrase, row.salt, row.nonce);
+    decryptionVerified = true;
+  }
+
+  return {
+    backupId: row.id,
+    fileExists: true,
+    checksumValid,
+    nonPlaintextHeader,
+    decryptionVerified,
+  };
+}
+
+/**
+ * Decrypts and restores a backup file to targetPath, validates PRAGMA integrity_check
+ * and row counts against row_count_snapshot_json, and updates backups_log.
+ */
+export function restoreEncryptedBackup(
+  db: DatabaseSync,
+  options: RestoreBackupOptions,
+): RestoreBackupResult {
+  const startMs = performance.now();
+  const row = getBackupRow(db, options.backupId);
+
+  const deviceRow = db
+    .prepare('SELECT id FROM devices WHERE id = ?')
+    .get(options.restoreDeviceId) as { id: string } | undefined;
+  if (!deviceRow) {
+    throw new Error(`Restore device not found: ${options.restoreDeviceId}`);
+  }
+
+  const fileBytes = fs.readFileSync(row.file_path);
+  const actualSha = crypto.createHash('sha256').update(fileBytes).digest('hex');
+  if (actualSha !== row.sha256_checksum) {
+    throw new Error('BACKUP_CHECKSUM_MISMATCH: encrypted backup file failed integrity checksum');
+  }
+
+  const passphrase = resolveBackupPassphrase(options.passphrase);
+  const plaintextDb = decryptBackupPayload(fileBytes, passphrase, row.salt, row.nonce);
+
+  const targetPath = path.resolve(options.targetPath);
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  fs.writeFileSync(targetPath, plaintextDb);
+
+  const restoredDb = openDatabase({ dbPath: targetPath });
+  let integrityCheck = 'unknown';
+  try {
+    const checkRow = restoredDb.prepare('PRAGMA integrity_check;').get() as
+      | { integrity_check: string }
+      | undefined;
+    integrityCheck = checkRow?.integrity_check ?? 'failed';
+    if (integrityCheck !== 'ok') {
+      throw new Error(`Restored database integrity_check failed: ${integrityCheck}`);
+    }
+
+    const expectedCounts = JSON.parse(row.row_count_snapshot_json) as Record<string, number>;
+    for (const [table, expectedCount] of Object.entries(expectedCounts)) {
+      if (!SNAPSHOT_TABLES.includes(table as (typeof SNAPSHOT_TABLES)[number])) {
+        continue;
+      }
+      const actualRow = restoredDb.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get() as {
+        cnt: number;
+      };
+      if (actualRow.cnt !== expectedCount) {
+        throw new Error(
+          `Restored table count mismatch for ${table}: expected ${expectedCount}, got ${actualRow.cnt}`,
+        );
+      }
+    }
+  } finally {
+    restoredDb.close();
+  }
+
+  const restoreDurationMs = Math.max(1, Math.round(performance.now() - startMs));
+  db.prepare(
+    `UPDATE backups_log
+     SET verified_restore = 1,
+         restore_device_id = ?,
+         restore_duration_ms = ?
+     WHERE id = ?`,
+  ).run(options.restoreDeviceId, restoreDurationMs, options.backupId);
+
+  return {
+    backupId: options.backupId,
+    targetPath,
+    restoreDeviceId: options.restoreDeviceId,
+    integrityCheck,
+    verifiedRestore: true,
+    restoreDurationMs,
+  };
+}

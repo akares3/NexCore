@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
 /**
@@ -1259,6 +1260,22 @@ INSERT OR IGNORE INTO accounts (id, code, name, account_type, system_role, is_ac
   ('acc_6070', '6070', 'فروق عجز/زيادة وسائل الدفع الإلكتروني','expense',  'variance_electronic',          1);
 `;
 
+export const MIGRATION_V2_INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS idx_audit_logs_action_idem ON audit_logs (action_name, idempotency_key);
+CREATE INDEX IF NOT EXISTS idx_event_outbox_status_seq ON event_outbox (status, sequence_num, created_at);
+CREATE INDEX IF NOT EXISTS idx_users_role_id ON users (role_id);
+CREATE INDEX IF NOT EXISTS idx_backups_log_branch_created ON backups_log (branch_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_mcp_tokens_hash ON mcp_tokens (token_hash);
+`;
+
+export const ROLLBACK_V2_INDEXES_SQL = `
+DROP INDEX IF EXISTS idx_mcp_tokens_hash;
+DROP INDEX IF EXISTS idx_backups_log_branch_created;
+DROP INDEX IF EXISTS idx_users_role_id;
+DROP INDEX IF EXISTS idx_event_outbox_status_seq;
+DROP INDEX IF EXISTS idx_audit_logs_action_idem;
+`;
+
 /**
  * Verifies that all 35 mandatory account system_role entries exist and are active.
  */
@@ -1275,19 +1292,45 @@ export function verifyBootGuard(db: DatabaseSync): void {
   }
 }
 
+function getSchemaVersion(db: DatabaseSync): number {
+  const row = db.prepare('PRAGMA user_version;').get() as { user_version: number } | undefined;
+  return row ? row.user_version : 0;
+}
+
 /**
- * Applies the full 61-table schema, 16 triggers, mandatory seeds, and boot guard idempotently inside a transaction.
- * Does NOT write any row to audit_logs so fresh migrations leave audit_logs empty.
+ * Applies the full 61-table schema, 16 triggers, mandatory seeds, v2 indexes, and boot guard idempotently.
+ * Fresh installs (v0 -> v2) leave audit_logs empty; upgrades from rolled-back state (v1 -> v2) record db.migrate with duration_ms in audit_logs.
  */
-export function applySchemaAndSeeds(db: DatabaseSync): void {
+export function applySchemaAndSeeds(db: DatabaseSync): { fromVersion: number; toVersion: number; durationMs: number } {
+  const startMs = performance.now();
+  const fromVersion = getSchemaVersion(db);
   db.exec('BEGIN IMMEDIATE;');
   try {
     db.exec(SCHEMA_DDL_SQL);
     db.exec(TRIGGERS_DDL_SQL);
     db.exec(SEEDS_SQL);
+    db.exec(MIGRATION_V2_INDEXES_SQL);
     verifyBootGuard(db);
-    db.exec('PRAGMA user_version = 1;');
+    db.exec('PRAGMA user_version = 2;');
+    const durationMs = Math.max(0, Math.round(performance.now() - startMs));
+    if (fromVersion === 1) {
+      const timestamp = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO audit_logs (
+          id, timestamp, actor_type, actor_id, device_id,
+          action_name, entity_type, entity_id,
+          before_json, after_json, reason, idempotency_key, deduplicated_of_audit_id
+        ) VALUES (?, ?, 'system', NULL, NULL, 'db.migrate', 'schema', 'v2', ?, ?, 'Phase 1 forward migration', ?, NULL)`,
+      ).run(
+        `aud_${crypto.randomUUID()}`,
+        timestamp,
+        JSON.stringify({ user_version: fromVersion }),
+        JSON.stringify({ from_version: fromVersion, to_version: 2, duration_ms: durationMs }),
+        `db_migrate_v2_${crypto.randomUUID()}`,
+      );
+    }
     db.exec('COMMIT;');
+    return { fromVersion, toVersion: 2, durationMs };
   } catch (err) {
     db.exec('ROLLBACK;');
     throw err;
@@ -1295,9 +1338,45 @@ export function applySchemaAndSeeds(db: DatabaseSync): void {
 }
 
 /**
- * Rolls back the schema cleanly in reverse dependency order.
+ * Rolls back Phase 1 v2 migration back to v1 and records the rollback duration in audit_logs.
  */
-export function rollbackSchema(db: DatabaseSync): void {
+export function rollbackSchema(db: DatabaseSync): { fromVersion: number; toVersion: number; durationMs: number } {
+  const startMs = performance.now();
+  const fromVersion = getSchemaVersion(db);
+  if (fromVersion < 2) {
+    return { fromVersion, toVersion: fromVersion, durationMs: 0 };
+  }
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.exec(ROLLBACK_V2_INDEXES_SQL);
+    db.exec('PRAGMA user_version = 1;');
+    const durationMs = Math.max(0, Math.round(performance.now() - startMs));
+    const timestamp = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO audit_logs (
+        id, timestamp, actor_type, actor_id, device_id,
+        action_name, entity_type, entity_id,
+        before_json, after_json, reason, idempotency_key, deduplicated_of_audit_id
+      ) VALUES (?, ?, 'system', NULL, NULL, 'db.rollback', 'schema', 'v1', ?, ?, 'Phase 1 schema rollback', ?, NULL)`,
+    ).run(
+      `aud_${crypto.randomUUID()}`,
+      timestamp,
+      JSON.stringify({ user_version: fromVersion }),
+      JSON.stringify({ from_version: fromVersion, to_version: 1, duration_ms: durationMs }),
+      `db_rollback_v1_${crypto.randomUUID()}`,
+    );
+    db.exec('COMMIT;');
+    return { fromVersion, toVersion: 1, durationMs };
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+}
+
+/**
+ * Drops all tables and triggers completely for isolated test teardown.
+ */
+export function dropAllSchemaObjects(db: DatabaseSync): void {
   db.exec('PRAGMA foreign_keys = OFF;');
   db.exec('BEGIN IMMEDIATE;');
   try {

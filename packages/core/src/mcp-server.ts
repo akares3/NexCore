@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import { executeRegisteredAction, listRegisteredActions } from './define-action.js';
+import { sha256Hex } from './security.js';
 
 export interface McpServeOptions {
   host: string;
@@ -11,21 +12,60 @@ export interface McpServeOptions {
   watchParentPid?: boolean;
 }
 
-function timingSafeTokenMatch(headerValue: string | undefined, expectedToken: string): boolean {
-  if (!headerValue) {
-    return false;
-  }
-  const prefix = 'Bearer ';
-  if (!headerValue.startsWith(prefix)) {
-    return false;
-  }
-  const provided = headerValue.slice(prefix.length);
+interface TokenAuthResult {
+  authorized: boolean;
+  source: 'static' | 'mcp_token' | 'none';
+}
+
+function timingSafeTokenMatch(provided: string, expectedToken: string): boolean {
   const expectedBuf = Buffer.from(expectedToken, 'utf8');
   const providedBuf = Buffer.from(provided, 'utf8');
   if (expectedBuf.length !== providedBuf.length) {
     return false;
   }
   return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
+function authenticateBearerHeader(
+  headerValue: string | undefined,
+  staticToken: string,
+  db?: DatabaseSync,
+): TokenAuthResult {
+  if (!headerValue) {
+    return { authorized: false, source: 'none' };
+  }
+  const prefix = 'Bearer ';
+  if (!headerValue.startsWith(prefix)) {
+    return { authorized: false, source: 'none' };
+  }
+  const provided = headerValue.slice(prefix.length);
+  if (!provided) {
+    return { authorized: false, source: 'none' };
+  }
+
+  if (staticToken && timingSafeTokenMatch(provided, staticToken)) {
+    return { authorized: true, source: 'static' };
+  }
+
+  if (db) {
+    const tokenHash = sha256Hex(provided);
+    const nowIso = new Date().toISOString();
+    const row = db
+      .prepare(
+        `SELECT id, expires_at, revoked_at
+         FROM mcp_tokens
+         WHERE token_hash = ?`,
+      )
+      .get(tokenHash) as
+      | { id: string; expires_at: string; revoked_at: string | null }
+      | undefined;
+
+    if (row && row.revoked_at === null && row.expires_at > nowIso) {
+      return { authorized: true, source: 'mcp_token' };
+    }
+  }
+
+  return { authorized: false, source: 'none' };
 }
 
 function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
@@ -66,8 +106,9 @@ export function createMcpHttpServer(options: McpServeOptions): http.Server {
   return http.createServer((req, res) => {
     const authHeader = req.headers.authorization;
     const normalizedAuth = typeof authHeader === 'string' ? authHeader : undefined;
+    const auth = authenticateBearerHeader(normalizedAuth, options.token, options.db);
 
-    if (!timingSafeTokenMatch(normalizedAuth, options.token)) {
+    if (!auth.authorized) {
       sendJson(res, 401, { ok: false, error: 'Unauthorized' });
       return;
     }
@@ -113,7 +154,8 @@ export function createMcpHttpServer(options: McpServeOptions): http.Server {
         })
         .catch((err: unknown) => {
           const message = err instanceof Error ? err.message : String(err);
-          sendJson(res, 400, { ok: false, error: message });
+          const status = message.startsWith('RBAC_DENIED:') ? 403 : 400;
+          sendJson(res, status, { ok: false, error: message });
         });
       return;
     }

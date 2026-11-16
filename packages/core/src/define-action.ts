@@ -26,6 +26,7 @@ export interface ActionTransactionContext {
   actorId: string | null;
   deviceId: string | null;
   idempotencyKey: string;
+  overrideByUserId: string | null;
 }
 
 export interface ActionDefinition<TInput, TOutput> {
@@ -35,6 +36,8 @@ export interface ActionDefinition<TInput, TOutput> {
   description: string;
   supportsIdempotency: boolean;
   supportsDryRun: boolean;
+  isWrite?: boolean;
+  useTransaction?: boolean;
   entityType: string;
   validate: (rawInput: unknown) => TInput;
   getEntityId?: (input: TInput, output: TOutput) => string;
@@ -50,6 +53,7 @@ export interface ActionExecutionOptions {
   idempotencyKey?: string;
   dryRun?: boolean;
   reason?: string | null;
+  overrideByUserId?: string | null;
   crashAt?: CrashPoint;
   outboxHandlers?: Record<string, OutboxEventHandler>;
 }
@@ -71,6 +75,7 @@ export interface RegisteredActionMetadata {
   description: string;
   supportsIdempotency: boolean;
   supportsDryRun: boolean;
+  isWrite: boolean;
 }
 
 type AnyActionExecutor = (
@@ -93,48 +98,208 @@ export function resolveCrashPointFromEnv(): CrashPoint {
   return 'none';
 }
 
+function enforceRbacPolicy(
+  db: DatabaseSync,
+  actorType: 'user' | 'ai_agent' | 'system',
+  actorId: string | null,
+  permissionCode: string,
+  isWrite: boolean,
+  dryRun: boolean,
+  overrideByUserId: string | null,
+): void {
+  if (actorType === 'ai_agent') {
+    if (isWrite && !dryRun) {
+      throw new Error('RBAC_DENIED: ai_agent role is strictly read-only');
+    }
+    const perm = db
+      .prepare('SELECT 1 AS allowed FROM role_permissions WHERE role_id = ? AND permission_code = ?')
+      .get('role_ai_agent', permissionCode) as { allowed: number } | undefined;
+    if (!perm) {
+      throw new Error(`RBAC_DENIED: ai_agent lacks permission ${permissionCode}`);
+    }
+    return;
+  }
+
+  if (actorType === 'user' && actorId) {
+    const userRow = db
+      .prepare(
+        `SELECT u.id, u.role_id, u.is_active, r.code AS role_code
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         WHERE u.id = ?`,
+      )
+      .get(actorId) as
+      | { id: string; role_id: string; is_active: number; role_code: string }
+      | undefined;
+
+    if (!userRow || userRow.is_active !== 1) {
+      throw new Error(`RBAC_DENIED: user ${actorId} not found or inactive`);
+    }
+
+    if (userRow.role_code === 'ai_agent' && isWrite && !dryRun) {
+      throw new Error('RBAC_DENIED: ai_agent role is strictly read-only');
+    }
+
+    const directPerm = db
+      .prepare('SELECT 1 AS allowed FROM role_permissions WHERE role_id = ? AND permission_code = ?')
+      .get(userRow.role_id, permissionCode) as { allowed: number } | undefined;
+
+    if (!directPerm) {
+      if (overrideByUserId) {
+        const overrideRow = db
+          .prepare(
+            `SELECT u.id
+             FROM users u
+             JOIN role_permissions rp ON rp.role_id = u.role_id
+             WHERE u.id = ? AND u.is_active = 1 AND rp.permission_code = 'core.rbac.override'`,
+          )
+          .get(overrideByUserId) as { id: string } | undefined;
+        if (overrideRow) {
+          return;
+        }
+      }
+      throw new Error(`RBAC_DENIED: role ${userRow.role_code} lacks permission ${permissionCode}`);
+    }
+  }
+}
+
+interface ExistingAuditRow {
+  id: string;
+  entity_id: string;
+  after_json: string | null;
+}
+
+function findExistingAudit(
+  db: DatabaseSync,
+  supportsIdempotency: boolean,
+  actionName: string,
+  idempotencyKey: string,
+): ExistingAuditRow | undefined {
+  if (!supportsIdempotency) {
+    return undefined;
+  }
+  return db
+    .prepare(
+      `SELECT id, entity_id, after_json
+       FROM audit_logs
+       WHERE action_name = ?
+         AND idempotency_key = ?
+         AND deduplicated_of_audit_id IS NULL
+       ORDER BY rowid ASC
+       LIMIT 1`,
+    )
+    .get(actionName, idempotencyKey) as ExistingAuditRow | undefined;
+}
+
+function insertAuditLogRow(params: {
+  db: DatabaseSync;
+  auditId: string;
+  timestamp: string;
+  actorType: 'user' | 'ai_agent' | 'system';
+  actorId: string | null;
+  deviceId: string | null;
+  actionName: string;
+  entityType: string;
+  entityId: string;
+  afterJson: string;
+  reason: string | null;
+  idempotencyKey: string;
+  deduplicatedOfAuditId: string | null;
+  overrideByUserId: string | null;
+}): void {
+  params.db
+    .prepare(
+      `INSERT INTO audit_logs (
+        id, timestamp, actor_type, actor_id, device_id,
+        action_name, entity_type, entity_id,
+        before_json, after_json, reason, idempotency_key, deduplicated_of_audit_id, override_by_user_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      params.auditId,
+      params.timestamp,
+      params.actorType,
+      params.actorId,
+      params.deviceId,
+      params.actionName,
+      params.entityType,
+      params.entityId,
+      params.afterJson,
+      params.reason,
+      params.idempotencyKey,
+      params.deduplicatedOfAuditId,
+      params.overrideByUserId,
+    );
+}
+
 export interface DefinedAction<TInput, TOutput> {
   readonly definition: ActionDefinition<TInput, TOutput>;
   execute: (rawInput: unknown, options: ActionExecutionOptions) => ActionExecutionResult<TOutput>;
 }
 
 /**
- * Defines and registers a NexCore action with validation, dry-run support,
+ * Defines and registers a NexCore action with validation, RBAC enforcement, dry-run support,
  * idempotency deduplication, atomic audit_logs + event_outbox persistence,
  * and deterministic crash injection hooks.
  */
 export function defineAction<TInput, TOutput>(
   definition: ActionDefinition<TInput, TOutput>,
 ): DefinedAction<TInput, TOutput> {
+  const isWrite = definition.isWrite ?? true;
+  const useTransaction = definition.useTransaction ?? true;
+
   const execute = (
     rawInput: unknown,
     options: ActionExecutionOptions,
   ): ActionExecutionResult<TOutput> => {
-    const validatedInput = definition.validate(rawInput);
     const dryRun = options.dryRun ?? false;
     const actorType = options.actorType ?? 'system';
     const actorId = options.actorId ?? null;
     const deviceId = options.deviceId ?? null;
+    const overrideByUserId = options.overrideByUserId ?? null;
+
+    enforceRbacPolicy(
+      options.db,
+      actorType,
+      actorId,
+      definition.permissionCode,
+      isWrite,
+      dryRun,
+      overrideByUserId,
+    );
+
+    const validatedInput = definition.validate(rawInput);
     const idempotencyKey = options.idempotencyKey ?? crypto.randomUUID();
     const crashAt = options.crashAt ?? resolveCrashPointFromEnv();
+    const txContext: ActionTransactionContext = {
+      db: options.db,
+      dryRun,
+      actorType,
+      actorId,
+      deviceId,
+      idempotencyKey,
+      overrideByUserId,
+    };
 
     if (dryRun) {
       if (!definition.supportsDryRun) {
         throw new Error(`Action ${definition.name} does not support --dry-run`);
       }
+      if (!useTransaction) {
+        const data = definition.handler(txContext, validatedInput);
+        return {
+          ok: true,
+          action: definition.name,
+          dryRun: true,
+          deduplicated: false,
+          auditId: null,
+          outboxEventId: null,
+          data,
+        };
+      }
       options.db.exec('BEGIN IMMEDIATE;');
       try {
-        const data = definition.handler(
-          {
-            db: options.db,
-            dryRun: true,
-            actorType,
-            actorId,
-            deviceId,
-            idempotencyKey,
-          },
-          validatedInput,
-        );
+        const data = definition.handler(txContext, validatedInput);
         options.db.exec('ROLLBACK;');
         return {
           ok: true,
@@ -152,69 +317,115 @@ export function defineAction<TInput, TOutput>(
     }
 
     let outboxEventId: string | null = null;
-    let auditId: string;
+    const auditId = `aud_${crypto.randomUUID()}`;
+    const timestamp = new Date().toISOString();
     let deduplicated = false;
     let outputData: TOutput;
 
-    options.db.exec('BEGIN IMMEDIATE;');
-    try {
-      const existingAudit = definition.supportsIdempotency
-        ? (options.db
-            .prepare(
-              `SELECT id, entity_id, after_json
-               FROM audit_logs
-               WHERE action_name = ?
-                 AND idempotency_key = ?
-                 AND deduplicated_of_audit_id IS NULL
-               ORDER BY rowid ASC
-               LIMIT 1`,
-            )
-            .get(definition.name, idempotencyKey) as
-            | { id: string; entity_id: string; after_json: string | null }
-            | undefined)
-        : undefined;
-
-      const timestamp = new Date().toISOString();
-      auditId = `aud_${crypto.randomUUID()}`;
-
+    if (!useTransaction) {
+      const existingAudit = findExistingAudit(
+        options.db,
+        definition.supportsIdempotency,
+        definition.name,
+        idempotencyKey,
+      );
       if (existingAudit && existingAudit.after_json !== null) {
         deduplicated = true;
         outputData = JSON.parse(existingAudit.after_json) as TOutput;
-        options.db
-          .prepare(
-            `INSERT INTO audit_logs (
-              id, timestamp, actor_type, actor_id, device_id,
-              action_name, entity_type, entity_id,
-              before_json, after_json, reason, idempotency_key, deduplicated_of_audit_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
-          )
-          .run(
+        insertAuditLogRow({
+          db: options.db,
+          auditId,
+          timestamp,
+          actorType,
+          actorId,
+          deviceId,
+          actionName: definition.name,
+          entityType: definition.entityType,
+          entityId: existingAudit.entity_id,
+          afterJson: existingAudit.after_json,
+          reason: options.reason ?? null,
+          idempotencyKey,
+          deduplicatedOfAuditId: existingAudit.id,
+          overrideByUserId,
+        });
+      } else {
+        outputData = definition.handler(txContext, validatedInput);
+        const entityId = definition.getEntityId
+          ? definition.getEntityId(validatedInput, outputData)
+          : idempotencyKey;
+
+        options.db.exec('BEGIN IMMEDIATE;');
+        try {
+          const outboxSpec = definition.buildOutboxEvent
+            ? definition.buildOutboxEvent(validatedInput, outputData)
+            : null;
+          if (outboxSpec) {
+            outboxEventId = enqueueOutboxEvent(options.db, outboxSpec);
+          }
+          insertAuditLogRow({
+            db: options.db,
             auditId,
             timestamp,
             actorType,
             actorId,
             deviceId,
-            definition.name,
-            definition.entityType,
-            existingAudit.entity_id,
-            existingAudit.after_json,
-            options.reason ?? null,
+            actionName: definition.name,
+            entityType: definition.entityType,
+            entityId,
+            afterJson: JSON.stringify(outputData),
+            reason: options.reason ?? null,
             idempotencyKey,
-            existingAudit.id,
-          );
-      } else {
-        outputData = definition.handler(
-          {
-            db: options.db,
-            dryRun: false,
-            actorType,
-            actorId,
-            deviceId,
-            idempotencyKey,
-          },
-          validatedInput,
-        );
+            deduplicatedOfAuditId: null,
+            overrideByUserId,
+          });
+          options.db.exec('COMMIT;');
+        } catch (err) {
+          options.db.exec('ROLLBACK;');
+          throw err;
+        }
+      }
 
+      return {
+        ok: true,
+        action: definition.name,
+        dryRun: false,
+        deduplicated,
+        auditId,
+        outboxEventId,
+        data: outputData,
+      };
+    }
+
+    options.db.exec('BEGIN IMMEDIATE;');
+    try {
+      const existingAudit = findExistingAudit(
+        options.db,
+        definition.supportsIdempotency,
+        definition.name,
+        idempotencyKey,
+      );
+
+      if (existingAudit && existingAudit.after_json !== null) {
+        deduplicated = true;
+        outputData = JSON.parse(existingAudit.after_json) as TOutput;
+        insertAuditLogRow({
+          db: options.db,
+          auditId,
+          timestamp,
+          actorType,
+          actorId,
+          deviceId,
+          actionName: definition.name,
+          entityType: definition.entityType,
+          entityId: existingAudit.entity_id,
+          afterJson: existingAudit.after_json,
+          reason: options.reason ?? null,
+          idempotencyKey,
+          deduplicatedOfAuditId: existingAudit.id,
+          overrideByUserId,
+        });
+      } else {
+        outputData = definition.handler(txContext, validatedInput);
         const entityId = definition.getEntityId
           ? definition.getEntityId(validatedInput, outputData)
           : idempotencyKey;
@@ -227,27 +438,22 @@ export function defineAction<TInput, TOutput>(
           outboxEventId = enqueueOutboxEvent(options.db, outboxSpec);
         }
 
-        options.db
-          .prepare(
-            `INSERT INTO audit_logs (
-              id, timestamp, actor_type, actor_id, device_id,
-              action_name, entity_type, entity_id,
-              before_json, after_json, reason, idempotency_key, deduplicated_of_audit_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL)`,
-          )
-          .run(
-            auditId,
-            timestamp,
-            actorType,
-            actorId,
-            deviceId,
-            definition.name,
-            definition.entityType,
-            entityId,
-            JSON.stringify(outputData),
-            options.reason ?? null,
-            idempotencyKey,
-          );
+        insertAuditLogRow({
+          db: options.db,
+          auditId,
+          timestamp,
+          actorType,
+          actorId,
+          deviceId,
+          actionName: definition.name,
+          entityType: definition.entityType,
+          entityId,
+          afterJson: JSON.stringify(outputData),
+          reason: options.reason ?? null,
+          idempotencyKey,
+          deduplicatedOfAuditId: null,
+          overrideByUserId,
+        });
 
         if (crashAt === 'before-commit') {
           throw new CrashInjectionError(
@@ -292,6 +498,7 @@ export function defineAction<TInput, TOutput>(
       description: definition.description,
       supportsIdempotency: definition.supportsIdempotency,
       supportsDryRun: definition.supportsDryRun,
+      isWrite,
     },
     execute: (rawInput, options) => execute(rawInput, options),
   });

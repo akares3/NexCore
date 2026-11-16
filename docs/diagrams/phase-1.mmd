@@ -1,0 +1,10 @@
+flowchart TD
+  AUTH["core.auth.verifyPin (Argon2id + 5/10/15 Lockout)"] --> RBAC["RBAC & core.rbac.override (7 Roles, 66 Permissions)"]
+  RBAC -->|ai_agent| RO["Read-Only Guard (RBAC_DENIED on writes)"]
+  MCP["core.mcpToken.issue / revoke (SHA-256 + TTL)"] --> MCPSRV["Localhost MCP Server"]
+  OUTBOX["EventOutboxWorker (sequence_num ASC)"] -->|max_attempts| DLQ["dead_letter"]
+  DLQ -->|core.outbox.replay| OUTBOX
+  OUTBOX -->|60s recovery >5m| STALE["processing -> pending"]
+  BKP["core.backup.run / runDaily / runMonthly"] -->|VACUUM INTO + Argon2id + AES-256-GCM| ENC["Encrypted File (16B salt + 12B nonce)"]
+  ENC -->|core.backup.restore + integrity_check| RESTORE["Verified Restore + auto-prune"]
+  MIG["db:migrate <-> db:rollback"] --> AUD["audit_logs (duration_ms)"]

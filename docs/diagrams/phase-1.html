@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexCore ERP — Phase 1 Architecture Diagram</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem; background: #0f172a; color: #e2e8f0; }
+    h1 { font-size: 1.4rem; margin-bottom: 0.5rem; }
+    p { color: #94a3b8; margin-bottom: 1.5rem; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 1.25rem; margin-bottom: 1.5rem; }
+    svg { width: 100%; max-width: 980px; height: auto; display: block; }
+    pre { background: #020617; padding: 1rem; border-radius: 8px; overflow-x: auto; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h1>NexCore ERP — Phase 1: Core, Security, Seeds &amp; DR (Offline)</h1>
+  <p>Argon2id PIN Lockout, RBAC &amp; ai_agent Read-Only Guard, Revocable MCP Tokens, EventOutboxWorker &amp; AES-256-GCM Backups</p>
+
+  <div class="card">
+    <svg viewBox="0 0 960 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Phase 1 Architecture">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+        </marker>
+      </defs>
+
+      <rect x="20" y="20" width="280" height="72" rx="8" fill="#172554" stroke="#60a5fa" stroke-width="2" />
+      <text x="160" y="48" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">Argon2id Auth &amp; Progressive Lockout</text>
+      <text x="160" y="68" text-anchor="middle" fill="#bfdbfe" font-size="11">5m / 30m / 24h + core.rbac.override</text>
+
+      <rect x="340" y="20" width="280" height="72" rx="8" fill="#064e3b" stroke="#34d399" stroke-width="2" />
+      <text x="480" y="48" text-anchor="middle" fill="#ecfdf5" font-size="13" font-weight="700">RBAC Seeds &amp; Read-Only Guard</text>
+      <text x="480" y="68" text-anchor="middle" fill="#a7f3d0" font-size="11">7 Roles, 66 Permissions, ai_agent blocked</text>
+
+      <rect x="660" y="20" width="280" height="72" rx="8" fill="#1e1b4b" stroke="#a78bfa" stroke-width="2" />
+      <text x="800" y="48" text-anchor="middle" fill="#f5f3ff" font-size="13" font-weight="700">Revocable MCP Tokens</text>
+      <text x="800" y="68" text-anchor="middle" fill="#ddd6fe" font-size="11">issue / revoke + SHA-256 + TTL check</text>
+
+      <rect x="20" y="145" width="440" height="86" rx="8" fill="#312e81" stroke="#818cf8" stroke-width="2" />
+      <text x="240" y="175" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">EventOutboxWorker &amp; Crash Recovery</text>
+      <text x="240" y="195" text-anchor="middle" fill="#c7d2fe" font-size="11">sequence_num ASC -&gt; dead_letter -&gt; core.outbox.replay</text>
+      <text x="240" y="213" text-anchor="middle" fill="#c7d2fe" font-size="11">60s periodic sweep recovers stuck processing (&gt;5m)</text>
+
+      <rect x="500" y="145" width="440" height="86" rx="8" fill="#064e3b" stroke="#10b981" stroke-width="2" />
+      <text x="720" y="175" text-anchor="middle" fill="#ecfdf5" font-size="13" font-weight="700">AES-256-GCM Backup &amp; DR Engine</text>
+      <text x="720" y="195" text-anchor="middle" fill="#a7f3d0" font-size="11">VACUUM INTO + Argon2id + 16B salt + 12B nonce</text>
+      <text x="720" y="213" text-anchor="middle" fill="#a7f3d0" font-size="11">runDaily / runMonthly / verify / restore / auto-prune</text>
+
+      <rect x="20" y="280" width="920" height="86" rx="8" fill="#3b0764" stroke="#e879f9" stroke-width="2" />
+      <text x="480" y="310" text-anchor="middle" fill="#fdf4ff" font-size="13" font-weight="700">Schema Migration v2 &lt;-&gt; v1 Rollback + Acceptance Gate C.1</text>
+      <text x="480" y="330" text-anchor="middle" fill="#f5d0fe" font-size="11">db:migrate &amp;&amp; db:rollback &amp;&amp; db:migrate (duration_ms in audit_logs)</text>
+      <text x="480" y="348" text-anchor="middle" fill="#f5d0fe" font-size="11">P1-T01 .. P1-T05 + verify-manifest.mjs + write-acceptance-result.mjs</text>
+
+      <line x1="300" y1="56" x2="338" y2="56" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="620" y1="56" x2="658" y2="56" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="240" y1="92" x2="240" y2="143" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="720" y1="92" x2="720" y2="143" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="240" y1="231" x2="240" y2="278" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="720" y1="231" x2="720" y2="278" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+    </svg>
+  </div>
+
+  <div class="card">
+    <h2>Mermaid Source (<code>phase-1.mmd</code>)</h2>
+    <pre>flowchart TD
+  AUTH["core.auth.verifyPin (Argon2id + 5/10/15 Lockout)"] --&gt; RBAC["RBAC &amp; core.rbac.override (7 Roles, 66 Permissions)"]
+  RBAC --&gt;|ai_agent| RO["Read-Only Guard (RBAC_DENIED on writes)"]
+  MCP["core.mcpToken.issue / revoke (SHA-256 + TTL)"] --&gt; MCPSRV["Localhost MCP Server"]
+  OUTBOX["EventOutboxWorker (sequence_num ASC)"] --&gt;|max_attempts| DLQ["dead_letter"]
+  DLQ --&gt;|core.outbox.replay| OUTBOX
+  OUTBOX --&gt;|60s recovery &gt;5m| STALE["processing -&gt; pending"]
+  BKP["core.backup.run / runDaily / runMonthly"] --&gt;|VACUUM INTO + Argon2id + AES-256-GCM| ENC["Encrypted File (16B salt + 12B nonce)"]
+  ENC --&gt;|core.backup.restore + integrity_check| RESTORE["Verified Restore + auto-prune"]
+  MIG["db:migrate &lt;-&gt; db:rollback"] --&gt; AUD["audit_logs (duration_ms)"]</pre>
+  </div>
+</body>
+</html>
