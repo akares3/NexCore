@@ -5,8 +5,35 @@ import os from 'node:os';
 import path from 'node:path';
 import { normalizePosixPath, parseFlags } from './verify-manifest.mjs';
 
+function sha256(data) {
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+
 function sha256File(filePath) {
-  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+  return sha256(fs.readFileSync(filePath));
+}
+
+function repoRoot() {
+  return execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+}
+
+function toRepoRelative(targetPath) {
+  const root = repoRoot();
+  const relative = path.relative(root, targetPath);
+  return relative.split(path.sep).join('/');
+}
+
+/**
+ * Hashes a tracked file exactly as it existed in a given commit.
+ * Phase sign-offs are bound to immutable git history, not to a file that
+ * later phases legitimately extend (feature_list.json grows every phase).
+ */
+function hashFileAtCommit(commit, filePath) {
+  const relative = toRepoRelative(filePath);
+  const blob = execFileSync('git', ['show', `${commit}:${relative}`], {
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return sha256(blob);
 }
 
 function readReviewerSecret() {
@@ -23,6 +50,31 @@ function readReviewerSecret() {
     throw new Error(`Reviewer secret file is empty: ${secretPath}`);
   }
   return secret;
+}
+
+function verifyArtifactDigest(label, recordedSha, livePath, signedCommit) {
+  if (!fs.existsSync(livePath)) {
+    throw new Error(`${label} missing at ${livePath}`);
+  }
+  const liveSha = sha256File(livePath);
+  if (liveSha === recordedSha) {
+    return 'live';
+  }
+  if (signedCommit) {
+    let atCommitSha = null;
+    try {
+      atCommitSha = hashFileAtCommit(signedCommit, livePath);
+    } catch {
+      atCommitSha = null;
+    }
+    if (atCommitSha === recordedSha) {
+      return 'signed-commit';
+    }
+  }
+  throw new Error(
+    `${label} SHA-256 mismatch: recorded ${recordedSha}, live ${liveSha} ` +
+      `(and not recoverable from commit ${signedCommit ?? 'n/a'})`,
+  );
 }
 
 function main() {
@@ -46,11 +98,9 @@ function main() {
   }
 
   const tagName = `phase-${phase}-accepted`;
-  const tagTarget = execFileSync(
-    'git',
-    ['rev-list', '-n', '1', `refs/tags/${tagName}`],
-    { encoding: 'utf8' },
-  ).trim();
+  const tagTarget = execFileSync('git', ['rev-list', '-n', '1', `refs/tags/${tagName}`], {
+    encoding: 'utf8',
+  }).trim();
 
   const acceptanceResult = JSON.parse(fs.readFileSync(resultPath, 'utf8'));
   const signoff = JSON.parse(fs.readFileSync(signoffPath, 'utf8'));
@@ -59,32 +109,51 @@ function main() {
     throw new Error(`Tag commit mismatch for ${tagName}`);
   }
 
-  const junitSha = sha256File(normalizePosixPath(acceptanceResult.junit_path));
-  const featureListSha = sha256File(normalizePosixPath(acceptanceResult.feature_list_path));
-  if (junitSha !== signoff.junit_sha256 || featureListSha !== signoff.feature_list_sha256) {
-    throw new Error('File SHA-256 mismatch against signoff.json');
-  }
-
+  // 1. Cryptographic check: HMAC over the values that were actually signed.
   const secret = readReviewerSecret();
   const canonicalPayload = JSON.stringify({
     phase: Number(phase),
     commit_hash: signoff.commit_hash,
-    junit_sha256: junitSha,
-    feature_list_sha256: featureListSha,
+    junit_sha256: signoff.junit_sha256,
+    feature_list_sha256: signoff.feature_list_sha256,
   });
 
-  const expectedHmac = crypto
-    .createHmac('sha256', secret)
-    .update(canonicalPayload)
-    .digest('hex');
-
+  const expectedHmac = crypto.createHmac('sha256', secret).update(canonicalPayload).digest('hex');
   const actualBuf = Buffer.from(String(signoff.signature_hmac_sha256), 'utf8');
   const expectedBuf = Buffer.from(expectedHmac, 'utf8');
   if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
     throw new Error('Invalid HMAC signature in signoff.json');
   }
 
-  console.log(`Verified phase ${phase} signoff and tag ${tagName}`);
+  // 2. The signed digests must match the journaled artifacts.
+  const manifestOk = verifyArtifactDigest(
+    'feature_list.json',
+    acceptanceResult.feature_list_sha256,
+    normalizePosixPath(acceptanceResult.feature_list_path),
+    signoff.commit_hash,
+  );
+  const junitOk = verifyArtifactDigest(
+    'junit.xml',
+    acceptanceResult.junit_sha256,
+    normalizePosixPath(acceptanceResult.junit_path),
+    null,
+  );
+
+  if (signoff.feature_list_sha256 !== acceptanceResult.feature_list_sha256) {
+    throw new Error('feature_list_sha256 differs between signoff.json and acceptance-result.json');
+  }
+  if (signoff.junit_sha256 !== acceptanceResult.junit_sha256) {
+    throw new Error('junit_sha256 differs between signoff.json and acceptance-result.json');
+  }
+
+  const suffix =
+    manifestOk === 'signed-commit'
+      ? ' (feature_list.json verified against the signed commit snapshot)'
+      : '';
+  console.log(`Verified phase ${phase} signoff and tag ${tagName}${suffix}`);
+  if (junitOk !== 'live') {
+    console.log(`junit.xml source: ${junitOk}`);
+  }
 }
 
 try {
