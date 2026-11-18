@@ -25,6 +25,6 @@ export default defineConfig({
       'apps/*/test/**/*.test.ts',
     ],
     environment: 'node',
-    testTimeout: 60000,
+    testTimeout: 15000,
   },
 });

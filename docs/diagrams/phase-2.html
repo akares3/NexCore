@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexCore ERP — Phase 2 Architecture Diagram</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem; background: #0f172a; color: #e2e8f0; }
+    h1 { font-size: 1.4rem; margin-bottom: 0.5rem; }
+    p { color: #94a3b8; margin-bottom: 1.5rem; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 1.25rem; margin-bottom: 1.5rem; }
+    svg { width: 100%; max-width: 980px; height: auto; display: block; }
+    pre { background: #020617; padding: 1rem; border-radius: 8px; overflow-x: auto; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h1>NexCore ERP — Phase 2: Inventory, Suppliers &amp; Recipes (Offline)</h1>
+  <p>19 Inventory Tables, Milli-Piaster Recipe Costing, Purchase Invoice Uniqueness, 86 Manager Triggers &amp; Stock Valuations</p>
+
+  <div class="card">
+    <svg viewBox="0 0 960 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Phase 2 Architecture">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+        </marker>
+      </defs>
+
+      <rect x="20" y="20" width="290" height="76" rx="8" fill="#172554" stroke="#60a5fa" stroke-width="2" />
+      <text x="165" y="48" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">Suppliers &amp; Purchases</text>
+      <text x="165" y="68" text-anchor="middle" fill="#bfdbfe" font-size="11">recordPurchase + vat_input_receivable</text>
+      <text x="165" y="84" text-anchor="middle" fill="#bfdbfe" font-size="11">UNIQUE(supplier_id, invoice_number) + settle</text>
+
+      <rect x="335" y="20" width="290" height="76" rx="8" fill="#064e3b" stroke="#34d399" stroke-width="2" />
+      <text x="480" y="48" text-anchor="middle" fill="#ecfdf5" font-size="13" font-weight="700">Recipes &amp; Milli-Piaster Costing</text>
+      <text x="480" y="68" text-anchor="middle" fill="#a7f3d0" font-size="11">UNIQUE(parent_item_id, variant_key)</text>
+      <text x="480" y="84" text-anchor="middle" fill="#a7f3d0" font-size="11">cost_remainder_milli_piasters (&lt;= 1000 / 300 orders)</text>
+
+      <rect x="650" y="20" width="290" height="76" rx="8" fill="#1e1b4b" stroke="#a78bfa" stroke-width="2" />
+      <text x="795" y="48" text-anchor="middle" fill="#f5f3ff" font-size="13" font-weight="700">Availability &amp; 86 Triggers</text>
+      <text x="795" y="68" text-anchor="middle" fill="#ddd6fe" font-size="11">available_to_sell + item_availability_log</text>
+      <text x="795" y="84" text-anchor="middle" fill="#ddd6fe" font-size="11">manual_86 manager/owner ABORT triggers</text>
+
+      <rect x="20" y="150" width="560" height="84" rx="8" fill="#312e81" stroke="#818cf8" stroke-width="2" />
+      <text x="300" y="180" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">stock_movements (Append-Only Ledger)</text>
+      <text x="300" y="200" text-anchor="middle" fill="#c7d2fe" font-size="11">opening / purchase / sale_deduction / waste / reconciliation_adjustment</text>
+      <text x="300" y="218" text-anchor="middle" fill="#c7d2fe" font-size="11">Protected by trg_stock_movements_no_update &amp; no_delete (ABORT)</text>
+
+      <rect x="610" y="150" width="330" height="84" rx="8" fill="#064e3b" stroke="#10b981" stroke-width="2" />
+      <text x="775" y="180" text-anchor="middle" fill="#ecfdf5" font-size="13" font-weight="700">Reconcile &amp; Valuations</text>
+      <text x="775" y="200" text-anchor="middle" fill="#a7f3d0" font-size="11">rebuildItemCostProjection (avg_cost)</text>
+      <text x="775" y="218" text-anchor="middle" fill="#a7f3d0" font-size="11">stock_counts + stock_valuations snapshots</text>
+
+      <rect x="20" y="285" width="920" height="82" rx="8" fill="#3b0764" stroke="#e879f9" stroke-width="2" />
+      <text x="480" y="315" text-anchor="middle" fill="#fdf4ff" font-size="13" font-weight="700">modules/inventory (@nexcore/inventory) + Acceptance Gate C.2</text>
+      <text x="480" y="335" text-anchor="middle" fill="#f5d0fe" font-size="11">12 Actions exposed on CLI + MCP via defineAction</text>
+      <text x="480" y="353" text-anchor="middle" fill="#f5d0fe" font-size="11">P2-T01 .. P2-T04 + backup-restore-gate + verify-manifest + write-acceptance-result</text>
+
+      <line x1="165" y1="96" x2="165" y2="148" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="480" y1="96" x2="480" y2="148" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="580" y1="192" x2="608" y2="192" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="795" y1="96" x2="795" y2="148" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="300" y1="234" x2="300" y2="283" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="775" y1="234" x2="775" y2="283" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+    </svg>
+  </div>
+
+  <div class="card">
+    <h2>Mermaid Source (<code>phase-2.mmd</code>)</h2>
+    <pre>flowchart TD
+  SUP["inventory.supplier.create"] --&gt; PUR["inventory.stock.recordPurchase (UNIQUE supplier+invoice)"]
+  PUR --&gt;|vat_piasters| VAT["vat_input_receivable"]
+  PUR --&gt;|subtotal_piasters| MOV["stock_movements (Append-Only + ABORT Triggers)"]
+  PUR --&gt; SETTLE["inventory.purchase.settle / reverse"]
+  ITM["inventory.item.create + modifierGroup.create"] --&gt; REC["inventory.recipe.set (UNIQUE parent+variant_key)"]
+  REC --&gt; COST["Milli-Piaster Costing + cost_remainder_milli_piasters (300 Orders &lt;= 1000)"]
+  COST --&gt; MOV
+  MOV --&gt; REBUILD["rebuildItemCostProjection (avg_cost_milli_piasters)"]
+  RECON["inventory.stock.reconcile"] --&gt; REBUILD
+  RECON --&gt; VAL["stock_valuations (reason=reconciliation)"]
+  AVAIL["inventory.item.setAvailability (Trigger: manual_86 manager/owner)"] --&gt; LOG["item_availability_log"]
+  AVAIL --&gt; BAL["inventory.stock.getBalances (available_to_sell)"]</pre>
+  </div>
+</body>
+</html>

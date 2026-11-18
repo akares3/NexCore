@@ -1,5 +1,6 @@
 import fs from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { applySchemaAndSeeds, openDatabase, verifyBootGuard } from '@nexcore/database';
 import { executeRegisteredAction } from './define-action.js';
 import { startMcpServer } from './mcp-server.js';
@@ -84,7 +85,20 @@ function ensureInitializedDatabase() {
   return db;
 }
 
+async function loadInstalledModules(): Promise<void> {
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const moduleEntrypoints = [
+    path.resolve(currentDir, '../../../modules/inventory/dist/index.js'),
+  ];
+  for (const entryPath of moduleEntrypoints) {
+    if (fs.existsSync(entryPath)) {
+      await import(pathToFileURL(entryPath).href);
+    }
+  }
+}
+
 export async function runCli(argv: string[]): Promise<number> {
+  await loadInstalledModules();
   const { positional, flags } = parseCliArgs(argv);
   const command = positional[0];
 

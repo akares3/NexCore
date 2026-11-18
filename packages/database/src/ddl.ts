@@ -1258,6 +1258,12 @@ INSERT OR IGNORE INTO accounts (id, code, name, account_type, system_role, is_ac
   ('acc_6050', '6050', 'تسوية فروق الورديات العامة',         'expense',   'shift_over_short',             1),
   ('acc_6060', '6060', 'فروق عجز/زيادة النقدية بالدرج',       'expense',   'variance_cash',                1),
   ('acc_6070', '6070', 'فروق عجز/زيادة وسائل الدفع الإلكتروني','expense',  'variance_electronic',          1);
+
+INSERT OR IGNORE INTO warehouses (id, branch_id, name, is_default_prep_warehouse, is_active, created_at) VALUES
+  ('wh_br1_main', 'branch_br1', 'المخزن الرئيسي للفرع الرئيسي', 1, 1, '2026-01-01T00:00:00Z');
+
+INSERT OR IGNORE INTO categories (id, name, sort_order) VALUES
+  ('cat_default', 'عام', 0);
 `;
 
 export const MIGRATION_V2_INDEXES_SQL = `
@@ -1266,9 +1272,15 @@ CREATE INDEX IF NOT EXISTS idx_event_outbox_status_seq ON event_outbox (status, 
 CREATE INDEX IF NOT EXISTS idx_users_role_id ON users (role_id);
 CREATE INDEX IF NOT EXISTS idx_backups_log_branch_created ON backups_log (branch_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_mcp_tokens_hash ON mcp_tokens (token_hash);
+CREATE INDEX IF NOT EXISTS idx_stock_movements_wh_item ON stock_movements (warehouse_id, item_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_purchase_invoices_supplier_num ON purchase_invoices (supplier_id, invoice_number);
+CREATE INDEX IF NOT EXISTS idx_item_availability_item_branch ON item_availability (item_id, branch_id);
 `;
 
 export const ROLLBACK_V2_INDEXES_SQL = `
+DROP INDEX IF EXISTS idx_item_availability_item_branch;
+DROP INDEX IF EXISTS idx_purchase_invoices_supplier_num;
+DROP INDEX IF EXISTS idx_stock_movements_wh_item;
 DROP INDEX IF EXISTS idx_mcp_tokens_hash;
 DROP INDEX IF EXISTS idx_backups_log_branch_created;
 DROP INDEX IF EXISTS idx_users_role_id;

@@ -29,7 +29,10 @@ afterEach(() => {
 });
 
 describe('Phase 1 Argon2id & Progressive Lockout', () => {
-  it('P1-T01: hashes PINs with Argon2id, enforces 5/10/15 progressive lockout, unlocks via core.rbac.override, and rejects invalid FKs', () => {
+  it(
+    'P1-T01: hashes PINs with Argon2id, enforces 5/10/15 progressive lockout, unlocks via core.rbac.override, and rejects invalid FKs',
+    { timeout: 45000 },
+    () => {
     const db = openDatabase({ dbPath: createTempDbPath('p1-t01.db') });
     try {
       const fkRow = db.prepare('PRAGMA foreign_keys;').get() as { foreign_keys: number };
@@ -176,5 +179,6 @@ describe('Phase 1 Argon2id & Progressive Lockout', () => {
     } finally {
       db.close();
     }
-  });
+  },
+  );
 });

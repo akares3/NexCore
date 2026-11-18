@@ -1,0 +1,13 @@
+flowchart TD
+  SUP["inventory.supplier.create"] --> PUR["inventory.stock.recordPurchase (UNIQUE supplier+invoice)"]
+  PUR -->|vat_piasters| VAT["vat_input_receivable"]
+  PUR -->|subtotal_piasters| MOV["stock_movements (Append-Only + ABORT Triggers)"]
+  PUR --> SETTLE["inventory.purchase.settle / reverse"]
+  ITM["inventory.item.create + modifierGroup.create"] --> REC["inventory.recipe.set (UNIQUE parent+variant_key)"]
+  REC --> COST["Milli-Piaster Costing + cost_remainder_milli_piasters (300 Orders <= 1000)"]
+  COST --> MOV
+  MOV --> REBUILD["rebuildItemCostProjection (avg_cost_milli_piasters)"]
+  RECON["inventory.stock.reconcile"] --> REBUILD
+  RECON --> VAL["stock_valuations (reason=reconciliation)"]
+  AVAIL["inventory.item.setAvailability (Trigger: manual_86 manager/owner)"] --> LOG["item_availability_log"]
+  AVAIL --> BAL["inventory.stock.getBalances (available_to_sell)"]

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export NEXCORE_ACCEPTANCE_DIR="${NEXCORE_ACCEPTANCE_DIR:-$HOME/nexcore-acceptance}"
+node scripts/verify-signoff.mjs --phase 1
+test -z "$(git status --porcelain)"
+pnpm verify && bash scripts/lint-forbidden.sh
+mkdir -p "$NEXCORE_ACCEPTANCE_DIR/phase-2"
+pnpm test --reporter=junit --outputFile="$NEXCORE_ACCEPTANCE_DIR/phase-2/junit.xml"
+pnpm vitest run modules/inventory/test/recipe-milli-piasters.test.ts
+pnpm vitest run modules/inventory/test/purchase-invoice-unique.test.ts
+pnpm vitest run modules/inventory/test/availability-and-86-triggers.test.ts
+pnpm vitest run modules/inventory/test/reconcile-and-valuations.test.ts
+pnpm vitest run packages/core/test/backup-restore-gate.test.ts
+test -s docs/diagrams/phase-2.mmd && test -s docs/diagrams/phase-2.html
+node scripts/verify-manifest.mjs --phase 2 --manifest feature_list.json --junit "$NEXCORE_ACCEPTANCE_DIR/phase-2/junit.xml"
+node scripts/write-acceptance-result.mjs --phase 2 --junit "$NEXCORE_ACCEPTANCE_DIR/phase-2/junit.xml" --out "$NEXCORE_ACCEPTANCE_DIR/phase-2/acceptance-result.json"
+test -z "$(git status --porcelain)"

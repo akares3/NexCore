@@ -46,6 +46,27 @@
           "description": "AES-256-GCM encrypted backups (16B salt + 12B nonce), wrong passphrase rejection, core.backup.restore, and auto-prune"
         }
       ]
+    },
+    "2": {
+      "name": "Inventory, Suppliers & Recipes",
+      "tests": [
+        {
+          "test_id": "P2-T01",
+          "description": "300-order milli-piaster recipe costing accuracy (abs error <= 1000 milli-piasters) and UNIQUE(parent_item_id, variant_key)"
+        },
+        {
+          "test_id": "P2-T02",
+          "description": "recordPurchase vat_input_receivable separation, duplicate invoice rejection per supplier, and supplier payable settlement"
+        },
+        {
+          "test_id": "P2-T03",
+          "description": "inventory.item.setAvailability available_to_sell, manual_86 manager-approval trigger, and item_availability_log"
+        },
+        {
+          "test_id": "P2-T04",
+          "description": "inventory.stock.reconcile avg_cost projection rebuild, stock_valuations snapshot, and append-only stock_movements triggers"
+        }
+      ]
     }
   }
 }
