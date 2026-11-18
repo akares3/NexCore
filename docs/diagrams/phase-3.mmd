@@ -1,0 +1,12 @@
+flowchart TD
+  Seed["35 Accounts + branch_tax_policies (Appendix E.5)"] --> Guard["Boot Guard & Chart Integrity (verifyAccountingChartIntegrity)"]
+  Guard --> Tax["5-Step VAT & Service Engine\n(Net -> Discount -> Dine-in Service -> VAT -> Total)"]
+  Tax --> Round["Once-Per-Invoice Cash Rounding\n-> rounding_gain_loss (acc_6040)"]
+  Round --> Journal["postBalancedJournalEntry\nSUM(debit) == SUM(credit)"]
+  Exp["accounting.expense.record\n(drawer > 50000 requires owner/manager)"] --> Journal
+  Safe["accounting.safe.transfer & openingBalance.set"] --> Journal
+  Journal --> Period{"accounting_periods.status"}
+  Period -->|open| Ledger["journal_entries + journal_lines\n(append-only SQLite triggers)"]
+  Period -->|closed| Abort["SQLite ABORT: trg_journal_entries_closed_period"]
+  Ledger --> Reversal["Cross-Period Refund (reversal_of_entry_id)\nin subsequent open period"]
+  Ledger --> Reports["balances / P&L / VAT / reconcile.outbox\n+ Offline CSV & OOXML XLSX (zlib)"]

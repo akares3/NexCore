@@ -89,6 +89,7 @@ async function loadInstalledModules(): Promise<void> {
   const currentDir = path.dirname(fileURLToPath(import.meta.url));
   const moduleEntrypoints = [
     path.resolve(currentDir, '../../../modules/inventory/dist/index.js'),
+    path.resolve(currentDir, '../../../modules/accounting/dist/index.js'),
   ];
   for (const entryPath of moduleEntrypoints) {
     if (fs.existsSync(entryPath)) {

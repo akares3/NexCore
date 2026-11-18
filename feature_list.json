@@ -67,6 +67,31 @@
           "description": "inventory.stock.reconcile avg_cost projection rebuild, stock_valuations snapshot, and append-only stock_movements triggers"
         }
       ]
+    },
+    "3": {
+      "name": "Phase 3 — Accounting, 35-Account Seed, Triggers & VAT",
+      "tests": [
+        {
+          "test_id": "P3-T01",
+          "description": "35-account chart seed uniqueness, boot guard rejection on missing/inactive system_role, openingBalance.set equity entry, and balanced trial balance"
+        },
+        {
+          "test_id": "P3-T02",
+          "description": "5-step VAT and dine-in service charge calculation (10000 -> 1200 -> 1568 -> 12768), append-only triggers on tax_policy/journal_entries/journal_lines, and line CHECK constraints"
+        },
+        {
+          "test_id": "P3-T03",
+          "description": "Invoice-level integer cash rounding posted to rounding_gain_loss (acc_6040) and cash drawer expense cap requiring manager/owner approval"
+        },
+        {
+          "test_id": "P3-T04",
+          "description": "Monthly accounting.period.close lock via trg_journal_entries_closed_period and cross-period reversal entry in subsequent open period"
+        },
+        {
+          "test_id": "P3-T05",
+          "description": "100% offline CSV and OOXML XLSX daily ledger export matching journal lines and exact monthly VAT report reconciliation"
+        }
+      ]
     }
   }
 }
