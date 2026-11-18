@@ -48,6 +48,21 @@ importers:
         specifier: workspace:*
         version: link:../../packages/database
 
+  modules/pos:
+    dependencies:
+      '@nexcore/accounting':
+        specifier: workspace:*
+        version: link:../accounting
+      '@nexcore/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@nexcore/database':
+        specifier: workspace:*
+        version: link:../../packages/database
+      '@nexcore/inventory':
+        specifier: workspace:*
+        version: link:../inventory
+
   packages/core:
     dependencies:
       '@nexcore/database':

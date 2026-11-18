@@ -92,6 +92,35 @@
           "description": "100% offline CSV and OOXML XLSX daily ledger export matching journal lines and exact monthly VAT report reconciliation"
         }
       ]
+    },
+    "4": {
+      "name": "Phase 4 — POS, COD Custody, Handover & KDS Engine",
+      "tests": [
+        {
+          "test_id": "P4-T01",
+          "description": "Order item firing to KDS, refirePrep superseding tickets, manual_86 manager trigger, negative quantity rejection, and KDS ticket recall/void"
+        },
+        {
+          "test_id": "P4-T02",
+          "description": "splitCheck split_parent and mergeOrders merged revenue exclusion, line-level tax policy snapshot preservation, and exact mixed payment total validation"
+        },
+        {
+          "test_id": "P4-T03",
+          "description": "Seeded single-order discount bps cap and cumulative cashier shift discount cap with manager PIN override and discounts_allowed GL posting"
+        },
+        {
+          "test_id": "P4-T04",
+          "description": "Automatic void_stage derivation, restock=1 vs restock=0 refund inventory/waste accounting, and trg_refund_same_payment_method trigger enforcement"
+        },
+        {
+          "test_id": "P4-T05",
+          "description": "COD driver_custody lifecycle, trg_settle_only_cod trigger, automatic courier_shortages generation, in-transit handover, and closeBlind COD/outbox guards"
+        },
+        {
+          "test_id": "P4-T06",
+          "description": "Full-day CLI E2E operational scenario with expected_cash/electronic equations, outbox reconciliation, and zero-piaster GL balance parity"
+        }
+      ]
     }
   }
 }

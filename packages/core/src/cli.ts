@@ -90,6 +90,7 @@ async function loadInstalledModules(): Promise<void> {
   const moduleEntrypoints = [
     path.resolve(currentDir, '../../../modules/inventory/dist/index.js'),
     path.resolve(currentDir, '../../../modules/accounting/dist/index.js'),
+    path.resolve(currentDir, '../../../modules/pos/dist/index.js'),
   ];
   for (const entryPath of moduleEntrypoints) {
     if (fs.existsSync(entryPath)) {
@@ -161,6 +162,12 @@ export async function runCli(argv: string[]): Promise<number> {
       typeof flags['override-by-user-id'] === 'string' ? flags['override-by-user-id'] : null;
 
     const inputPayload = buildActionPayload(flags);
+    if (deviceId !== null && inputPayload['device_id'] === undefined) {
+      inputPayload['device_id'] = deviceId;
+    }
+    if (reason !== null && inputPayload['reason'] === undefined) {
+      inputPayload['reason'] = reason;
+    }
 
     const result = executeRegisteredAction(command, inputPayload, {
       db,
