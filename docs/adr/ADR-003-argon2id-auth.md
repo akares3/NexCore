@@ -8,7 +8,7 @@
 Phase 1 requires RFC 9106 Argon2id hashing for user PINs/passwords (`users.pin_code_hash`, `users.password_hash`) and per-file key derivation for AES-256-GCM encrypted SQLite backups (`salt` + `nonce`). Node.js 24 and `node:sqlite` do not expose a native built-in Argon2id API, and ADR-001 prohibits native C++ build toolchains (`node-gyp` / Visual Studio Build Tools) so `pnpm install --frozen-lockfile` succeeds on clean machines.
 
 ## Decision
-NexCore adopts **`@noble/hashes` (`@noble/hashes/argon2.js`)**, an audited zero-dependency pure-JavaScript implementation of Argon2id (`m=4096, t=2, p=1, dkLen=32`) with random 16-byte salts (`crypto.randomBytes(16)`), standard PHC string encoding, and constant-time comparison via `crypto.timingSafeEqual`.
+NexCore adopts **`@noble/hashes` (`@noble/hashes/argon2.js`)**, an audited zero-dependency pure-JavaScript implementation of Argon2id (`m=19456, t=2, p=1, dkLen=32`) with random 16-byte salts (`crypto.randomBytes(16)`), standard PHC string encoding, and constant-time comparison via `crypto.timingSafeEqual`.
 
 ## Consequences
 - Zero native compilation dependencies across Windows and Linux.

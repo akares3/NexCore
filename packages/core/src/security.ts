@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { argon2id } from '@noble/hashes/argon2.js';
 
-const ARGON2_MEMORY_KB = 4096;
+const ARGON2_MEMORY_KB = 19456;
 const ARGON2_ITERATIONS = 2;
 const ARGON2_PARALLELISM = 1;
 const ARGON2_HASH_BYTES = 32;

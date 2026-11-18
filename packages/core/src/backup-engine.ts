@@ -7,13 +7,13 @@ import { argon2id } from '@noble/hashes/argon2.js';
 import { openDatabase } from '@nexcore/database';
 
 const BACKUP_MAGIC = Buffer.from('NXCBK01\0', 'ascii');
-const SQLITE_HEADER_PREFIX = Buffer.from('SQLite format 3', 'ascii');
+const SQLITE_HEADER_PREFIX = Buffer.from('SQLite format 3\0', 'ascii');
 const SALT_BYTES = 16;
 const NONCE_BYTES = 12;
 const AUTH_TAG_BYTES = 16;
 const HEADER_TOTAL_BYTES = BACKUP_MAGIC.length + SALT_BYTES + NONCE_BYTES + AUTH_TAG_BYTES;
 
-const ARGON2_M = 4096;
+const ARGON2_M = 19456;
 const ARGON2_T = 2;
 const ARGON2_P = 1;
 const AES_KEY_BYTES = 32;

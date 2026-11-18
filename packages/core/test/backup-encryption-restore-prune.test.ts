@@ -61,7 +61,9 @@ describe('Phase 1 Encrypted Backups, Restore & Auto-Prune', () => {
       expect(fs.existsSync(hourly.data.filePath)).toBe(true);
 
       const first16 = fs.readFileSync(hourly.data.filePath).subarray(0, 16);
-      expect(first16.subarray(0, 15).toString('ascii')).not.toBe('SQLite format 3');
+      expect(first16).toHaveLength(16);
+      expect(first16.toString('latin1')).not.toBe('SQLite format 3\0');
+      expect(first16.subarray(0, 15).toString('latin1')).not.toBe('SQLite format 3');
 
       // Wrong passphrase must fail both verify and restore
       expect(() => {
