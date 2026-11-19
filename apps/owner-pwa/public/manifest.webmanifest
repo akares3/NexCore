@@ -1,0 +1,12 @@
+{
+  "name": "NexCore — لوحة المالك",
+  "short_name": "NexCore Owner",
+  "description": "لوحة متابعة المالك للقراءة فقط — المبيعات والورديات وضريبة القيمة المضافة بالقرش",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "dir": "rtl",
+  "lang": "ar-EG",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "icons": []
+}

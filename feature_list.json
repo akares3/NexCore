@@ -134,6 +134,15 @@
           "description": "BranchLanHub device_token SHA-256 auth (401 on missing/wrong/inactive) and offline KDS ticket catch-up on reconnect without duplication"
         }
       ]
+    },
+    "6": {
+      "name": "Phase 6 — Cloud Sync & Owner Mobile PWA",
+      "tests": [
+        {
+          "test_id": "P6-T01",
+          "description": "Idempotent sync_outbox cloud sync across outage/recovery with zero duplicate records and exact-piaster Owner Mobile PWA parity"
+        }
+      ]
     }
   }
 }

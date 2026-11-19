@@ -1,0 +1,14 @@
+flowchart TD
+  POS["Local POS & Accounting SQLite\n(orders, shifts, order_payments, expenses, journal_entries)"] --> Cap["captureBranchOperationsToSyncOutbox\n(Deterministic idempotency_key -> INSERT OR IGNORE)"]
+  Cap --> Outbox["sync_outbox Table\n(pending -> synced / failed, Never Deleted)"]
+  Outbox --> Engine["CloudSyncEngine.syncOnce()\n(Reads pending + failed only; Never re-sends synced)"]
+  Engine --> Transport{{"CloudSyncTransport Interface"}}
+  Transport -->|Offline Tests| Mem["InMemoryCloudSyncTransport\n(Map<idempotency_key> + Outage & Ack-Drop Fault Injection)"]
+  Transport -->|Production| Supa["SupabaseHttpCloudSyncTransport\n(PostgREST ON CONFLICT idempotency_key DO NOTHING)"]
+  Mem -->|applied / duplicate_noop -> 0 Duplicates| Cloud["Deduplicated Cloud Records\n(StoredCloudSyncRecord[])"]
+  Supa -->|Prefer: resolution=ignore-duplicates| Cloud
+  Cloud --> CloudAgg["computeCloudOwnerBranchSummary()\n(Read-Only Integer Piaster Aggregation)"]
+  POS --> LocalAgg["computeLocalOwnerBranchSummary()\n(Direct SQLite + computeShiftExpectedTotals)"]
+  CloudAgg --> Parity["verifyOwnerDashboardParity()\n(Exact 0-Piaster Variance Guard across 27 KPIs)"]
+  LocalAgg --> Parity
+  CloudAgg --> PWA["Owner Mobile PWA (@nexcore/owner-pwa)\n(Offline RTL index.html + manifest + sw.js)"]

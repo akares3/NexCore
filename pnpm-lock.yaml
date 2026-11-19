@@ -48,6 +48,25 @@ importers:
         specifier: workspace:*
         version: link:../../modules/pos
 
+  apps/owner-pwa:
+    dependencies:
+      '@nexcore/sync-engine':
+        specifier: workspace:*
+        version: link:../../packages/sync-engine
+    devDependencies:
+      '@nexcore/accounting':
+        specifier: workspace:*
+        version: link:../../modules/accounting
+      '@nexcore/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@nexcore/database':
+        specifier: workspace:*
+        version: link:../../packages/database
+      '@nexcore/pos':
+        specifier: workspace:*
+        version: link:../../modules/pos
+
   modules/accounting:
     dependencies:
       '@nexcore/core':
@@ -91,6 +110,21 @@ importers:
         version: 1.8.0
 
   packages/database: {}
+
+  packages/sync-engine:
+    dependencies:
+      '@nexcore/accounting':
+        specifier: workspace:*
+        version: link:../../modules/accounting
+      '@nexcore/core':
+        specifier: workspace:*
+        version: link:../core
+      '@nexcore/database':
+        specifier: workspace:*
+        version: link:../database
+      '@nexcore/pos':
+        specifier: workspace:*
+        version: link:../../modules/pos
 
 packages:
 

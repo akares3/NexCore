@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexCore ERP — Phase 6 Architecture Diagram</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem; background: #0f172a; color: #e2e8f0; }
+    h1 { font-size: 1.4rem; margin-bottom: 0.5rem; }
+    p { color: #94a3b8; margin-bottom: 1.5rem; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 1.25rem; margin-bottom: 1.5rem; }
+    svg { width: 100%; max-width: 980px; height: auto; display: block; }
+    pre { background: #020617; padding: 1rem; border-radius: 8px; overflow-x: auto; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h1>NexCore ERP — Phase 6: Cloud Sync Engine &amp; Owner Mobile PWA (Offline)</h1>
+  <p>Idempotent sync_outbox Delivery across Outage/Recovery, Swappable CloudSyncTransport (InMemory / Supabase PostgREST), Read-Only Owner Mobile PWA &amp; Exact-Piaster Parity Verification</p>
+
+  <div class="card">
+    <svg viewBox="0 0 960 420" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Phase 6 Architecture">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+        </marker>
+      </defs>
+
+      <rect x="20" y="20" width="290" height="82" rx="8" fill="#172554" stroke="#60a5fa" stroke-width="2" />
+      <text x="165" y="45" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">Local SQLite Operational Truth</text>
+      <text x="165" y="65" text-anchor="middle" fill="#bfdbfe" font-size="11">orders, shifts, order_payments, expenses, GL</text>
+      <text x="165" y="83" text-anchor="middle" fill="#bfdbfe" font-size="11">captureBranchOperationsToSyncOutbox</text>
+
+      <rect x="335" y="20" width="290" height="82" rx="8" fill="#064e3b" stroke="#34d399" stroke-width="2" />
+      <text x="480" y="45" text-anchor="middle" fill="#ecfdf5" font-size="13" font-weight="700">sync_outbox &amp; CloudSyncEngine</text>
+      <text x="480" y="65" text-anchor="middle" fill="#a7f3d0" font-size="11">Reads pending/failed; skips synced rows</text>
+      <text x="480" y="83" text-anchor="middle" fill="#a7f3d0" font-size="11">Never deletes pending/failed rows on error</text>
+
+      <rect x="650" y="20" width="290" height="82" rx="8" fill="#1e1b4b" stroke="#a78bfa" stroke-width="2" />
+      <text x="795" y="45" text-anchor="middle" fill="#f5f3ff" font-size="13" font-weight="700">CloudSyncTransport Interface</text>
+      <text x="795" y="65" text-anchor="middle" fill="#ddd6fe" font-size="11">Tests: InMemoryCloudSyncTransport</text>
+      <text x="795" y="83" text-anchor="middle" fill="#ddd6fe" font-size="11">Prod: SupabaseHttpCloudSyncTransport</text>
+
+      <rect x="20" y="155" width="440" height="86" rx="8" fill="#312e81" stroke="#818cf8" stroke-width="2" />
+      <text x="240" y="183" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">Strict Idempotency Guarantee (UNIQUE idempotency_key)</text>
+      <text x="240" y="203" text-anchor="middle" fill="#c7d2fe" font-size="11">Outage -&gt; failed with error | Reconnect -&gt; exact once upload</text>
+      <text x="240" y="221" text-anchor="middle" fill="#c7d2fe" font-size="11">Commit-then-ACK-drop -&gt; retry hits duplicate_noop (0 duplicates)</text>
+
+      <rect x="490" y="155" width="450" height="86" rx="8" fill="#3f1d2b" stroke="#f472b6" stroke-width="2" />
+      <text x="715" y="183" text-anchor="middle" fill="#fdf2f8" font-size="13" font-weight="700">Exact-Piaster Parity Gate (0 Variance)</text>
+      <text x="715" y="203" text-anchor="middle" fill="#fbcfe8" font-size="11">computeLocalOwnerBranchSummary == computeCloudOwnerBranchSummary</text>
+      <text x="715" y="221" text-anchor="middle" fill="#fbcfe8" font-size="11">Checks 27 KPIs (Sales, GL VAT, Expected Cash/Card/Wallet/InstaPay)</text>
+
+      <rect x="20" y="295" width="920" height="88" rx="8" fill="#0f293d" stroke="#38bdf8" stroke-width="2" />
+      <text x="480" y="324" text-anchor="middle" fill="#f0f9ff" font-size="13" font-weight="700">Owner Mobile PWA (@nexcore/owner-pwa — Read-Only Offline Snapshot)</text>
+      <text x="480" y="344" text-anchor="middle" fill="#bae6fd" font-size="11">buildOwnerPwaViewModel + renderOwnerPwaHtml + public/{index.html,manifest.webmanifest,sw.js}</text>
+      <text x="480" y="362" text-anchor="middle" fill="#bae6fd" font-size="11">100% RTL Arabic Mobile Layout | Integer EGP Formatting | Zero Business Logic &amp; Zero External CDN</text>
+
+      <line x1="310" y1="61" x2="333" y2="61" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="625" y1="61" x2="648" y2="61" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="480" y1="102" x2="240" y2="153" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="795" y1="102" x2="715" y2="153" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="240" y1="241" x2="350" y2="293" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="715" y1="241" x2="610" y2="293" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+    </svg>
+  </div>
+
+  <div class="card">
+    <pre>flowchart TD
+  POS[Local POS &amp; Accounting SQLite] --&gt; Outbox[sync_outbox pending/failed]
+  Outbox --&gt; Engine[CloudSyncEngine]
+  Engine --&gt; Transport[CloudSyncTransport: InMemory / Supabase HTTP]
+  Transport --&gt; Cloud[Deduplicated Records by idempotency_key]
+  Cloud --&gt; Parity[verifyOwnerDashboardParity 0 piaster diff]
+  Cloud --&gt; PWA[Owner Mobile PWA RTL Offline Snapshot]</pre>
+  </div>
+</body>
+</html>

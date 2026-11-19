@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="ar-EG" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1120" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <title>NexCore — لوحة المالك (PWA)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0b1120; color: #f8fafc; padding: 16px; }
+    .container { max-width: 680px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    h1 { font-size: 1.25rem; margin: 0; }
+    .meta { color: #94a3b8; font-size: 0.82rem; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 700; }
+    .badge.ok { background: #064e3b; color: #6ee7b7; border: 1px solid #10b981; }
+    .badge.warn { background: #7f1d1d; color: #fca5a5; border: 1px solid #ef4444; }
+    .badge.neutral { background: #1e293b; color: #cbd5e1; border: 1px solid #475569; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .card { background: #111c33; border: 1px solid #1e293b; border-radius: 12px; padding: 12px; }
+    .label { color: #94a3b8; font-size: 0.78rem; margin-bottom: 4px; }
+    .value { font-size: 1.05rem; font-weight: 700; color: #38bdf8; }
+    .sub { color: #cbd5e1; font-size: 0.75rem; margin-top: 2px; }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header>
+      <div>
+        <h1 id="branch-title">لوحة المالك — متابعة الفروع</h1>
+        <div class="meta" id="sync-meta">بانتظار تحميل لقطة المزامنة السحابية...</div>
+      </div>
+      <span class="badge neutral" id="parity-badge">للقراءة فقط (أوفلاين)</span>
+    </header>
+    <section class="grid" aria-label="المؤشرات الرئيسية">
+      <article class="card"><div class="label">صافي التحصيل</div><div class="value" id="m-net">-</div></article>
+      <article class="card"><div class="label">إجمالي الفواتير المكتملة</div><div class="value" id="m-sales">-</div></article>
+      <article class="card"><div class="label">صافي ضريبة المخرجات (GL VAT)</div><div class="value" id="m-vat">-</div></article>
+      <article class="card"><div class="label">الورديات</div><div class="value" id="m-shifts">-</div></article>
+      <article class="card"><div class="label">النقدية المتوقعة بالدرج</div><div class="value" id="m-cash">-</div></article>
+      <article class="card"><div class="label">مبيعات الكارت</div><div class="value" id="m-card">-</div></article>
+      <article class="card"><div class="label">المحفظة الإلكترونية</div><div class="value" id="m-wallet">-</div></article>
+      <article class="card"><div class="label">إنستاباي</div><div class="value" id="m-instapay">-</div></article>
+    </section>
+  </main>
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+    function applySnapshot(model) {
+      if (!model || !model.formatted || !model.summary) return;
+      document.getElementById('branch-title').textContent = 'لوحة المالك — ' + (model.branch_name || model.branch_id);
+      document.getElementById('sync-meta').textContent = 'الفرع: ' + model.branch_id + ' | التحديث: ' + model.generated_at;
+      document.getElementById('m-net').textContent = model.formatted.net_collected_egp;
+      document.getElementById('m-sales').textContent = model.formatted.completed_sales_egp;
+      document.getElementById('m-vat').textContent = model.formatted.vat_output_egp;
+      document.getElementById('m-shifts').textContent = String(model.summary.shifts_total_count) + ' وردية';
+      document.getElementById('m-cash').textContent = model.formatted.expected_cash_egp;
+      document.getElementById('m-card').textContent = model.formatted.expected_card_egp;
+      document.getElementById('m-wallet').textContent = model.formatted.expected_wallet_egp;
+      document.getElementById('m-instapay').textContent = model.formatted.expected_instapay_egp;
+      const badge = document.getElementById('parity-badge');
+      if (model.parity && model.parity.ok) {
+        badge.className = 'badge ok';
+        badge.textContent = 'تطابق كامل بالقرش (0 قرش فرق)';
+      } else if (model.parity && !model.parity.ok) {
+        badge.className = 'badge warn';
+        badge.textContent = 'عدم تطابق: ' + String(model.parity.mismatches.length);
+      }
+    }
+    if (window.__NEXCORE_OWNER_SNAPSHOT__) {
+      applySnapshot(window.__NEXCORE_OWNER_SNAPSHOT__);
+    } else if (typeof fetch === 'function') {
+      fetch('./snapshot.json')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => { if (data) applySnapshot(data); })
+        .catch(() => {});
+    }
+  </script>
+</body>
+</html>
