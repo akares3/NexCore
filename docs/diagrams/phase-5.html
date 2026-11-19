@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexCore ERP — Phase 5 Architecture Diagram</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem; background: #0f172a; color: #e2e8f0; }
+    h1 { font-size: 1.4rem; margin-bottom: 0.5rem; }
+    p { color: #94a3b8; margin-bottom: 1.5rem; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 1.25rem; margin-bottom: 1.5rem; }
+    svg { width: 100%; max-width: 980px; height: auto; display: block; }
+    pre { background: #020617; padding: 1rem; border-radius: 8px; overflow-x: auto; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h1>NexCore ERP — Phase 5: Desktop UI, LAN Hub &amp; Thermal PrintWorker (Offline)</h1>
+  <p>Thin Electron/IPC UI Shell, Crash-Recoverable ESC/POS PrintWorker, SHA-256 Authenticated Branch LAN Hub &amp; Offline KDS Catch-Up, Real 300-Order POS P95 Benchmark</p>
+
+  <div class="card">
+    <svg viewBox="0 0 960 410" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Phase 5 Architecture">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+        </marker>
+      </defs>
+
+      <rect x="20" y="20" width="290" height="78" rx="8" fill="#172554" stroke="#60a5fa" stroke-width="2" />
+      <text x="165" y="46" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">Thin Desktop Shell &amp; IPC</text>
+      <text x="165" y="66" text-anchor="middle" fill="#bfdbfe" font-size="11">Electron preload + DesktopCashierController</text>
+      <text x="165" y="83" text-anchor="middle" fill="#bfdbfe" font-size="11">Delegates to executeRegisteredAction only</text>
+
+      <rect x="335" y="20" width="290" height="78" rx="8" fill="#064e3b" stroke="#34d399" stroke-width="2" />
+      <text x="480" y="46" text-anchor="middle" fill="#ecfdf5" font-size="13" font-weight="700">ThermalPrintWorker &amp; Recovery</text>
+      <text x="480" y="66" text-anchor="middle" fill="#a7f3d0" font-size="11">printing_started_at guard -&gt; reset queued</text>
+      <text x="480" y="83" text-anchor="middle" fill="#a7f3d0" font-size="11">Idempotent ESC/POS delivery (no reprints)</text>
+
+      <rect x="650" y="20" width="290" height="78" rx="8" fill="#1e1b4b" stroke="#a78bfa" stroke-width="2" />
+      <text x="795" y="46" text-anchor="middle" fill="#f5f3ff" font-size="13" font-weight="700">Real POS P95 Benchmark</text>
+      <text x="795" y="66" text-anchor="middle" fill="#ddd6fe" font-size="11">pnpm bench:pos (300x payAndComplete)</text>
+      <text x="795" y="83" text-anchor="middle" fill="#ddd6fe" font-size="11">Sorted P95 &lt; 300ms enforced via exit code</text>
+
+      <rect x="20" y="150" width="560" height="84" rx="8" fill="#312e81" stroke="#818cf8" stroke-width="2" />
+      <text x="300" y="180" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">BranchLanHub (Offline HTTP/SSE Server on Local Server DB)</text>
+      <text x="300" y="200" text-anchor="middle" fill="#c7d2fe" font-size="11">Bearer device_token SHA-256 verification against active devices (HTTP 401 if invalid/disabled)</text>
+      <text x="300" y="218" text-anchor="middle" fill="#c7d2fe" font-size="11">Monotonic seq event log for created / superseded / voided KDS tickets</text>
+
+      <rect x="610" y="150" width="330" height="84" rx="8" fill="#3f1d2b" stroke="#f472b6" stroke-width="2" />
+      <text x="775" y="180" text-anchor="middle" fill="#fdf2f8" font-size="13" font-weight="700">Offline KDS Catch-Up Client</text>
+      <text x="775" y="200" text-anchor="middle" fill="#fbcfe8" font-size="11">SSE stream + /lan/kds/events?after_seq=N</text>
+      <text x="775" y="218" text-anchor="middle" fill="#fbcfe8" font-size="11">event_id dedup -&gt; zero drops / zero duplicates</text>
+
+      <rect x="20" y="285" width="920" height="88" rx="8" fill="#0f293d" stroke="#38bdf8" stroke-width="2" />
+      <text x="480" y="314" text-anchor="middle" fill="#f0f9ff" font-size="13" font-weight="700">Single-Source Node:sqlite Storage (ADR-001 &amp; ADR-012)</text>
+      <text x="480" y="334" text-anchor="middle" fill="#bae6fd" font-size="11">PRAGMA foreign_keys=ON | WAL | busy_timeout=5000 | devices.last_sequence_number</text>
+      <text x="480" y="352" text-anchor="middle" fill="#bae6fd" font-size="11">All print_jobs, kds_tickets, orders &amp; ledger state persisted locally 100% offline</text>
+
+      <line x1="165" y1="98" x2="165" y2="148" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="480" y1="98" x2="480" y2="148" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="580" y1="192" x2="608" y2="192" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="300" y1="234" x2="300" y2="283" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+      <line x1="775" y1="234" x2="775" y2="283" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)" />
+    </svg>
+  </div>
+
+  <div class="card">
+    <pre>flowchart TD
+  UI[Electron UI Shell + DesktopCashierController] --> Core[executeRegisteredAction + node:sqlite WAL]
+  Core --> Bench[pnpm bench:pos 300 orders P95 &lt; 300ms]
+  Core --> Print[ThermalPrintWorker + recoverStuckPrintJobs]
+  Core --> Hub[BranchLanHub SHA-256 Bearer Auth -> KdsOfflineClient]</pre>
+  </div>
+</body>
+</html>

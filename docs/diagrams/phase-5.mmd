@@ -1,0 +1,10 @@
+flowchart TD
+  UI["Electron UI Shell (index.html + preload IPC)\nDesktopCashierController -> executeRegisteredAction"] --> Core["@nexcore/core + @nexcore/pos Actions\nSingle Local Server SQLite DB (WAL + FK ON)"]
+  Core --> Bench["pnpm bench:pos (300x payAndComplete)\nP95 < 300ms"]
+  Core --> PJ["print_jobs Table\n(queued -> printing + printing_started_at -> printed)"]
+  PJ --> Worker["ThermalPrintWorker + ESC/POS Transport"]
+  PJ -->|Crash > staleThresholdMs| Recover["recoverStuckPrintJobs (Idempotent Reset -> queued)"]
+  Recover --> Worker
+  Core --> Tickets["kds_tickets (new / superseded / voided)"]
+  Tickets --> Hub["BranchLanHub HTTP/SSE (:0 localhost/LAN)\nSHA-256 Bearer device_token Auth (401 Guard)"]
+  Hub -->|Live SSE + after_seq Catch-Up| KDS["KdsOfflineClient\nZero Lost / Zero Duplicate Events on Reconnect"]

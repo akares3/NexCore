@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexCore ERP — نقطة البيع و KDS (أوفلاين)</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --border: #334155; --accent: #38bdf8; --text: #f1f5f9; }
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 1.5rem; background: var(--bg); color: var(--text); }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; border-bottom: 1px solid var(--border); padding-bottom: 0.75rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
+    .panel { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; }
+    h2 { font-size: 1rem; color: var(--accent); margin: 0 0 0.75rem; }
+    label { display: block; font-size: 0.85rem; margin-top: 0.5rem; color: #cbd5e1; }
+    input, select, button { width: 100%; box-sizing: border-box; margin-top: 0.25rem; padding: 0.5rem; border-radius: 6px; border: 1px solid var(--border); background: #020617; color: var(--text); }
+    button { background: #0284c7; border-color: #0369a1; font-weight: 600; cursor: pointer; margin-top: 0.75rem; }
+    pre { background: #020617; border-radius: 8px; padding: 0.75rem; font-size: 0.8rem; max-height: 220px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>NexCore ERP — شاشة الكاشير والـ KDS</h1>
+    <span id="connection-status">وضع محلي (SQLite / Electron)</span>
+  </header>
+
+  <main class="grid">
+    <section class="panel">
+      <h2>1. فتح / تقفيل الوردية</h2>
+      <label>معرف الكاشير <input id="cashier-id" value="user_owner_default" /></label>
+      <label>العهدة الافتتاحية (بالقرش) <input id="opening-float" type="number" value="10000" /></label>
+      <button type="button" onclick="runAction('pos.shift.open', { branch_id: 'branch_br1', device_id: 'device_srv_br1', cashier_user_id: val('cashier-id'), tax_policy_id: 'tax_policy_br1_v1', opening_float_piasters: Number(val('opening-float')) })">فتح وردية</button>
+      <label>معرف الوردية للتقفيل الأعمى <input id="shift-id" placeholder="shift_..." /></label>
+      <label>النقدية المعدودة (بالقرش) <input id="counted-cash" type="number" value="10000" /></label>
+      <button type="button" onclick="runAction('pos.shift.closeBlind', { shift_id: val('shift-id'), counted_cash_piasters: Number(val('counted-cash')), counted_denominations_json: '[]' })">تقفيل أعمى</button>
+    </section>
+
+    <section class="panel">
+      <h2>2. طلب جديد + أصناف + دفع</h2>
+      <label>نوع الطلب
+        <select id="order-type">
+          <option value="dine_in">صالة (dine_in)</option>
+          <option value="takeaway">تيك أواي (takeaway)</option>
+          <option value="delivery">دليفري (delivery)</option>
+        </select>
+      </label>
+      <button type="button" onclick="runAction('pos.order.create', { branch_id: 'branch_br1', shift_id: val('shift-id'), order_type: val('order-type') })">إنشاء طلب</button>
+      <label>معرف الطلب <input id="order-id" placeholder="ord_..." /></label>
+      <label>معرف الصنف <input id="item-id" placeholder="item_..." /></label>
+      <button type="button" onclick="runAction('pos.order.addItems', { order_id: val('order-id'), items: [{ item_id: val('item-id'), quantity: 1 }] })">إضافة صنف</button>
+      <label>المبلغ المدفوع نقدي (بالقرش) <input id="pay-amount" type="number" value="0" /></label>
+      <button type="button" onclick="runAction('pos.order.payAndComplete', { order_id: val('order-id'), payments: [{ payment_method: 'cash', amount_piasters: Number(val('pay-amount')) }] })">سداد وإغلاق الطلب</button>
+    </section>
+
+    <section class="panel">
+      <h2>3. متابعة تذاكر المطبخ والبار (KDS)</h2>
+      <button type="button" onclick="runAction('kds.ticket.list', { branch_id: 'branch_br1' })">تحديث تذاكر KDS</button>
+      <pre id="action-log">{ "ready": true }</pre>
+    </section>
+  </main>
+
+  <script>
+    function val(id) { return document.getElementById(id).value; }
+    async function runAction(action, payload) {
+      const outEl = document.getElementById('action-log');
+      try {
+        if (!window.nexcoreBridge || typeof window.nexcoreBridge.invokeAction !== 'function') {
+          throw new Error('Electron preload bridge not attached');
+        }
+        const res = await window.nexcoreBridge.invokeAction({
+          action,
+          payload,
+          actorId: val('cashier-id'),
+          deviceId: 'device_srv_br1'
+        });
+        outEl.textContent = JSON.stringify(res, null, 2);
+        if (res && res.data && res.data.shift_id) document.getElementById('shift-id').value = res.data.shift_id;
+        if (res && res.data && res.data.order_id) document.getElementById('order-id').value = res.data.order_id;
+      } catch (err) {
+        outEl.textContent = String(err);
+      }
+    }
+  </script>
+</body>
+</html>

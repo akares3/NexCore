@@ -30,6 +30,24 @@ importers:
         specifier: ^2.1.8
         version: 2.1.9(@types/node@24.19.2)
 
+  apps/desktop:
+    dependencies:
+      '@nexcore/accounting':
+        specifier: workspace:*
+        version: link:../../modules/accounting
+      '@nexcore/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@nexcore/database':
+        specifier: workspace:*
+        version: link:../../packages/database
+      '@nexcore/inventory':
+        specifier: workspace:*
+        version: link:../../modules/inventory
+      '@nexcore/pos':
+        specifier: workspace:*
+        version: link:../../modules/pos
+
   modules/accounting:
     dependencies:
       '@nexcore/core':

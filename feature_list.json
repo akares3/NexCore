@@ -121,6 +121,19 @@
           "description": "Full-day CLI E2E operational scenario with expected_cash/electronic equations, outbox reconciliation, and zero-piaster GL balance parity"
         }
       ]
+    },
+    "5": {
+      "name": "Phase 5 — Desktop UI, LAN Hub & Thermal PrintWorker",
+      "tests": [
+        {
+          "test_id": "P5-T01",
+          "description": "ThermalPrintWorker printing_started_at crash recovery without duplicates and thin DesktopCashierController delegation"
+        },
+        {
+          "test_id": "P5-T02",
+          "description": "BranchLanHub device_token SHA-256 auth (401 on missing/wrong/inactive) and offline KDS ticket catch-up on reconnect without duplication"
+        }
+      ]
     }
   }
 }
