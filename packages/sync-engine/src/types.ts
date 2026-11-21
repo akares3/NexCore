@@ -9,7 +9,10 @@ export type SyncActionName =
   | 'sync.tip_payout.append'
   | 'sync.courier_settlement.append'
   | 'sync.expense.append'
-  | 'sync.journal_entry.append';
+  | 'sync.journal_entry.append'
+  | 'sync.warehouse.upsert'
+  | 'sync.item.upsert'
+  | 'sync.stock_movement.append';
 
 export interface SyncOutboxRow {
   id: string;

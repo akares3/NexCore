@@ -58,3 +58,21 @@ export type {
   SupplierCreateInput,
   SupplierCreateOutput,
 } from './actions/inventory-actions.js';
+export {
+  inventoryStockBranchMatrixAction,
+  inventoryTransferConfirmReceiveAction,
+  inventoryTransferDispatchAction,
+} from './actions/transfer-actions.js';
+export type {
+  BranchMatrixInput,
+  BranchMatrixItemRow,
+  BranchMatrixOutput,
+  ItemWarehouseStockCell,
+  StockTransferRecord,
+  TransferConfirmReceiveInput,
+  TransferConfirmReceiveOutput,
+  TransferDispatchInput,
+  TransferDispatchOutput,
+  TransferLineRecord,
+  WarehouseDescriptor,
+} from './actions/transfer-actions.js';

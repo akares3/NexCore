@@ -1,0 +1,430 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { executeRegisteredAction } from '@nexcore/core';
+import type {
+  NexCorePluginManifest,
+  PluginRuntimeStatus,
+  PluginUiSlotDescriptor,
+  PluginUiSlotKind,
+  VerticalPresetName,
+} from './types.js';
+
+export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
+  {
+    id: 'nexcore.plugin.nexcash',
+    brand_name: 'NexCash',
+    title_ar: 'نقطة البيع والكاشير',
+    description_ar: 'بيع سريع بالباركود والصور، قفل الأسعار ومنع البيع تحت التكلفة، والتقفيل الأعمى للوردية.',
+    version: '1.0.0',
+    vertical: 'retail',
+    kernel_module: 'pos',
+    requires: ['nexcore.plugin.nexstock', 'nexcore.plugin.nexbooks'],
+    actions: [
+      'pos.shift.open',
+      'pos.shift.closeBlind',
+      'pos.order.create',
+      'pos.order.addItems',
+      'pos.order.applyDiscount',
+      'pos.order.overrideItemPrice',
+      'pos.order.payAndComplete',
+      'pos.order.refund',
+      'pos.item.lookupByBarcode',
+    ],
+    ui_slots: [
+      {
+        slot_id: 'nexcash.pos.screen',
+        kind: 'sidebar_route',
+        route: '/pos',
+        label_ar: 'الكاشير',
+        label_en: 'NexCash POS',
+        order: 10,
+      },
+      {
+        slot_id: 'nexcash.shift.screen',
+        kind: 'sidebar_route',
+        route: '/shifts',
+        label_ar: 'الورديات',
+        label_en: 'Shifts',
+        order: 20,
+      },
+    ],
+    default_enabled: true,
+  },
+  {
+    id: 'nexcore.plugin.nexstock',
+    brand_name: 'NexStock',
+    title_ar: 'المخازن والفروع والمشتريات',
+    description_ar: 'مصفوفة أرصدة كل الفروع بالقطعة، تحويلات بين الفروع بخطوتين (إرسال←استلام)، ومشتريات الموردين.',
+    version: '1.0.0',
+    vertical: 'core',
+    kernel_module: 'inventory',
+    requires: [],
+    actions: [
+      'inventory.item.create',
+      'inventory.stock.opening',
+      'inventory.stock.recordPurchase',
+      'inventory.stock.getBalances',
+      'inventory.stock.branchMatrix',
+      'inventory.transfer.dispatch',
+      'inventory.transfer.confirmReceive',
+      'inventory.stock.reconcile',
+    ],
+    ui_slots: [
+      {
+        slot_id: 'nexstock.matrix.screen',
+        kind: 'sidebar_route',
+        route: '/stock',
+        label_ar: 'المخازن والفروع',
+        label_en: 'NexStock',
+        order: 30,
+      },
+      {
+        slot_id: 'nexstock.lowstock.widget',
+        kind: 'dashboard_widget',
+        label_ar: 'تنبيهات نواقص المخزون',
+        label_en: 'Low Stock Alerts',
+        order: 20,
+      },
+    ],
+    default_enabled: true,
+  },
+  {
+    id: 'nexcore.plugin.nexbooks',
+    brand_name: 'NexBooks',
+    title_ar: 'المحاسبة والضرائب والتقارير',
+    description_ar: 'شجرة الـ 35 حساب، القيود التلقائية، ضريبة القيمة المضافة، المصروفات، وتصدير Excel أوفلاين.',
+    version: '1.0.0',
+    vertical: 'core',
+    kernel_module: 'accounting',
+    requires: [],
+    actions: [
+      'accounting.expense.record',
+      'accounting.reports.balances',
+      'accounting.reports.dailyProfitLoss',
+      'accounting.reports.vat',
+      'accounting.reports.dailyExport',
+      'accounting.period.close',
+    ],
+    ui_slots: [
+      {
+        slot_id: 'nexbooks.reports.screen',
+        kind: 'sidebar_route',
+        route: '/accounting',
+        label_ar: 'الحسابات والضرائب',
+        label_en: 'NexBooks',
+        order: 50,
+      },
+    ],
+    default_enabled: true,
+  },
+  {
+    id: 'nexcore.plugin.nexcrm',
+    brand_name: 'NexCRM',
+    title_ar: 'إدارة العملاء والولاء',
+    description_ar: 'بحث بآخر 4 أرقام موبايل، سجل المشتريات، تصنيف VIP، نقاط الولاء، وإرسال الفاتورة عبر WhatsApp.',
+    version: '1.0.0',
+    vertical: 'crm',
+    requires: ['nexcore.plugin.nexcash'],
+    actions: ['crm.customer.upsert', 'crm.customer.lookup'],
+    ui_slots: [
+      {
+        slot_id: 'nexcrm.customers.screen',
+        kind: 'sidebar_route',
+        route: '/customers',
+        label_ar: 'العملاء',
+        label_en: 'NexCRM',
+        order: 40,
+      },
+      {
+        slot_id: 'nexcrm.pos.lookup',
+        kind: 'pos_toolbar',
+        label_ar: 'اختيار عميل (آخر 4 أرقام)',
+        label_en: 'Customer Lookup',
+        order: 10,
+      },
+    ],
+    default_enabled: true,
+  },
+  {
+    id: 'nexcore.plugin.nexkitchen',
+    brand_name: 'NexKitchen',
+    title_ar: 'المطبخ والبار والطاولات (اختياري للمطاعم)',
+    description_ar: 'إدارة الطاولات، شاشة تحضير المطبخ والبار (KDS)، الريسبي، وعهدة طيارين الدليفري (COD).',
+    version: '1.0.0',
+    vertical: 'fnb',
+    kernel_module: 'kds',
+    requires: ['nexcore.plugin.nexcash'],
+    actions: [
+      'pos.order.fireItems',
+      'pos.order.refirePrep',
+      'kds.ticket.list',
+      'kds.ticket.updateItemStatus',
+      'kds.ticket.recall',
+      'pos.delivery.assignCourier',
+      'pos.delivery.settleCourier',
+    ],
+    ui_slots: [
+      {
+        slot_id: 'nexkitchen.kds.screen',
+        kind: 'sidebar_route',
+        route: '/kds',
+        label_ar: 'شاشة المطبخ (KDS)',
+        label_en: 'NexKitchen KDS',
+        order: 25,
+      },
+      {
+        slot_id: 'nexkitchen.pos.tables',
+        kind: 'pos_toolbar',
+        label_ar: 'الطاولات والتحضير',
+        label_en: 'Tables & Prep',
+        order: 20,
+      },
+    ],
+    default_enabled: false,
+  },
+  {
+    id: 'nexcore.plugin.nexpulse',
+    brand_name: 'NexPulse',
+    title_ar: 'لوحة المالك للموبايل',
+    description_ar: 'متابعة المبيعات والورديات والضريبة وأرصدة الفروع بالقرش أوفلاين وأونلاين.',
+    version: '1.0.0',
+    vertical: 'owner',
+    requires: ['nexcore.plugin.nexstock', 'nexcore.plugin.nexbooks'],
+    actions: [],
+    ui_slots: [
+      {
+        slot_id: 'nexpulse.owner.screen',
+        kind: 'sidebar_route',
+        route: '/owner',
+        label_ar: 'لوحة المالك',
+        label_en: 'NexPulse',
+        order: 60,
+      },
+    ],
+    default_enabled: true,
+  },
+  {
+    id: 'nexcore.plugin.nexpilot',
+    brand_name: 'NexPilot',
+    title_ar: 'مساعد الذكاء الاصطناعي الآمن',
+    description_ar: 'تحليلات قراءة فقط + مسودات اقتراحات Dry-Run لا تُنفّذ إلا بعد موافقة + PIN المالك.',
+    version: '1.0.0',
+    vertical: 'ai',
+    requires: [],
+    actions: [],
+    ui_slots: [
+      {
+        slot_id: 'nexpilot.proposals.screen',
+        kind: 'sidebar_route',
+        route: '/pilot',
+        label_ar: 'مساعد المالك (AI)',
+        label_en: 'NexPilot',
+        order: 70,
+      },
+    ],
+    default_enabled: true,
+  },
+];
+
+interface StoredPluginState {
+  is_enabled: boolean;
+  config: Record<string, unknown>;
+}
+
+export interface PluginToggleActorOptions {
+  actorId: string;
+  deviceId: string;
+  idempotencyKeyPrefix?: string;
+}
+
+/**
+ * Central Plugin Harness managing NexSolutions vertical plugins over the protected NexCore Kernel.
+ */
+export class NexCorePluginHarness {
+  private readonly manifests = new Map<string, NexCorePluginManifest>();
+
+  public constructor(initialManifests: readonly NexCorePluginManifest[] = BUILTIN_NEXCORE_PLUGINS) {
+    for (const manifest of initialManifests) {
+      this.registerManifest(manifest);
+    }
+  }
+
+  public registerManifest(manifest: NexCorePluginManifest): void {
+    if (this.manifests.has(manifest.id)) {
+      throw new Error(`PLUGIN_ALREADY_REGISTERED: '${manifest.id}'`);
+    }
+    this.manifests.set(manifest.id, manifest);
+  }
+
+  public getManifest(pluginId: string): NexCorePluginManifest | undefined {
+    return this.manifests.get(pluginId);
+  }
+
+  public listPlugins(db: DatabaseSync, branchId: string): PluginRuntimeStatus[] {
+    const stateRows = db
+      .prepare(
+        `SELECT key, value_json, updated_at
+         FROM settings
+         WHERE branch_id = ? AND key LIKE 'plugin_state:%'`,
+      )
+      .all(branchId) as unknown as Array<{ key: string; value_json: string; updated_at: string }>;
+
+    const storedById = new Map<string, { state: StoredPluginState; updated_at: string }>();
+    for (const row of stateRows) {
+      const pluginId = row.key.slice('plugin_state:'.length);
+      storedById.set(pluginId, {
+        state: JSON.parse(row.value_json) as StoredPluginState,
+        updated_at: row.updated_at,
+      });
+    }
+
+    return Array.from(this.manifests.values()).map((manifest) => {
+      const found = storedById.get(manifest.id);
+      return {
+        manifest,
+        branch_id: branchId,
+        is_enabled: found ? found.state.is_enabled : manifest.default_enabled,
+        config: found ? found.state.config : {},
+        updated_at: found ? found.updated_at : null,
+      };
+    });
+  }
+
+  public isPluginEnabled(db: DatabaseSync, branchId: string, pluginId: string): boolean {
+    const manifest = this.manifests.get(pluginId);
+    if (!manifest) {
+      return false;
+    }
+    const row = db
+      .prepare('SELECT value_json FROM settings WHERE key = ? AND branch_id = ?')
+      .get(`plugin_state:${pluginId}`, branchId) as unknown as { value_json: string } | undefined;
+
+    if (!row) {
+      return manifest.default_enabled;
+    }
+    const parsed = JSON.parse(row.value_json) as StoredPluginState;
+    return parsed.is_enabled;
+  }
+
+  public setPluginEnabled(
+    db: DatabaseSync,
+    branchId: string,
+    pluginId: string,
+    enabled: boolean,
+    actor: PluginToggleActorOptions,
+    config: Record<string, unknown> = {},
+  ): PluginRuntimeStatus {
+    const manifest = this.manifests.get(pluginId);
+    if (!manifest) {
+      throw new Error(`PLUGIN_NOT_FOUND: '${pluginId}'`);
+    }
+
+    if (enabled) {
+      for (const reqId of manifest.requires) {
+        if (!this.isPluginEnabled(db, branchId, reqId)) {
+          throw new Error(
+            `PLUGIN_DEPENDENCY_DISABLED: enabling '${pluginId}' requires '${reqId}' to be enabled first`,
+          );
+        }
+      }
+    }
+
+    if (manifest.kernel_module) {
+      executeRegisteredAction(
+        'core.module.toggle',
+        {
+          branch_id: branchId,
+          module_id: manifest.kernel_module,
+          is_enabled: enabled ? 1 : 0,
+          config_json: JSON.stringify(config),
+        },
+        {
+          db,
+          actorType: 'user',
+          actorId: actor.actorId,
+          deviceId: actor.deviceId,
+          idempotencyKey: `${actor.idempotencyKeyPrefix ?? 'plugin_toggle'}:${branchId}:${pluginId}:${enabled ? '1' : '0'}:${Date.now()}`,
+        },
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const statePayload: StoredPluginState = { is_enabled: enabled, config };
+    db.prepare(
+      `INSERT INTO settings (key, branch_id, value_json, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(key, branch_id) DO UPDATE
+         SET value_json = excluded.value_json,
+             updated_at = excluded.updated_at`,
+    ).run(`plugin_state:${pluginId}`, branchId, JSON.stringify(statePayload), nowIso);
+
+    return {
+      manifest,
+      branch_id: branchId,
+      is_enabled: enabled,
+      config,
+      updated_at: nowIso,
+    };
+  }
+
+  public applyVerticalPreset(
+    db: DatabaseSync,
+    branchId: string,
+    preset: VerticalPresetName,
+    actor: PluginToggleActorOptions,
+  ): PluginRuntimeStatus[] {
+    const enableOrder = [
+      'nexcore.plugin.nexstock',
+      'nexcore.plugin.nexbooks',
+      'nexcore.plugin.nexcash',
+      'nexcore.plugin.nexcrm',
+      'nexcore.plugin.nexpulse',
+      'nexcore.plugin.nexpilot',
+    ];
+
+    for (const pluginId of enableOrder) {
+      this.setPluginEnabled(
+        db,
+        branchId,
+        pluginId,
+        true,
+        {
+          ...actor,
+          idempotencyKeyPrefix: `${actor.idempotencyKeyPrefix ?? 'preset'}_${preset}`,
+        },
+        pluginId === 'nexcore.plugin.nexcash' ? { mode: preset } : {},
+      );
+    }
+
+    const enableKitchen = preset === 'fnb' || preset === 'hybrid';
+    this.setPluginEnabled(db, branchId, 'nexcore.plugin.nexkitchen', enableKitchen, {
+      ...actor,
+      idempotencyKeyPrefix: `${actor.idempotencyKeyPrefix ?? 'preset'}_${preset}`,
+    });
+
+    return this.listPlugins(db, branchId);
+  }
+
+  public getActiveUiSlots(
+    db: DatabaseSync,
+    branchId: string,
+    kind?: PluginUiSlotKind,
+  ): Array<PluginUiSlotDescriptor & { plugin_id: string; brand_name: string }> {
+    const plugins = this.listPlugins(db, branchId).filter((p) => p.is_enabled);
+    const slots: Array<PluginUiSlotDescriptor & { plugin_id: string; brand_name: string }> = [];
+
+    for (const plugin of plugins) {
+      for (const slot of plugin.manifest.ui_slots) {
+        if (kind !== undefined && slot.kind !== kind) {
+          continue;
+        }
+        slots.push({
+          ...slot,
+          plugin_id: plugin.manifest.id,
+          brand_name: plugin.manifest.brand_name,
+        });
+      }
+    }
+
+    return slots.sort((a, b) => a.order - b.order || a.slot_id.localeCompare(b.slot_id));
+  }
+}

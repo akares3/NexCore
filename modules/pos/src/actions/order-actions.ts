@@ -127,6 +127,7 @@ export interface OrderCreateInput {
   table_id?: string;
   device_id?: string;
   delivery_fee_piasters?: number;
+  customer_id?: string;
   customer_name?: string;
   customer_phone?: string;
   delivery_address?: string;
@@ -175,6 +176,7 @@ export const posOrderCreateAction = defineAction<OrderCreateInput, OrderCreateOu
       table_id: optionalString(obj, 'table_id'),
       device_id: optionalString(obj, 'device_id'),
       delivery_fee_piasters: deliveryFee,
+      customer_id: optionalString(obj, 'customer_id'),
       customer_name: optionalString(obj, 'customer_name'),
       customer_phone: optionalString(obj, 'customer_phone'),
       delivery_address: optionalString(obj, 'delivery_address'),
@@ -218,6 +220,21 @@ export const posOrderCreateAction = defineAction<OrderCreateInput, OrderCreateOu
       }
     }
 
+    let resolvedCustomerName = input.customer_name ?? null;
+    let resolvedCustomerPhone = input.customer_phone ?? null;
+    if (input.customer_id) {
+      const cust = ctx.db
+        .prepare('SELECT id, name, phone_display FROM customers WHERE id = ?')
+        .get(input.customer_id) as unknown as
+        | { id: string; name: string; phone_display: string }
+        | undefined;
+      if (!cust) {
+        throw new Error(`CUSTOMER_NOT_FOUND: '${input.customer_id}'`);
+      }
+      resolvedCustomerName = resolvedCustomerName ?? cust.name;
+      resolvedCustomerPhone = resolvedCustomerPhone ?? cust.phone_display;
+    }
+
     const orderId = newId('ord');
     const orderNumber = generateNextOrderNumber(ctx.db);
     const createdAt = new Date().toISOString();
@@ -227,11 +244,11 @@ export const posOrderCreateAction = defineAction<OrderCreateInput, OrderCreateOu
       .prepare(
         `INSERT INTO orders (
           id, branch_id, device_id, shift_id, tax_policy_id, order_number,
-          order_type, status, table_id, delivery_fee_piasters,
+          order_type, status, table_id, customer_id, delivery_fee_piasters,
           customer_name, customer_phone, delivery_address, aggregator_name,
           subtotal_piasters, total_piasters, amount_due_piasters,
           idempotency_key, created_by, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
       )
       .run(
         orderId,
@@ -242,9 +259,10 @@ export const posOrderCreateAction = defineAction<OrderCreateInput, OrderCreateOu
         orderNumber,
         input.order_type,
         input.table_id ?? null,
+        input.customer_id ?? null,
         deliveryFee,
-        input.customer_name ?? null,
-        input.customer_phone ?? null,
+        resolvedCustomerName,
+        resolvedCustomerPhone,
         input.delivery_address ?? null,
         input.aggregator_name ?? null,
         deliveryFee,
@@ -1683,6 +1701,18 @@ export const posOrderApplyDiscountAction = defineAction<
       .get(order.shift_id, order.id) as { used_discount: number } | undefined;
     const projectedShiftDiscount = Number(priorShiftDiscRow?.used_discount ?? 0) + discountPiasters;
 
+    const orderCostRow = ctx.db
+      .prepare(
+        `SELECT COALESCE(SUM(oi.quantity * i.avg_cost_milli_piasters), 0) AS total_cost_milli
+         FROM order_items oi
+         JOIN items i ON i.id = oi.item_id
+         WHERE oi.order_id = ? AND oi.voided_at IS NULL`,
+      )
+      .get(order.id) as unknown as { total_cost_milli: number } | undefined;
+    const orderCostPiasters = Math.round(Number(orderCostRow?.total_cost_milli ?? 0) / 1000);
+    const fallsBelowCost =
+      orderCostPiasters > 0 && order.subtotal_piasters - discountPiasters < orderCostPiasters;
+
     const exceedsOrderRoleCap = effectiveBps > actorRow.max_order_discount_bps;
     const exceedsShiftCashierCap =
       actorRow.role_code === 'cashier' &&
@@ -1690,8 +1720,13 @@ export const posOrderApplyDiscountAction = defineAction<
 
     const approverId = input.approved_by ?? ctx.overrideByUserId ?? null;
 
-    if (exceedsOrderRoleCap || exceedsShiftCashierCap) {
+    if (exceedsOrderRoleCap || exceedsShiftCashierCap || fallsBelowCost) {
       if (!approverId) {
+        if (fallsBelowCost) {
+          throw new Error(
+            `BELOW_COST_SALE_BLOCKED: discounted subtotal ${order.subtotal_piasters - discountPiasters} is below item cost ${orderCostPiasters}; manager approval + PIN required`,
+          );
+        }
         if (exceedsOrderRoleCap) {
           throw new Error(
             `DISCOUNT_CAP_EXCEEDED: ${effectiveBps} bps exceeds role '${actorRow.role_code}' limit (${actorRow.max_order_discount_bps} bps); manager approval + PIN required`,
@@ -1706,7 +1741,7 @@ export const posOrderApplyDiscountAction = defineAction<
       if (input.approved_by && !ctx.overrideByUserId) {
         if (!input.approver_pin) {
           throw new Error(
-            'MANAGER_PIN_REQUIRED: approver_pin must be verified when exceeding discount cap',
+            'MANAGER_PIN_REQUIRED: approver_pin must be verified when exceeding discount cap or selling below cost',
           );
         }
         verifyUserPin(ctx.db, approverId, input.approver_pin);
