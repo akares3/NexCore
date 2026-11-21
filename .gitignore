@@ -5,6 +5,8 @@ coverage/
 *.db
 *.db-wal
 *.db-shm
+*.sqlite*
+.nexcore-demo/
 .obsidian/
 Sage/
 nexcore_master_plan_v2_1.md

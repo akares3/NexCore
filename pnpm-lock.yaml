@@ -67,6 +67,33 @@ importers:
         specifier: workspace:*
         version: link:../../modules/pos
 
+  apps/web-shell:
+    dependencies:
+      '@nexcore/accounting':
+        specifier: workspace:*
+        version: link:../../modules/accounting
+      '@nexcore/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@nexcore/database':
+        specifier: workspace:*
+        version: link:../../packages/database
+      '@nexcore/inventory':
+        specifier: workspace:*
+        version: link:../../modules/inventory
+      '@nexcore/owner-pwa':
+        specifier: workspace:*
+        version: link:../owner-pwa
+      '@nexcore/plugin-harness':
+        specifier: workspace:*
+        version: link:../../packages/plugin-harness
+      '@nexcore/pos':
+        specifier: workspace:*
+        version: link:../../modules/pos
+      '@nexcore/sync-engine':
+        specifier: workspace:*
+        version: link:../../packages/sync-engine
+
   modules/accounting:
     dependencies:
       '@nexcore/core':

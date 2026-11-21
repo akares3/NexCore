@@ -13,6 +13,7 @@
     "db:rollback": "node packages/database/dist/rollback.js",
     "bench:pos": "node packages/core/dist/bench-pos.js",
     "nexcore": "node packages/core/dist/cli.js",
+    "start": "node apps/web-shell/dist/cli-start.js",
     "prepare": "pnpm build"
   },
   "devDependencies": {
