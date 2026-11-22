@@ -1,0 +1,42 @@
+# Delta Spec: Unified Espresso-Fiori Design System & Enterprise UX (`packages/ui`, Web Shell, Desktop, Owner PWA)
+
+## ADDED Requirements
+
+### Requirement: Shared `@nexcore/ui` Espresso-Fiori Tokens, Automatic Dark Mode & Density Switching
+`packages/ui` (`@nexcore/ui`) SHALL export semantic CSS custom properties (`--surface-*`, `--ink-*`, `--outline-*`, `--elevation-*`, semantic status tones) supporting Light (`Frappe Espresso` calm neutral), Dark (`SAP Horizon` WCAG 2.2 AA `>= 4.5:1` contrast), and `System` auto-switching via `[data-theme]`, bundled offline `Cairo` RTL typography with `tabular-nums`, and `[data-density="cozy" | "compact"]` switching (`44px` minimum touch target in `Cozy` for `NexCash`/`NexKitchen`, `32px` compact rows in back-office views). `apps/web-shell`, `apps/owner-pwa`, and `apps/desktop/src/ui/index.html` SHALL align to these shared semantic tokens with zero external CDN requests.
+
+#### Scenario: Automatic density and manual dark theme switch
+- **WHEN** an operator navigates from `/accounting` (`Compact` 32px) to `/pos` (`Cozy` 44px) or switches the shell theme to Dark
+- **THEN** `[data-density]` SHALL switch automatically to `cozy` on touch views (unless pinned by user override) and `[data-theme="dark"]` SHALL apply WCAG 2.2 AA contrast tokens across all surfaces without page reload
+
+### Requirement: History URL Routing, Breadcrumbs & Global Awesome Bar (`Ctrl+K`)
+`apps/web-shell/client` SHALL synchronize active screens and inspected records with browser History URLs (`/dashboard`, `/pos`, `/orders`, `/orders/:id`, `/purchases`, `/purchases/:id`, `/customers`, `/customers/:id`, `/accounting`, `/settings/:tab`), display sticky Breadcrumbs reflecting the current screen and selected record, and provide a `Ctrl+K` (`Cmd+K`) Awesome Bar command palette searching navigation routes, quick-create actions, catalog SKUs/barcodes, customers (last-4 phone), and orders offline.
+
+#### Scenario: Refreshing or opening a deep link to an order or settings tab
+- **WHEN** a user navigates to `/orders/ord_123` or `/settings/plugins` and refreshes the browser or clicks Browser Back
+- **THEN** the Web Shell server SHALL serve the offline SPA bundle and the client SHALL restore the exact screen and open the corresponding document/tab cleanly
+
+#### Scenario: Searching via Awesome Bar (`Ctrl+K`)
+- **WHEN** a user presses `Ctrl+K`, types a SKU, customer last-4 digits, or action keyword, and presses `Enter`
+- **THEN** the Awesome Bar SHALL navigate directly to the matched route or trigger the quick-create drawer while respecting role permissions
+
+### Requirement: Unified `DataTable`, `FilterBar`, Focus-Trapped Modals & POS Shortcuts
+`@nexcore/ui` SHALL provide standardized `DataTable` (sortable columns, `tabular-nums`, sticky/compact headers, loading & empty states) and `FilterBar` (search input, facet filters, reset) primitives adopted across Orders, Purchases, Stock, Catalog, Customers, and Accounting tables. `Modal` and `Drawer` primitives SHALL implement `Escape` dismissal and keyboard focus traps, and `PosPage` SHALL support `F2` (focus barcode), `F4` (park/restore local held cart), `F9` (checkout), and `Esc` (clear/close) while preserving all existing Manager/Owner PIN anti-theft guards.
+
+#### Scenario: Cashier parks a cart with `F4` and checks out with `F9`
+- **WHEN** a cashier scans items using `F2`, presses `F4` to hold the current cart locally, serves another customer, restores the held cart, and presses `F9`
+- **THEN** the held cart SHALL restore intact locally and checkout SHALL enforce all backend shift, stock, and Manager PIN price/discount rules identically to Phase 7
+
+### Requirement: Document Connections & Activity Timeline with Strict Session RBAC
+`apps/web-shell/src/server.ts` SHALL expose `GET /api/documents/:docType/:docId/context` guarded by `HttpOnly` session auth (`401`) and per-document RBAC (`403` when `cashier` requests `purchase` or `journal_entry` context), returning linked record pills (`ConnectionsBar`) and chronological `audit_logs` events (`ActivityTimeline`) rendered on inspected Orders, Purchases, Transfers, and Journal Entries.
+
+#### Scenario: Cashier attempts to inspect purchase or journal context directly
+- **WHEN** an authenticated `cashier` requests `GET /api/documents/purchase/pur_1/context` or `GET /api/documents/journal_entry/je_1/context`
+- **THEN** the server SHALL reject the request with HTTP `403 RBAC_DENIED`
+
+### Requirement: Interactive Plugin Manager & Isolated `PluginErrorBoundary`
+`SettingsPage` (`الإضافات` tab) SHALL render plugin cards displaying dependency graphs (`requires`), reverse-dependency lock hints when enabled plugins depend on a plugin, vertical presets, and live `ui_slots` status, while keeping every dynamic plugin route/widget inside `PluginErrorBoundary`.
+
+#### Scenario: Viewing dependent plugins in Plugin Manager
+- **WHEN** an Owner opens `/settings/plugins` while `nexcore.plugin.pos` is active and requires `nexcore.plugin.inventory`
+- **THEN** the Plugin Manager SHALL display the dependency relationship clearly and preserve the kernel guard preventing unsafe deactivation
