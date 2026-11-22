@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { HorizontalBarChart, PaymentDonutChart } from '../components/Charts';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
-import { Badge, Card, Modal, PageHeader, StatCard } from '../components/UiPrimitives';
+import { Badge, Button, Card, Modal, PageHeader, StatCard } from '../components/UiPrimitives';
 import { apiGet, apiPost, resetSystemDatabase } from '../lib/api';
 import { formatEgp, formatNumber, translateErrorAr } from '../lib/format';
 import type {
@@ -146,7 +146,7 @@ export function DashboardPage(props: {
       sublabel: wh.branch_name,
       value: Math.max(qty, 0),
       formattedValue: `${formatNumber(qty)} قطعة · ${formatEgp(valuePiasters)}`,
-      colorClass: 'bg-indigo-600',
+      colorClass: 'bg-[var(--ink-primary)]',
     };
   });
 
@@ -220,34 +220,36 @@ export function DashboardPage(props: {
         subtitle={`الفرع النشط: ${props.bootstrap.branches.find((b) => b.id === props.bootstrap.active_branch_id)?.name ?? 'الرئيسي'}`}
         actions={
           <>
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => void loadOwnerSummary()}
               disabled={loadingOwner}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              icon={<RefreshCw className={`h-3.5 w-3.5 ${loadingOwner ? 'animate-spin' : ''}`} />}
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loadingOwner ? 'animate-spin' : ''}`} />
-              <span>تحديث الأرصدة</span>
-            </button>
-            <button
+              تحديث الأرصدة
+            </Button>
+            <Button
               type="button"
+              variant="primary"
+              size="sm"
               onClick={() => props.onNavigate('pos')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-700"
+              icon={<ShoppingBag className="h-4 w-4" />}
             >
-              <ShoppingBag className="h-4 w-4" />
-              <span>فتح الكاشير</span>
-            </button>
+              فتح الكاشير
+            </Button>
           </>
         }
       />
 
       {/* Data Transparency Banner: How data enters NexCore */}
-      <Card className="border-indigo-200/80 bg-gradient-to-l from-indigo-50/50 to-white p-5">
+      <Card className="border-[var(--outline-strong)] bg-[var(--surface-base)] p-5">
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
           <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Database className="h-4 w-4 text-indigo-600" />
-              <span className="text-sm font-bold text-slate-900">
+            <div className="flex flex-wrap items-center gap-2">
+              <Database className="h-4 w-4 text-[var(--ink-primary)]" aria-hidden="true" />
+              <span className="text-sm font-bold text-[var(--ink-primary)]">
                 {props.bootstrap.data_mode === 'demo'
                   ? 'أنت الآن تستعرض بيانات تجريبية جاهزة (كايرو ستوديو)'
                   : 'أنت الآن تعمل على شركة جديدة ببيانات حقيقية من إدخالك'}
@@ -256,24 +258,25 @@ export function DashboardPage(props: {
                 {props.bootstrap.data_mode === 'demo' ? 'وضع العرض التجريبي' : 'قاعدة بيانات حية'}
               </Badge>
             </div>
-            <p className="text-xs leading-relaxed text-slate-600">
+            <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
               كل رقم تراه هنا له مصدر واضح: المنتجات والموردين من إدخالك، المخزون يزيد بفواتير الشراء أو الرصيد الافتتاحي وينقص تلقائياً بالبيع في الكاشير، وكل عملية ترحّل قيودها إلى المحاسبة تلقائياً.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             {props.bootstrap.data_mode === 'demo' ? (
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="sm"
                 onClick={() => setResetModalMode('empty')}
-                className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-sm hover:bg-slate-50"
               >
                 ابدأ بشركة جديدة من الصفر (بيانات فاضية)
-              </button>
+              </Button>
             ) : (
               <button
                 type="button"
                 onClick={() => setResetModalMode('demo')}
-                className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100"
+                className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3.5 py-1.5 text-xs font-bold text-[var(--tone-warning-ink)] hover:opacity-90"
               >
                 تحميل بيانات العرض التجريبية للمعاينة
               </button>
@@ -282,12 +285,12 @@ export function DashboardPage(props: {
         </div>
 
         {/* 5-step Guided Onboarding Checklist */}
-        <div className="mt-4 border-t border-slate-200/80 pt-4">
-          <div className="mb-2.5 flex items-center justify-between text-xs">
-            <span className="font-bold text-slate-800">
+        <div className="mt-4 border-t border-[var(--outline-subtle)] pt-4">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-[var(--ink-primary)]">
               خريطة إدخال البيانات خطوة بخطوة ({completedSteps} / {checklist.length} مكتمل)
             </span>
-            <span className="font-semibold text-indigo-600">
+            <span className="font-semibold text-[var(--ink-secondary)]">
               اضغط على أي خطوة للانتقال المباشر لشاشة الإدخال
             </span>
           </div>
@@ -297,26 +300,32 @@ export function DashboardPage(props: {
                 key={step.key}
                 type="button"
                 onClick={() => props.onNavigate(step.route)}
-                className={`flex flex-col justify-between rounded-xl border p-3 text-right transition-all hover:shadow-sm ${
+                className={`flex flex-col justify-between rounded-[var(--radius-card)] border p-3 text-right transition-all hover:shadow-[var(--elevation-sm)] ${
                   step.done
-                    ? 'border-emerald-200 bg-emerald-50/40 hover:border-emerald-300'
-                    : 'border-slate-200 bg-white hover:border-indigo-300'
+                    ? 'border-[var(--tone-success-border)] bg-[var(--tone-success-bg)]'
+                    : 'border-[var(--outline-subtle)] bg-[var(--surface-subtle)] hover:border-[var(--outline-strong)]'
                 }`}
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-900">{step.title}</span>
+                    <span className="text-xs font-bold text-[var(--ink-primary)]">{step.title}</span>
                     {step.done ? (
-                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                      <CheckCircle2
+                        className="h-4 w-4 shrink-0 text-[var(--tone-success-ink)]"
+                        aria-hidden="true"
+                      />
                     ) : (
-                      <Circle className="h-4 w-4 shrink-0 text-slate-300" />
+                      <Circle
+                        className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
+                        aria-hidden="true"
+                      />
                     )}
                   </div>
-                  <p className="mt-1 text-[11px] text-slate-500">{step.detail}</p>
+                  <p className="mt-1 text-[11px] text-[var(--ink-secondary)]">{step.detail}</p>
                 </div>
-                <div className="mt-2.5 flex items-center gap-1 text-[11px] font-bold text-indigo-600">
+                <div className="mt-2.5 flex items-center gap-1 text-[11px] font-bold text-[var(--ink-primary)]">
                   <span>{step.cta}</span>
-                  <ArrowLeft className="h-3 w-3" />
+                  <ArrowLeft className="h-3 w-3" aria-hidden="true" />
                 </div>
               </button>
             ))}
@@ -362,14 +371,15 @@ export function DashboardPage(props: {
 
       {/* Parity Trust Bar */}
       {ownerData ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs">
-          <div className="flex items-center gap-2 font-semibold text-slate-700">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] px-4 py-3 text-xs shadow-[var(--elevation-sm)]">
+          <div className="flex items-center gap-2 font-semibold text-[var(--ink-secondary)]">
             <ShieldCheck
               className={`h-4 w-4 ${
                 ownerData.parity.ok && ownerData.stock_parity.ok
-                  ? 'text-emerald-600'
-                  : 'text-amber-600'
+                  ? 'text-[var(--tone-success-ink)]'
+                  : 'text-[var(--tone-warning-ink)]'
               }`}
+              aria-hidden="true"
             />
             <span>
               حالة المزامنة وتطابق السجلات: كل المبيعات وحركات المخزن متطابقة بالقرش بين الكاشير والمحاسبة ونسخة المالك (الفرق = 0)
@@ -386,13 +396,15 @@ export function DashboardPage(props: {
         <Card className="p-5">
           <div className="mb-4 flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">توزيع المبيعات حسب وسيلة الدفع</h3>
-              <p className="text-xs text-slate-500">تجميع لحظي من فواتير الفرع النشط</p>
+              <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                توزيع المبيعات حسب وسيلة الدفع
+              </h3>
+              <p className="text-xs text-[var(--ink-muted)]">تجميع لحظي من فواتير الفرع النشط</p>
             </div>
             <button
               type="button"
               onClick={() => props.onNavigate('accounting')}
-              className="text-xs font-bold text-indigo-600 hover:text-indigo-700"
+              className="text-xs font-bold text-[var(--ink-primary)] underline-offset-4 hover:underline"
             >
               التفاصيل المالية ←
             </button>
@@ -402,22 +414,22 @@ export function DashboardPage(props: {
               {
                 label: 'نقدي (كاش)',
                 valuePiasters: ownerData?.summary.cash_sales_piasters ?? 0,
-                color: '#4F46E5',
+                color: '#171717',
               },
               {
                 label: 'فيزا / بطاقة',
                 valuePiasters: ownerData?.summary.card_sales_piasters ?? 0,
-                color: '#0EA5E9',
+                color: '#0369a1',
               },
               {
                 label: 'محفظة إلكترونية',
                 valuePiasters: ownerData?.summary.wallet_sales_piasters ?? 0,
-                color: '#10B981',
+                color: '#146c43',
               },
               {
                 label: 'إنستاباي InstaPay',
                 valuePiasters: ownerData?.summary.instapay_sales_piasters ?? 0,
-                color: '#F59E0B',
+                color: '#9a3412',
               },
             ]}
           />
@@ -426,13 +438,15 @@ export function DashboardPage(props: {
         <Card className="p-5">
           <div className="mb-4 flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">توزيع الكميات وقيمة المخزون بالمخازن</h3>
-              <p className="text-xs text-slate-500">الرصيد الفعلي المتاح في كل مخزن</p>
+              <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                توزيع الكميات وقيمة المخزون بالمخازن
+              </h3>
+              <p className="text-xs text-[var(--ink-muted)]">الرصيد الفعلي المتاح في كل مخزن</p>
             </div>
             <button
               type="button"
               onClick={() => props.onNavigate('stock')}
-              className="text-xs font-bold text-indigo-600 hover:text-indigo-700"
+              className="text-xs font-bold text-[var(--ink-primary)] underline-offset-4 hover:underline"
             >
               مصفوفة الفروع ←
             </button>
@@ -446,27 +460,28 @@ export function DashboardPage(props: {
         <Card className="p-5 lg:col-span-7">
           <div className="mb-4 flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">تنبيهات نواقص المخزون</h3>
-              <p className="text-xs text-slate-500">
+              <h3 className="text-sm font-bold text-[var(--ink-primary)]">تنبيهات نواقص المخزون</h3>
+              <p className="text-xs text-[var(--ink-muted)]">
                 أصناف وصلت أو اقتربت من حد إعادة الطلب في مخزن أو أكثر
               </p>
             </div>
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => props.onNavigate('stock')}
-              className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50"
             >
               عمل تحويل / تغذية
-            </button>
+            </Button>
           </div>
           {lowStockItems.length === 0 ? (
-            <div className="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-500">
+            <div className="rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-6 text-center text-xs text-[var(--ink-muted)]">
               كل الأصناف متوفرة بكميات آمنة فوق حد إعادة الطلب.
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-right text-xs">
-                <thead className="border-b border-slate-200 text-slate-500">
+                <thead className="border-b border-[var(--outline-subtle)] text-[var(--ink-secondary)]">
                   <tr>
                     <th className="pb-2.5 font-semibold">الصنف</th>
                     <th className="pb-2.5 font-semibold">SKU</th>
@@ -475,17 +490,17 @@ export function DashboardPage(props: {
                     <th className="pb-2.5 font-semibold">المخزن الناقص</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-[var(--outline-subtle)]">
                   {lowStockItems.slice(0, 8).map((item) => {
                     const lowCells = item.by_warehouse.filter((c) => c.is_low_stock);
                     return (
-                      <tr key={item.item_id} className="hover:bg-slate-50">
-                        <td className="py-2.5 font-bold text-slate-900">{item.name}</td>
-                        <td className="py-2.5 text-slate-500 tabular-nums">{item.sku}</td>
-                        <td className="py-2.5 text-slate-600 tabular-nums">
+                      <tr key={item.item_id} className="hover:bg-[var(--surface-subtle)]">
+                        <td className="py-2.5 font-bold text-[var(--ink-primary)]">{item.name}</td>
+                        <td className="py-2.5 text-[var(--ink-muted)] tabular-nums">{item.sku}</td>
+                        <td className="py-2.5 text-[var(--ink-secondary)] tabular-nums">
                           {item.reorder_level_base_units}
                         </td>
-                        <td className="py-2.5 font-bold text-slate-900 tabular-nums">
+                        <td className="py-2.5 font-bold text-[var(--ink-primary)] tabular-nums">
                           {item.total_on_hand_base_units}
                         </td>
                         <td className="py-2.5">
@@ -508,17 +523,19 @@ export function DashboardPage(props: {
 
         <Card className="p-5 lg:col-span-5">
           <div className="mb-4 flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-indigo-600" />
+            <Sparkles className="h-4 w-4 text-[var(--tone-info-ink)]" aria-hidden="true" />
             <div>
-              <h3 className="text-sm font-bold text-slate-900">مقترحات المساعد الذكي (NexPilot)</h3>
-              <p className="text-xs text-slate-500">
+              <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                مقترحات المساعد الذكي (NexPilot)
+              </h3>
+              <p className="text-xs text-[var(--ink-muted)]">
                 لا يتم تنفيذ أي مقترح تلقائياً — يتطلب اعتماد + PIN المدير أو المالك
               </p>
             </div>
           </div>
 
           {pendingProposals.length === 0 ? (
-            <div className="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-500">
+            <div className="rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-6 text-center text-xs text-[var(--ink-muted)]">
               لا توجد مقترحات معلّقة حالياً.
             </div>
           ) : (
@@ -526,32 +543,34 @@ export function DashboardPage(props: {
               {pendingProposals.map((p) => (
                 <div
                   key={p.proposal_id}
-                  className="rounded-xl border border-amber-200 bg-amber-50/50 p-3.5"
+                  className="rounded-[var(--radius-card)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3.5"
                 >
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <Badge tone="warning">بانتظار موافقة المالك</Badge>
-                    <span className="text-[11px] text-slate-400 tabular-nums">
+                    <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                       {p.action_name}
                     </span>
                   </div>
-                  <p className="text-xs leading-relaxed font-medium text-slate-800">
+                  <p className="text-xs font-medium leading-relaxed text-[var(--ink-primary)]">
                     {p.summary_ar}
                   </p>
                   <div className="mt-3 flex items-center gap-2">
-                    <button
+                    <Button
                       type="button"
+                      variant="primary"
+                      size="sm"
                       onClick={() => setPendingProposal(p)}
-                      className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
                     >
                       اعتماد بـ PIN وتنفيذ
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
+                      variant="secondary"
+                      size="sm"
                       onClick={() => void handleRejectProposal(p)}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                     >
                       رفض
-                    </button>
+                    </Button>
                   </div>
                 </div>
               ))}
@@ -574,7 +593,7 @@ export function DashboardPage(props: {
         }}
       >
         <div className="space-y-4">
-          <p className="text-xs leading-relaxed text-slate-600">
+          <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
             {resetModalMode === 'empty'
               ? 'سيتم إنشاء قاعدة بيانات نظيفة تماماً باسم شركتك الجديدة: بدون أي منتجات أو موردين أو فواتير تجريبية، لتبدأ بإدخال بياناتك الحقيقية من الخطوة الأولى. رقم الدخول الافتراضي للمالك هو 0000.'
               : 'سيتم إعادة ضبط قاعدة البيانات إلى نموذج كايرو ستوديو التجريبي (فرع المعادي + مدينة نصر + 11 منتج + موردين + عملاء).'}
@@ -583,32 +602,32 @@ export function DashboardPage(props: {
           {resetModalMode === 'empty' ? (
             <div className="space-y-3">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
                   اسم شركتك / نشاطك التجاري
                 </label>
                 <input
                   type="text"
                   value={newOrgName}
                   onChange={(e) => setNewOrgName(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500"
+                  className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
                   اسم الفرع الرئيسي
                 </label>
                 <input
                   type="text"
                   value={newBranchName}
                   onChange={(e) => setNewBranchName(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500"
+                  className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
                 />
               </div>
             </div>
           ) : null}
 
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">
+            <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
               الرقم السري للمالك للتأكيد (Owner PIN)
             </label>
             <input
@@ -617,29 +636,32 @@ export function DashboardPage(props: {
               value={resetOwnerPin}
               onChange={(e) => setResetOwnerPin(e.target.value)}
               placeholder="••••"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-center text-lg font-bold tracking-[0.35em] text-slate-900 tabular-nums outline-none focus:border-indigo-500"
+              className="w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-center text-lg font-bold tracking-[0.35em] text-[var(--ink-primary)] tabular-nums outline-none focus:border-[var(--ink-primary)] focus:bg-[var(--surface-base)]"
             />
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => {
                 setResetModalMode(null);
                 setResetOwnerPin('');
               }}
-              className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               إلغاء
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="primary"
+              size="sm"
               disabled={resetBusy || !resetOwnerPin.trim()}
+              loading={resetBusy}
               onClick={() => void handleConfirmReset()}
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
               {resetBusy ? 'جاري التهيئة...' : 'تأكيد وتنفيذ'}
-            </button>
+            </Button>
           </div>
         </div>
       </Modal>

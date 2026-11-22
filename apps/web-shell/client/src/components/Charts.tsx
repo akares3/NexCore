@@ -15,7 +15,7 @@ export function PaymentDonutChart(props: {
 
   if (total <= 0) {
     return (
-      <div className="flex h-48 flex-col items-center justify-center text-center text-sm text-slate-400">
+      <div className="flex h-48 flex-col items-center justify-center text-center text-sm text-[var(--ink-muted)]">
         {props.emptyText ?? 'لا توجد مبيعات مسجلة لعرض توزيع وسائل الدفع'}
       </div>
     );
@@ -34,7 +34,7 @@ export function PaymentDonutChart(props: {
             cy="70"
             r={radius}
             fill="none"
-            stroke="#F1F5F9"
+            stroke="var(--outline-subtle)"
             strokeWidth="18"
           />
           {active.map((slice) => {
@@ -58,8 +58,8 @@ export function PaymentDonutChart(props: {
           })}
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-          <span className="text-[11px] font-medium text-slate-400">الإجمالي</span>
-          <span className="text-xs font-bold text-slate-900 tabular-nums">
+          <span className="text-[11px] font-medium text-[var(--ink-muted)]">الإجمالي</span>
+          <span className="text-xs font-bold text-[var(--ink-primary)] tabular-nums">
             {formatEgp(total)}
           </span>
         </div>
@@ -75,11 +75,13 @@ export function PaymentDonutChart(props: {
                   className="h-2.5 w-2.5 shrink-0 rounded-full"
                   style={{ backgroundColor: slice.color }}
                 />
-                <span className="font-medium text-slate-700">{slice.label}</span>
+                <span className="font-medium text-[var(--ink-secondary)]">{slice.label}</span>
               </div>
               <div className="flex items-center gap-2 tabular-nums">
-                <span className="font-bold text-slate-900">{formatEgp(slice.valuePiasters)}</span>
-                <span className="w-9 text-left text-slate-400">({pct}%)</span>
+                <span className="font-bold text-[var(--ink-primary)]">
+                  {formatEgp(slice.valuePiasters)}
+                </span>
+                <span className="w-9 text-left text-[var(--ink-muted)]">({pct}%)</span>
               </div>
             </div>
           );
@@ -103,7 +105,7 @@ export function HorizontalBarChart(props: {
 }): JSX.Element {
   if (props.items.length === 0) {
     return (
-      <div className="flex h-48 flex-col items-center justify-center text-center text-sm text-slate-400">
+      <div className="flex h-48 flex-col items-center justify-center text-center text-sm text-[var(--ink-muted)]">
         {props.emptyText ?? 'لا توجد بيانات متاحة للعرض'}
       </div>
     );
@@ -118,18 +120,20 @@ export function HorizontalBarChart(props: {
           <div key={item.label} className="space-y-1">
             <div className="flex items-center justify-between gap-2 text-xs">
               <div className="min-w-0 truncate">
-                <span className="font-semibold text-slate-800">{item.label}</span>
+                <span className="font-semibold text-[var(--ink-primary)]">{item.label}</span>
                 {item.sublabel ? (
-                  <span className="mr-1.5 text-slate-400">· {item.sublabel}</span>
+                  <span className="mr-1.5 text-[var(--ink-muted)]">· {item.sublabel}</span>
                 ) : null}
               </div>
-              <span className="font-bold text-slate-900 tabular-nums">
+              <span className="font-bold text-[var(--ink-primary)] tabular-nums">
                 {item.formattedValue ?? formatNumber(item.value)}
               </span>
             </div>
-            <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+            <div className="h-2.5 w-full overflow-hidden rounded-[var(--radius-pill)] bg-[var(--surface-subtle)]">
               <div
-                className={`h-full rounded-full transition-all ${item.colorClass ?? 'bg-indigo-600'}`}
+                className={`h-full rounded-[var(--radius-pill)] transition-all ${
+                  item.colorClass ?? 'bg-[var(--ink-primary)]'
+                }`}
                 style={{ width: `${pct}%` }}
               />
             </div>

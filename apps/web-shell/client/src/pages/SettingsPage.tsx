@@ -3,6 +3,7 @@ import {
   Building2,
   Database,
   HardDriveDownload,
+  Lock,
   Plus,
   Puzzle,
   RefreshCw,
@@ -12,7 +13,14 @@ import {
   Warehouse,
 } from 'lucide-react';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
-import { Badge, Card, Drawer, Modal, PageHeader } from '../components/UiPrimitives';
+import {
+  Badge,
+  Button,
+  Card,
+  Drawer,
+  Modal,
+  PageHeader,
+} from '../components/UiPrimitives';
 import { apiGet, apiPost, callKernelAction, resetSystemDatabase } from '../lib/api';
 import {
   BACKUP_TYPE_AR,
@@ -21,6 +29,7 @@ import {
   formatDateTime,
   translateErrorAr,
 } from '../lib/format';
+import { getActivePluginDependents } from '../lib/uxHelpers';
 import type {
   AuthUser,
   BackupLogRecord,
@@ -29,14 +38,44 @@ import type {
   VerticalPreset,
 } from '../lib/types';
 
+export { getActivePluginDependents };
+
+export type SettingsTabId = 'branches' | 'staff' | 'plugins' | 'pilot' | 'backups';
+
+function normalizeSettingsTab(raw?: string): SettingsTabId {
+  if (
+    raw === 'branches' ||
+    raw === 'staff' ||
+    raw === 'plugins' ||
+    raw === 'pilot' ||
+    raw === 'backups'
+  ) {
+    return raw;
+  }
+  return 'branches';
+}
+
 export function SettingsPage(props: {
   bootstrap: BootstrapData;
   user: AuthUser;
+  activeTab?: string;
+  onTabChange?: (tab: SettingsTabId) => void;
   onRefresh: () => Promise<void>;
   onResetComplete: (nextBootstrap: BootstrapData | null, message: string) => void;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
-  const [tab, setTab] = useState<'branches' | 'staff' | 'plugins' | 'pilot' | 'backups'>('branches');
+  const [tab, setTab] = useState<SettingsTabId>(() => normalizeSettingsTab(props.activeTab));
+
+  useEffect(() => {
+    if (props.activeTab) {
+      setTab(normalizeSettingsTab(props.activeTab));
+    }
+  }, [props.activeTab]);
+
+  const selectTab = (next: SettingsTabId): void => {
+    setTab(next);
+    props.onTabChange?.(next);
+  };
 
   // Add Branch Drawer
   const [branchDrawerOpen, setBranchDrawerOpen] = useState<boolean>(false);
@@ -196,6 +235,17 @@ export function SettingsPage(props: {
   };
 
   const handleTogglePlugin = async (pluginId: string, nextEnabled: boolean): Promise<void> => {
+    if (!nextEnabled) {
+      const activeDependents = getActivePluginDependents(pluginId, props.bootstrap.plugins);
+      if (activeDependents.length > 0) {
+        props.notify(
+          'error',
+          `لا يمكن إيقاف هذه الإضافة لأنها مطلوبة من: ${activeDependents.map((d) => d.manifest.brand_name).join('، ')}`,
+        );
+        return;
+      }
+    }
+
     setPluginBusy(true);
     try {
       await apiPost('/api/plugins/toggle', {
@@ -298,6 +348,10 @@ export function SettingsPage(props: {
     }
   };
 
+  const pluginBrandMap = new Map(
+    props.bootstrap.plugins.map((pl) => [pl.manifest.id, pl.manifest.brand_name]),
+  );
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -306,7 +360,7 @@ export function SettingsPage(props: {
       />
 
       {/* Sub-tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+      <div className="flex flex-wrap gap-2 border-b border-[var(--outline-subtle)] pb-3">
         {(
           [
             { id: 'branches', label: 'الفروع والمخازن', icon: <Building2 className="h-3.5 w-3.5" /> },
@@ -316,19 +370,16 @@ export function SettingsPage(props: {
             { id: 'backups', label: 'النسخ الاحتياطي ووضع البيانات', icon: <Database className="h-3.5 w-3.5" /> },
           ] as const
         ).map((t) => (
-          <button
+          <Button
             key={t.id}
             type="button"
-            onClick={() => setTab(t.id)}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold ${
-              tab === t.id
-                ? 'bg-slate-900 text-white'
-                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
+            variant={tab === t.id ? 'primary' : 'secondary'}
+            size="sm"
+            onClick={() => selectTab(t.id)}
+            icon={t.icon}
           >
-            {t.icon}
-            <span>{t.label}</span>
-          </button>
+            {t.label}
+          </Button>
         ))}
       </div>
 
@@ -337,73 +388,83 @@ export function SettingsPage(props: {
           <Card className="p-5">
             <div className="mb-4 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Building2 className="h-4 w-4 text-indigo-600" />
-                <h3 className="text-sm font-bold text-slate-900">الفروع المسجّلة</h3>
+                <Building2 className="h-4 w-4 text-[var(--ink-secondary)]" aria-hidden="true" />
+                <h3 className="text-sm font-bold text-[var(--ink-primary)]">الفروع المسجّلة</h3>
               </div>
-              <button
+              <Button
                 type="button"
+                variant="primary"
+                size="sm"
                 onClick={() => setBranchDrawerOpen(true)}
-                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white"
+                icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
               >
-                <Plus className="h-3.5 w-3.5" />
-                <span>فرع جديد</span>
-              </button>
+                فرع جديد
+              </Button>
             </div>
             <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
               {props.bootstrap.branches.map((b) => (
                 <div
                   key={b.id}
-                  className={`rounded-xl border p-4 text-xs ${
+                  className={`rounded-[var(--radius-card)] border p-4 text-xs ${
                     b.id === activeBranchId
-                      ? 'border-indigo-300 bg-indigo-50/40'
-                      : 'border-slate-200 bg-white'
+                      ? 'border-[var(--tone-info-border)] bg-[var(--tone-info-bg)]'
+                      : 'border-[var(--outline-subtle)] bg-[var(--surface-base)]'
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-sm font-bold text-slate-900">{b.name}</span>
+                    <span className="text-sm font-bold text-[var(--ink-primary)]">{b.name}</span>
                     <Badge tone={b.id === activeBranchId ? 'info' : 'neutral'}>{b.code}</Badge>
                   </div>
-                  <p className="mt-1.5 text-slate-500">{b.address ?? 'بدون عنوان مسجل'}</p>
-                  <p className="mt-0.5 text-slate-500 tabular-nums">{b.phone ?? 'بدون هاتف'}</p>
+                  <p className="mt-1.5 text-[var(--ink-secondary)]">
+                    {b.address ?? 'بدون عنوان مسجل'}
+                  </p>
+                  <p className="mt-0.5 text-[var(--ink-muted)] tabular-nums">
+                    {b.phone ?? 'بدون هاتف'}
+                  </p>
                 </div>
               ))}
             </div>
           </Card>
 
           <Card className="overflow-hidden">
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+            <div className="flex items-center justify-between border-b border-[var(--outline-subtle)] px-5 py-3.5">
               <div className="flex items-center gap-2">
-                <Warehouse className="h-4 w-4 text-indigo-600" />
-                <h3 className="text-sm font-bold text-slate-900">المخازن المرتبطة بالفروع</h3>
+                <Warehouse className="h-4 w-4 text-[var(--ink-secondary)]" aria-hidden="true" />
+                <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                  المخازن المرتبطة بالفروع
+                </h3>
               </div>
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="sm"
                 onClick={() => {
                   setWhBranchId(activeBranchId);
                   setWhDrawerOpen(true);
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
               >
-                <Plus className="h-3.5 w-3.5" />
-                <span>مخزن جديد</span>
-              </button>
+                مخزن جديد
+              </Button>
             </div>
             <table className="w-full text-right text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
+              <thead className="border-b border-[var(--outline-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
                 <tr>
                   <th className="px-4 py-3 font-semibold">اسم المخزن</th>
                   <th className="px-4 py-3 font-semibold">الفرع التابع</th>
                   <th className="px-4 py-3 font-semibold">النوع</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-[var(--outline-subtle)]">
                 {props.bootstrap.warehouses.map((w) => (
                   <tr key={w.id}>
-                    <td className="px-4 py-3 font-bold text-slate-900">{w.name}</td>
-                    <td className="px-4 py-3 text-slate-600">{w.branch_name}</td>
+                    <td className="px-4 py-3 font-bold text-[var(--ink-primary)]">{w.name}</td>
+                    <td className="px-4 py-3 text-[var(--ink-secondary)]">{w.branch_name}</td>
                     <td className="px-4 py-3">
                       <Badge tone={w.is_default_prep_warehouse === 1 ? 'success' : 'neutral'}>
-                        {w.is_default_prep_warehouse === 1 ? 'مخزن صرف الكاشير الرئيسي' : 'مخزن إضافي / مركزي'}
+                        {w.is_default_prep_warehouse === 1
+                          ? 'مخزن صرف الكاشير الرئيسي'
+                          : 'مخزن إضافي / مركزي'}
                       </Badge>
                     </td>
                   </tr>
@@ -416,22 +477,23 @@ export function SettingsPage(props: {
 
       {tab === 'staff' ? (
         <Card className="overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
-            <h3 className="text-sm font-bold text-slate-900">فريق العمل وأدوار الصلاحيات</h3>
-            <button
+          <div className="flex items-center justify-between border-b border-[var(--outline-subtle)] px-5 py-3.5">
+            <h3 className="text-sm font-bold text-[var(--ink-primary)]">فريق العمل وأدوار الصلاحيات</h3>
+            <Button
               type="button"
+              variant="primary"
+              size="sm"
               onClick={() => {
                 setStaffBranchId(activeBranchId);
                 setStaffDrawerOpen(true);
               }}
-              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white"
+              icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
             >
-              <Plus className="h-3.5 w-3.5" />
-              <span>إضافة موظف</span>
-            </button>
+              إضافة موظف
+            </Button>
           </div>
           <table className="w-full text-right text-xs">
-            <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
+            <thead className="border-b border-[var(--outline-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
               <tr>
                 <th className="px-4 py-3 font-semibold">الاسم</th>
                 <th className="px-4 py-3 font-semibold">الدور الوظيفي</th>
@@ -439,19 +501,23 @@ export function SettingsPage(props: {
                 <th className="px-4 py-3 font-semibold">التشفير</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-[var(--outline-subtle)]">
               {props.bootstrap.users.map((u) => (
-                <tr key={u.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-3 font-bold text-slate-900">{u.name}</td>
+                <tr key={u.id} className="hover:bg-[var(--surface-subtle)]">
+                  <td className="px-4 py-3 font-bold text-[var(--ink-primary)]">{u.name}</td>
                   <td className="px-4 py-3">
-                    <Badge tone={u.role_code === 'owner' || u.role_code === 'manager' ? 'info' : 'neutral'}>
+                    <Badge
+                      tone={u.role_code === 'owner' || u.role_code === 'manager' ? 'info' : 'neutral'}
+                    >
                       {ROLE_AR[u.role_code] ?? u.role_name}
                     </Badge>
                   </td>
                   <td className="px-4 py-3 tabular-nums">
                     {(u.max_order_discount_bps / 100).toFixed(0)}%
                   </td>
-                  <td className="px-4 py-3 text-emerald-700 font-semibold">Argon2id PIN</td>
+                  <td className="px-4 py-3 font-semibold text-[var(--tone-success-ink)]">
+                    Argon2id PIN
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -462,8 +528,10 @@ export function SettingsPage(props: {
       {tab === 'plugins' ? (
         <div className="space-y-5">
           <Card className="p-5">
-            <h3 className="mb-1 text-sm font-bold text-slate-900">اختيار نوع النشاط (Presets)</h3>
-            <p className="mb-4 text-xs text-slate-500">
+            <h3 className="mb-1 text-sm font-bold text-[var(--ink-primary)]">
+              اختيار نوع النشاط (Presets)
+            </h3>
+            <p className="mb-4 text-xs text-[var(--ink-muted)]">
               يمكنك تحويل نفس المنصة لحظياً لتناسب متجر ملابس/تجزئة أو مطعم وكافيه أو نشاط مختلط.
             </p>
             <div className="grid gap-3 md:grid-cols-3">
@@ -493,17 +561,19 @@ export function SettingsPage(props: {
                     type="button"
                     disabled={pluginBusy}
                     onClick={() => void handleSwitchPreset(preset.id)}
-                    className={`rounded-xl border p-4 text-right transition-all ${
+                    className={`rounded-[var(--radius-card)] border p-4 text-right transition-all ${
                       active
-                        ? 'border-indigo-600 bg-indigo-50/70 ring-1 ring-indigo-600'
-                        : 'border-slate-200 bg-white hover:border-slate-300'
+                        ? 'border-[var(--ink-primary)] bg-[var(--surface-subtle)] ring-1 ring-[var(--ink-primary)]'
+                        : 'border-[var(--outline-subtle)] bg-[var(--surface-base)] hover:border-[var(--outline-strong)]'
                     }`}
                   >
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-extrabold text-slate-900">{preset.title}</span>
+                      <span className="text-xs font-extrabold text-[var(--ink-primary)]">
+                        {preset.title}
+                      </span>
                       {active ? <Badge tone="info">نشط</Badge> : null}
                     </div>
-                    <p className="mt-1.5 text-[11px] text-slate-500">{preset.desc}</p>
+                    <p className="mt-1.5 text-[11px] text-[var(--ink-secondary)]">{preset.desc}</p>
                   </button>
                 );
               })}
@@ -511,55 +581,145 @@ export function SettingsPage(props: {
           </Card>
 
           <Card className="p-5">
-            <h3 className="mb-3 text-sm font-bold text-slate-900">الوحدات البرمجية المفعّلة</h3>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                  مدير الإضافات والاعتماديات (Plugin Manager)
+                </h3>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  يعرض حالة التفعيل، الاعتماديات المتبادلة، وفتحات الواجهة (UI Slots) المحمية داخل{' '}
+                  <code>PluginErrorBoundary</code>.
+                </p>
+              </div>
+              <Badge tone="neutral">{props.bootstrap.ui_slots.length} فتحة واجهة نشطة</Badge>
+            </div>
+
             <div className="grid gap-3 md:grid-cols-2">
-              {props.bootstrap.plugins.map((p) => (
-                <div
-                  key={p.manifest.id}
-                  className="flex items-start justify-between gap-3 rounded-xl border border-slate-200 p-3.5 text-xs"
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-extrabold text-slate-900">{p.manifest.brand_name}</span>
-                      <span className="text-slate-600">— {p.manifest.title_ar}</span>
-                    </div>
-                    <p className="mt-1 text-[11px] text-slate-500">{p.manifest.description_ar}</p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={pluginBusy}
-                    onClick={() => void handleTogglePlugin(p.manifest.id, !p.is_enabled)}
-                    className={`shrink-0 rounded-lg px-3 py-1.5 text-[11px] font-bold ${
-                      p.is_enabled
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
-                        : 'bg-slate-100 text-slate-600 border border-slate-200 hover:bg-slate-200'
-                    }`}
+              {props.bootstrap.plugins.map((p) => {
+                const dependents = getActivePluginDependents(p.manifest.id, props.bootstrap.plugins);
+                const isLocked = p.is_enabled && dependents.length > 0;
+                const assignedSlots = props.bootstrap.ui_slots.filter(
+                  (slot) => slot.plugin_id === p.manifest.id,
+                );
+
+                return (
+                  <div
+                    key={p.manifest.id}
+                    className="flex flex-col justify-between gap-3 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] p-4 text-xs"
                   >
-                    {p.is_enabled ? 'مفعّل' : 'متوقف'}
-                  </button>
-                </div>
-              ))}
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-extrabold text-[var(--ink-primary)]">
+                              {p.manifest.brand_name}
+                            </span>
+                            <span className="text-[var(--ink-secondary)]">
+                              — {p.manifest.title_ar}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <Badge tone="neutral">v{p.manifest.version}</Badge>
+                            <Badge tone="info">{p.manifest.vertical}</Badge>
+                            {assignedSlots.length > 0 ? (
+                              <Badge tone="success">
+                                {assignedSlots.length} UI Slot
+                              </Badge>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={pluginBusy || isLocked}
+                          onClick={() => void handleTogglePlugin(p.manifest.id, !p.is_enabled)}
+                          title={
+                            isLocked
+                              ? `مقفولة لأنها مطلوبة من: ${dependents.map((d) => d.manifest.brand_name).join('، ')}`
+                              : p.is_enabled
+                                ? 'إيقاف الإضافة'
+                                : 'تفعيل الإضافة'
+                          }
+                          className={`inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-[var(--radius-control)] border px-3 py-1 text-[11px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-65 ${
+                            p.is_enabled
+                              ? 'border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)] hover:opacity-90'
+                              : 'border-[var(--outline-strong)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+                          }`}
+                        >
+                          {isLocked ? <Lock className="h-3 w-3" aria-hidden="true" /> : null}
+                          <span>{p.is_enabled ? 'مفعّل' : 'متوقف'}</span>
+                        </button>
+                      </div>
+
+                      <p className="text-[11px] leading-relaxed text-[var(--ink-secondary)]">
+                        {p.manifest.description_ar}
+                      </p>
+
+                      {p.manifest.requires.length > 0 ? (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <span className="text-[10px] font-semibold text-[var(--ink-muted)]">
+                            تعتمد على:
+                          </span>
+                          {p.manifest.requires.map((reqId) => (
+                            <Badge key={reqId} tone="neutral">
+                              {pluginBrandMap.get(reqId) ?? reqId}
+                            </Badge>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {assignedSlots.length > 0 ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-semibold text-[var(--ink-muted)]">
+                            الشاشات المرتبطة:
+                          </span>
+                          {assignedSlots.map((slot) => (
+                            <Badge key={slot.slot_id} tone="info">
+                              {slot.label_ar} ({slot.route ?? slot.slot_id})
+                            </Badge>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {isLocked ? (
+                        <div className="flex items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--tone-warning-ink)]">
+                          <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            مقفولة ضد الإيقاف ({dependents.length}) — مطلوبة من:{' '}
+                            {dependents.map((d) => d.manifest.brand_name).join('، ')}
+                          </span>
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </Card>
         </div>
       ) : null}
 
       {tab === 'pilot' ? (
-        <Card className="p-5 space-y-4">
+        <Card className="space-y-4 p-5">
           <div>
-            <h3 className="text-sm font-bold text-slate-900">سجل مقترحات المساعد الذكي (NexPilot)</h3>
-            <p className="text-xs text-slate-500">
+            <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+              سجل مقترحات المساعد الذكي (NexPilot)
+            </h3>
+            <p className="text-xs text-[var(--ink-muted)]">
               بوابة الأمان تمنع أي وكيل ذكاء اصطناعي من التعديل المباشر — ينفذ فقط مسودة Dry-Run بانتظار موافقة + PIN المالك.
             </p>
           </div>
           {props.bootstrap.proposals.length === 0 ? (
-            <div className="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-400">
+            <div className="rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-6 text-center text-xs text-[var(--ink-muted)]">
               لا توجد مقترحات مسجلة حالياً.
             </div>
           ) : (
             <div className="space-y-3">
               {props.bootstrap.proposals.map((p) => (
-                <div key={p.proposal_id} className="rounded-xl border border-slate-200 p-4 text-xs">
+                <div
+                  key={p.proposal_id}
+                  className="rounded-[var(--radius-card)] border border-[var(--outline-subtle)] p-4 text-xs"
+                >
                   <div className="mb-1.5 flex items-center justify-between gap-2">
                     <Badge
                       tone={
@@ -572,31 +732,33 @@ export function SettingsPage(props: {
                     >
                       {PROPOSAL_STATUS_AR[p.status] ?? p.status}
                     </Badge>
-                    <span className="text-slate-400">{formatDateTime(p.created_at)}</span>
+                    <span className="text-[var(--ink-muted)]">{formatDateTime(p.created_at)}</span>
                   </div>
-                  <p className="font-semibold text-slate-800">{p.summary_ar}</p>
+                  <p className="font-semibold text-[var(--ink-primary)]">{p.summary_ar}</p>
                   {p.status === 'pending_approval' ? (
                     <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <button
+                      <Button
                         type="button"
+                        variant="primary"
+                        size="sm"
                         onClick={() => setPendingProposal(p)}
-                        className="rounded-lg bg-indigo-600 px-3 py-1.5 font-bold text-white hover:bg-indigo-700"
                       >
                         اعتماد بـ PIN وتنفيذ
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         type="button"
+                        variant="danger"
+                        size="sm"
                         onClick={() => {
                           setRejectReason('مرفوض من المالك');
                           setRejectingProposal(p);
                         }}
-                        className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 font-bold text-rose-700 hover:bg-rose-100"
                       >
                         رفض المقترح
-                      </button>
+                      </Button>
                     </div>
                   ) : (
-                    <div className="mt-2.5 space-y-1 rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                    <div className="mt-2.5 space-y-1 rounded-[var(--radius-control)] bg-[var(--surface-subtle)] px-3 py-2 text-[11px] text-[var(--ink-secondary)]">
                       <div>
                         <span className="font-semibold">تاريخ القرار: </span>
                         <span>{formatDateTime(p.decided_at)}</span>
@@ -627,33 +789,35 @@ export function SettingsPage(props: {
           <Card className="p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-start gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
-                  <Shield className="h-5 w-5" />
+                <div className="flex h-10 w-10 items-center justify-center rounded-[var(--radius-card)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]">
+                  <Shield className="h-5 w-5" aria-hidden="true" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
+                  <h3 className="text-sm font-bold text-[var(--ink-primary)]">
                     النسخ الاحتياطي المشفّر (AES-256-GCM)
                   </h3>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-[var(--ink-muted)]">
                     تُحفظ النسخة محلياً بصيغة مشفّرة بالكامل مع التحقق من البصمة SHA-256.
                   </p>
                 </div>
               </div>
-              <button
+              <Button
                 type="button"
+                variant="primary"
+                size="sm"
                 disabled={backupBusy}
+                loading={backupBusy}
                 onClick={() => void handleRunBackup()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                icon={<HardDriveDownload className="h-4 w-4" aria-hidden="true" />}
               >
-                <HardDriveDownload className="h-4 w-4" />
-                <span>{backupBusy ? 'جاري التشفير...' : 'أخذ نسخة احتياطية مشفّرة الآن'}</span>
-              </button>
+                {backupBusy ? 'جاري التشفير...' : 'أخذ نسخة احتياطية مشفّرة الآن'}
+              </Button>
             </div>
 
             {backups.length > 0 ? (
-              <div className="mt-4 overflow-x-auto border-t border-slate-200 pt-3">
+              <div className="mt-4 overflow-x-auto border-t border-[var(--outline-subtle)] pt-3">
                 <table className="w-full text-right text-xs">
-                  <thead className="text-slate-500">
+                  <thead className="text-[var(--ink-secondary)]">
                     <tr>
                       <th className="pb-2 font-semibold">التاريخ</th>
                       <th className="pb-2 font-semibold">النوع</th>
@@ -661,14 +825,16 @@ export function SettingsPage(props: {
                       <th className="pb-2 font-semibold">التشفير</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-[var(--outline-subtle)]">
                     {backups.map((b) => (
                       <tr key={b.id}>
-                        <td className="py-2 text-slate-600">{formatDateTime(b.created_at)}</td>
-                        <td className="py-2 font-semibold text-slate-800">
+                        <td className="py-2 text-[var(--ink-secondary)]">
+                          {formatDateTime(b.created_at)}
+                        </td>
+                        <td className="py-2 font-semibold text-[var(--ink-primary)]">
                           {BACKUP_TYPE_AR[b.backup_type] ?? b.backup_type}
                         </td>
-                        <td className="py-2 text-[11px] text-slate-500 tabular-nums" dir="ltr">
+                        <td className="py-2 text-[11px] text-[var(--ink-muted)] tabular-nums" dir="ltr">
                           {b.file_path}
                         </td>
                         <td className="py-2">
@@ -682,42 +848,46 @@ export function SettingsPage(props: {
                 </table>
               </div>
             ) : (
-              <p className="mt-4 text-xs text-slate-400">لم يتم أخذ أي نسخة احتياطية بعد.</p>
+              <p className="mt-4 text-xs text-[var(--ink-muted)]">لم يتم أخذ أي نسخة احتياطية بعد.</p>
             )}
           </Card>
 
-          <Card className="border-amber-200 bg-amber-50/40 p-5">
+          <Card className="border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-5">
             <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">تبديل أو إعادة ضبط بيانات النظام</h3>
-                <p className="mt-0.5 text-xs text-slate-600">
+                <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                  تبديل أو إعادة ضبط بيانات النظام
+                </h3>
+                <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
                   اختر البدء بقاعدة بيانات فارغة لإدخال بيانات شركتك الحقيقية، أو إعادة تحميل بيانات كايرو ستوديو التجريبية.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="sm"
                   disabled={resetBusy}
                   onClick={() => {
                     setResetOwnerPin('');
                     setResetModalMode('empty');
                   }}
-                  className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50"
                 >
                   بدء شركة فاضية من الصفر
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="primary"
+                  size="sm"
                   disabled={resetBusy}
                   onClick={() => {
                     setResetOwnerPin('');
                     setResetModalMode('demo');
                   }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                  icon={<RefreshCw className={`h-3.5 w-3.5 ${resetBusy ? 'animate-spin' : ''}`} />}
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${resetBusy ? 'animate-spin' : ''}`} />
-                  <span>تحميل بيانات العرض (Demo)</span>
-                </button>
+                  تحميل بيانات العرض (Demo)
+                </Button>
               </div>
             </div>
           </Card>
@@ -738,69 +908,76 @@ export function SettingsPage(props: {
           className="space-y-3.5 text-xs"
         >
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">اسم الفرع</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">اسم الفرع</label>
             <input
               type="text"
               value={branchName}
               onChange={(e) => setBranchName(e.target.value)}
               placeholder="مثال: فرع الزمالك / فرع الإسكندرية"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)]"
               required
             />
           </div>
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">كود الفرع (اختياري)</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              كود الفرع (اختياري)
+            </label>
             <input
               type="text"
               value={branchCode}
               onChange={(e) => setBranchCode(e.target.value)}
               placeholder="مثال: BR-ZMLK"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 tabular-nums"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)] tabular-nums"
             />
           </div>
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">اسم المخزن الافتراضي</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              اسم المخزن الافتراضي
+            </label>
             <input
               type="text"
               value={branchWarehouseName}
               onChange={(e) => setBranchWarehouseName(e.target.value)}
               placeholder="سيُسمّى مخزن [اسم الفرع] إذا تركته فارغاً"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
             />
           </div>
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">العنوان</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">العنوان</label>
             <input
               type="text"
               value={branchAddress}
               onChange={(e) => setBranchAddress(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
             />
           </div>
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">الهاتف</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">الهاتف</label>
             <input
               type="tel"
               value={branchPhone}
               onChange={(e) => setBranchPhone(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 tabular-nums"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)] tabular-nums"
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => setBranchDrawerOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold"
             >
               إلغاء
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
+              variant="primary"
+              size="sm"
               disabled={branchBusy}
-              className="rounded-lg bg-indigo-600 px-4 py-2 font-bold text-white"
+              loading={branchBusy}
             >
               {branchBusy ? 'جاري الإنشاء...' : 'إنشاء الفرع'}
-            </button>
+            </Button>
           </div>
         </form>
       </Drawer>
@@ -818,11 +995,11 @@ export function SettingsPage(props: {
           className="space-y-4 text-xs"
         >
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">تابع لفرع</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">تابع لفرع</label>
             <select
               value={whBranchId}
               onChange={(e) => setWhBranchId(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
             >
               {props.bootstrap.branches.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -832,31 +1009,25 @@ export function SettingsPage(props: {
             </select>
           </div>
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">اسم المخزن</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              اسم المخزن
+            </label>
             <input
               type="text"
               value={whName}
               onChange={(e) => setWhName(e.target.value)}
               placeholder="مثال: مخزن التوزيع المركزي"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)]"
               required
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setWhDrawerOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold"
-            >
+            <Button type="button" variant="secondary" size="sm" onClick={() => setWhDrawerOpen(false)}>
               إلغاء
-            </button>
-            <button
-              type="submit"
-              disabled={whBusy}
-              className="rounded-lg bg-indigo-600 px-4 py-2 font-bold text-white"
-            >
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={whBusy} loading={whBusy}>
               {whBusy ? 'جاري الحفظ...' : 'إضافة المخزن'}
-            </button>
+            </Button>
           </div>
         </form>
       </Drawer>
@@ -875,22 +1046,26 @@ export function SettingsPage(props: {
           className="space-y-4 text-xs"
         >
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">اسم الموظف</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              اسم الموظف
+            </label>
             <input
               type="text"
               value={staffName}
               onChange={(e) => setStaffName(e.target.value)}
               placeholder="مثال: محمد — كاشير مسائي"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)]"
               required
             />
           </div>
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">الدور والصلاحية</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              الدور والصلاحية
+            </label>
             <select
               value={staffRoleId}
               onChange={(e) => setStaffRoleId(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
             >
               {props.bootstrap.roles.map((r) => (
                 <option key={r.id} value={r.id}>
@@ -900,11 +1075,11 @@ export function SettingsPage(props: {
             </select>
           </div>
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">الفرع</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">الفرع</label>
             <select
               value={staffBranchId}
               onChange={(e) => setStaffBranchId(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
             >
               {props.bootstrap.branches.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -914,7 +1089,9 @@ export function SettingsPage(props: {
             </select>
           </div>
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">رقم الدخول (PIN)</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              رقم الدخول (PIN)
+            </label>
             <input
               type="password"
               inputMode="numeric"
@@ -922,25 +1099,28 @@ export function SettingsPage(props: {
               value={staffPin}
               onChange={(e) => setStaffPin(e.target.value)}
               placeholder="مثال: 5566"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-center text-base font-bold tracking-widest tabular-nums"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-center text-base font-bold tracking-widest text-[var(--ink-primary)] tabular-nums"
               required
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => setStaffDrawerOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold"
             >
               إلغاء
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
+              variant="primary"
+              size="sm"
               disabled={staffBusy}
-              className="rounded-lg bg-indigo-600 px-4 py-2 font-bold text-white"
+              loading={staffBusy}
             >
               {staffBusy ? 'جاري الحفظ...' : 'حفظ الموظف'}
-            </button>
+            </Button>
           </div>
         </form>
       </Drawer>
@@ -967,35 +1147,40 @@ export function SettingsPage(props: {
           }}
           className="space-y-4 text-xs"
         >
-          <p className="rounded-lg bg-slate-50 p-3 font-medium text-slate-700">
+          <p className="rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-3 font-medium text-[var(--ink-primary)]">
             {rejectingProposal?.summary_ar}
           </p>
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">سبب الرفض</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              سبب الرفض
+            </label>
             <input
               type="text"
               value={rejectReason}
               onChange={(e) => setRejectReason(e.target.value)}
               placeholder="اكتب سبب رفض المقترح..."
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)]"
               required
             />
           </div>
           <div className="flex justify-end gap-2">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => setRejectingProposal(null)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700"
             >
               إلغاء
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
+              variant="danger"
+              size="sm"
               disabled={proposalBusy}
-              className="rounded-lg bg-rose-600 px-4 py-2 font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+              loading={proposalBusy}
             >
               {proposalBusy ? 'جاري الحفظ...' : 'تأكيد الرفض'}
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>
@@ -1018,11 +1203,11 @@ export function SettingsPage(props: {
           }}
           className="space-y-4 text-xs"
         >
-          <p className="leading-relaxed text-slate-600">
+          <p className="leading-relaxed text-[var(--ink-secondary)]">
             هذا الإجراء يعيد تهيئة قاعدة البيانات بالكامل وينهي كل الجلسات النشطة. أدخل رقم الـ PIN الخاص بالمالك للتأكيد.
           </p>
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
               الرقم السري للمالك (Owner PIN)
             </label>
             <input
@@ -1032,28 +1217,31 @@ export function SettingsPage(props: {
               value={resetOwnerPin}
               onChange={(e) => setResetOwnerPin(e.target.value)}
               placeholder="••••"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-center text-lg font-bold tracking-[0.35em] tabular-nums"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-center text-lg font-bold tracking-[0.35em] text-[var(--ink-primary)] tabular-nums"
               required
             />
           </div>
           <div className="flex justify-end gap-2">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => {
                 setResetModalMode(null);
                 setResetOwnerPin('');
               }}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700"
             >
               إلغاء
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
+              variant="danger"
+              size="sm"
               disabled={resetBusy || !resetOwnerPin.trim()}
-              className="rounded-lg bg-rose-600 px-4 py-2 font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+              loading={resetBusy}
             >
               {resetBusy ? 'جاري التنفيذ...' : 'تأكيد إعادة الضبط'}
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>

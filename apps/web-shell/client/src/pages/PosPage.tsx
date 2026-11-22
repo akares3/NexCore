@@ -1,11 +1,13 @@
-import { useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Barcode,
   CheckCircle2,
   CreditCard,
   Lock,
   Minus,
+  PauseCircle,
   Percent,
+  PlayCircle,
   Plus,
   Printer,
   Search,
@@ -14,7 +16,13 @@ import {
   UserPlus,
   Wallet,
 } from 'lucide-react';
-import { Badge, Card, EmptyState, Modal } from '../components/UiPrimitives';
+import {
+  matchPosShortcut,
+  parseHeldCarts,
+  serializeHeldCarts,
+  type HeldCartEntry,
+} from '@nexcore/ui';
+import { Badge, Button, Card, EmptyState, Modal } from '../components/UiPrimitives';
 import { callKernelAction } from '../lib/api';
 import {
   ORDER_TYPE_AR,
@@ -23,6 +31,7 @@ import {
   parseEgpToPiasters,
   translateErrorAr,
 } from '../lib/format';
+import { buildHeldCartsStorageKey, computePosCartTotals } from '../lib/uxHelpers';
 import type {
   AuthUser,
   BootstrapData,
@@ -31,6 +40,8 @@ import type {
   StockMatrixItem,
 } from '../lib/types';
 
+export { buildHeldCartsStorageKey, computePosCartTotals };
+
 interface PendingPriceApproval {
   approverUserId: string;
   pin: string;
@@ -38,7 +49,7 @@ interface PendingPriceApproval {
   allowBelowCost: boolean;
 }
 
-interface CartLineWithLock extends CartItem {
+export interface CartLineWithLock extends CartItem {
   approval?: PendingPriceApproval;
 }
 
@@ -58,6 +69,27 @@ interface ReceiptSummary {
   change: number;
 }
 
+function readHeldCartsFromStorage(storageKey: string): HeldCartEntry<CartLineWithLock>[] {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    return parseHeldCarts<CartLineWithLock>(window.localStorage.getItem(storageKey));
+  } catch {
+    return [];
+  }
+}
+
+function writeHeldCartsToStorage(
+  storageKey: string,
+  entries: readonly HeldCartEntry<CartLineWithLock>[],
+): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(storageKey, serializeHeldCarts(entries));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
 export function PosPage(props: {
   bootstrap: BootstrapData;
   user: AuthUser;
@@ -65,6 +97,8 @@ export function PosPage(props: {
   onNavigate: (route: NavRoute) => void;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
+  const barcodeInputRef = useRef<HTMLInputElement | null>(null);
+
   const [search, setSearch] = useState<string>('');
   const [barcodeInput, setBarcodeInput] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -122,6 +156,15 @@ export function PosPage(props: {
   const [receipt, setReceipt] = useState<ReceiptSummary | null>(null);
 
   const activeBranchId = props.bootstrap.active_branch_id;
+  const heldStorageKey = buildHeldCartsStorageKey(activeBranchId, props.user.id);
+  const [heldCarts, setHeldCarts] = useState<HeldCartEntry<CartLineWithLock>[]>(() =>
+    readHeldCartsFromStorage(heldStorageKey),
+  );
+
+  useEffect(() => {
+    setHeldCarts(readHeldCartsFromStorage(heldStorageKey));
+  }, [heldStorageKey]);
+
   const activeBranch = props.bootstrap.branches.find((b) => b.id === activeBranchId);
   const activeDeviceId =
     props.bootstrap.devices.find((d) => d.branch_id === activeBranchId)?.id ??
@@ -331,8 +374,7 @@ export function PosPage(props: {
       return;
     }
 
-    const chosenApproverId =
-      overrideApproverId || approvers[0]?.id || props.user.id;
+    const chosenApproverId = overrideApproverId || approvers[0]?.id || props.user.id;
 
     setCart((prev) =>
       prev.map((c) =>
@@ -356,17 +398,69 @@ export function PosPage(props: {
     props.notify('info', 'تم اعتماد السعر الجديد في السلة.');
   };
 
-  const subtotalPiasters = cart.reduce(
-    (sum, item) => sum + item.unit_price_piasters * item.quantity,
-    0,
-  );
-  const discountPiasters = appliedDiscount
-    ? Math.round((subtotalPiasters * Math.min(100, appliedDiscount.percent) * 100) / 10000)
-    : 0;
-  const afterDiscountPiasters = Math.max(0, subtotalPiasters - discountPiasters);
-  const serviceChargeEstimatePiasters =
-    kitchenMode && orderType === 'dine_in' ? Math.round((afterDiscountPiasters * 1200) / 10000) : 0;
-  const netTotalPiasters = afterDiscountPiasters + serviceChargeEstimatePiasters;
+  const handleHoldCurrentCart = useCallback((): void => {
+    if (cart.length === 0) {
+      props.notify('info', 'السلة فارغة — أضف أصنافاً أولاً لتعليق الفاتورة.');
+      return;
+    }
+    const entry: HeldCartEntry<CartLineWithLock> = {
+      id: `hold_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      label: attachedCustomer
+        ? `${attachedCustomer.name} (${cart.length} أصناف)`
+        : `فاتورة معلقة (${cart.length} أصناف)`,
+      heldAt: new Date().toISOString(),
+      branchId: activeBranchId,
+      userId: props.user.id,
+      items: cart,
+      customerId: attachedCustomer?.id,
+      notes: attachedCustomer ? `${attachedCustomer.name}|${attachedCustomer.phone}` : undefined,
+    };
+    const next = [entry, ...heldCarts].slice(0, 10);
+    setHeldCarts(next);
+    writeHeldCartsToStorage(heldStorageKey, next);
+    setCart([]);
+    setAppliedDiscount(null);
+    setCashTenderedEgp('');
+    setAttachedCustomer(null);
+    props.notify('info', `تم تعليق الفاتورة محلياً (${entry.label}).`);
+  }, [cart, attachedCustomer, activeBranchId, props, heldCarts, heldStorageKey]);
+
+  const handleResumeHeldCart = (entry: HeldCartEntry<CartLineWithLock>): void => {
+    setCart(entry.items);
+    if (entry.customerId && entry.notes) {
+      const [custName, custPhone] = entry.notes.split('|');
+      setAttachedCustomer({
+        id: entry.customerId,
+        name: custName ?? 'عميل',
+        phone: custPhone ?? '',
+        isVip: false,
+        points: 0,
+      });
+    }
+    const remaining = heldCarts.filter((h) => h.id !== entry.id);
+    setHeldCarts(remaining);
+    writeHeldCartsToStorage(heldStorageKey, remaining);
+    props.notify('success', `تم استرجاع الفاتورة المعلقة (${entry.label}).`);
+  };
+
+  const handleDiscardHeldCart = (holdId: string): void => {
+    const remaining = heldCarts.filter((h) => h.id !== holdId);
+    setHeldCarts(remaining);
+    writeHeldCartsToStorage(heldStorageKey, remaining);
+  };
+
+  const {
+    subtotalPiasters,
+    discountPiasters,
+    serviceChargeEstimatePiasters,
+    netTotalPiasters,
+  } = computePosCartTotals({
+    cart,
+    discountPercent: appliedDiscount?.percent ?? 0,
+    kitchenMode,
+    orderType,
+  });
+
   const tenderedPiasters =
     cashTenderedEgp.trim() !== '' ? parseEgpToPiasters(cashTenderedEgp) : netTotalPiasters;
   const changePiasters =
@@ -374,7 +468,7 @@ export function PosPage(props: {
       ? tenderedPiasters - netTotalPiasters
       : 0;
 
-  const handleCheckout = async (): Promise<void> => {
+  const handleCheckout = useCallback(async (): Promise<void> => {
     const openShift = props.bootstrap.open_shift;
     if (!openShift) {
       props.notify('error', 'افتح الوردية أولاً لإتمام البيع.');
@@ -543,7 +637,81 @@ export function PosPage(props: {
     } finally {
       setCheckoutBusy(false);
     }
-  };
+  }, [
+    props,
+    cart,
+    paymentMethod,
+    tenderedPiasters,
+    netTotalPiasters,
+    activeBranchId,
+    kitchenMode,
+    orderType,
+    selectedTableId,
+    attachedCustomer,
+    activeDeviceId,
+    appliedDiscount,
+    cashTenderedEgp,
+    activeBranch,
+    subtotalPiasters,
+    discountPiasters,
+  ]);
+
+  // POS Keyboard Shortcuts (F2, F4, F9, Esc)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const action = matchPosShortcut(event.key);
+      if (!action) return;
+
+      if (action === 'focus_barcode') {
+        event.preventDefault();
+        barcodeInputRef.current?.focus();
+        return;
+      }
+
+      if (action === 'hold_cart') {
+        event.preventDefault();
+        handleHoldCurrentCart();
+        return;
+      }
+
+      if (action === 'checkout') {
+        event.preventDefault();
+        if (!checkoutBusy && cart.length > 0 && props.bootstrap.open_shift) {
+          void handleCheckout();
+        }
+        return;
+      }
+
+      if (action === 'clear_or_close') {
+        if (receipt) {
+          setReceipt(null);
+        } else if (newCustomerOpen) {
+          setNewCustomerOpen(false);
+        } else if (discountModalOpen) {
+          setDiscountModalOpen(false);
+        } else if (priceModalItem) {
+          setPriceModalItem(null);
+        } else {
+          setSearch('');
+          setBarcodeInput('');
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    handleHoldCurrentCart,
+    handleCheckout,
+    checkoutBusy,
+    cart.length,
+    props.bootstrap.open_shift,
+    receipt,
+    newCustomerOpen,
+    discountModalOpen,
+    priceModalItem,
+  ]);
 
   const filteredItems = props.bootstrap.stock_matrix.items.filter((item) => {
     const meta = props.bootstrap.item_metadata[item.item_id];
@@ -563,15 +731,11 @@ export function PosPage(props: {
       <EmptyState
         icon={<ShoppingBag className="h-6 w-6" />}
         title="لا توجد منتجات للبيع في الكاشير بعد"
-        description="أضف منتجاتك أولاً في شاشة المنتجات أو سجّل فاتورة شراء ليظهر المخزون جاهزاً للبيع هنا."
+        description="أضف منتجاتك أولاً في شاشة المنتجات ليظهر المخزون جاهزاً للبيع هنا."
         action={
-          <button
-            type="button"
-            onClick={() => props.onNavigate('catalog')}
-            className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
-          >
+          <Button type="button" variant="primary" onClick={() => props.onNavigate('catalog')}>
             الانتقال لإضافة المنتجات
-          </button>
+          </Button>
         }
       />
     );
@@ -579,76 +743,126 @@ export function PosPage(props: {
 
   return (
     <div className="grid gap-5 xl:grid-cols-12">
-      {/* Left/Right Main Products Side (7 cols) */}
+      {/* Main Products Side (7 cols) */}
       <div className="space-y-4 xl:col-span-7">
-        {/* Search & Barcode Bar */}
-        <Card className="p-3.5">
-          <div className="grid gap-2.5 sm:grid-cols-2">
+        {/* Search, Barcode & Keyboard Shortcuts Strip */}
+        <Card className="p-[var(--card-pad)]">
+          <div className="grid gap-[var(--touch-gap)] sm:grid-cols-2">
             <form
               onSubmit={(e) => {
                 void handleBarcodeSubmit(e);
               }}
-              className="flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/40 px-3 py-2"
+              className="flex min-h-[var(--control-height)] items-center gap-2 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-3"
             >
-              <Barcode className="h-4 w-4 shrink-0 text-indigo-600" />
+              <Barcode className="h-4 w-4 shrink-0 text-[var(--ink-primary)]" aria-hidden="true" />
               <input
+                ref={barcodeInputRef}
                 type="text"
                 value={barcodeInput}
                 onChange={(e) => setBarcodeInput(e.target.value)}
-                placeholder="امسح الباركود أو اكتب SKU + Enter..."
-                className="w-full bg-transparent text-xs font-medium text-slate-900 placeholder:text-slate-400 outline-none tabular-nums"
+                placeholder="امسح الباركود أو اكتب SKU (F2)..."
+                aria-label="إدخال الباركود أو كود الصنف"
+                className="w-full bg-transparent text-xs font-medium text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none tabular-nums"
               />
             </form>
 
-            <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
-              <Search className="h-4 w-4 shrink-0 text-slate-400" />
+            <div className="flex min-h-[var(--control-height)] items-center gap-2 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-3">
+              <Search className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="بحث باسم المنتج أو الكود..."
-                className="w-full bg-transparent text-xs font-medium text-slate-900 placeholder:text-slate-400 outline-none"
+                aria-label="بحث في أصناف الكاشير"
+                className="w-full bg-transparent text-xs font-medium text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none"
               />
             </div>
           </div>
 
           {/* Category Tabs */}
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => setSelectedCategory('all')}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                selectedCategory === 'all'
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-            >
-              كل المنتجات
-            </button>
-            {props.bootstrap.categories.map((cat) => (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-1.5">
               <button
-                key={cat.id}
                 type="button"
-                onClick={() => setSelectedCategory(cat.id)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  selectedCategory === cat.id
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                onClick={() => setSelectedCategory('all')}
+                className={`min-h-[var(--control-height)] rounded-[var(--radius-control)] border px-3 py-1 text-xs font-semibold transition-colors ${
+                  selectedCategory === 'all'
+                    ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+                    : 'border-[var(--outline-strong)] bg-[var(--surface-base)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
                 }`}
               >
-                {cat.name}
+                كل المنتجات
               </button>
-            ))}
+              {props.bootstrap.categories.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat.id)}
+                  className={`min-h-[var(--control-height)] rounded-[var(--radius-control)] border px-3 py-1 text-xs font-semibold transition-colors ${
+                    selectedCategory === cat.id
+                      ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+                      : 'border-[var(--outline-strong)] bg-[var(--surface-base)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+                  }`}
+                >
+                  {cat.name}
+                </button>
+              ))}
+            </div>
+
+            <div className="hidden items-center gap-2 text-[11px] text-[var(--ink-muted)] sm:flex">
+              <span>F2 باركود</span>
+              <span>·</span>
+              <span>F4 تعليق</span>
+              <span>·</span>
+              <span>F9 إتمام</span>
+              <span>·</span>
+              <span>Esc مسح</span>
+            </div>
           </div>
         </Card>
 
+        {/* Held / Parked Carts Resume Strip */}
+        {heldCarts.length > 0 ? (
+          <Card className="border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3">
+            <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-[var(--tone-warning-ink)]">
+              <PauseCircle className="h-4 w-4" aria-hidden="true" />
+              <span>فواتير معلّقة محلياً ({heldCarts.length}) — اضغط للاسترجاع الفوري:</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {heldCarts.map((hc) => (
+                <div
+                  key={hc.id}
+                  className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1 text-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleResumeHeldCart(hc)}
+                    className="inline-flex min-h-[32px] items-center gap-1 font-bold text-[var(--ink-primary)] hover:opacity-80"
+                  >
+                    <PlayCircle className="h-3.5 w-3.5 text-[var(--tone-success-ink)]" aria-hidden="true" />
+                    <span>{hc.label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="حذف الفاتورة المعلقة"
+                    onClick={() => handleDiscardHeldCart(hc.id)}
+                    className="rounded p-1 text-[var(--ink-muted)] hover:text-[var(--tone-danger-ink)]"
+                  >
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </Card>
+        ) : null}
+
         {/* Visual Product Cards Grid */}
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-[var(--touch-gap)] sm:grid-cols-2 lg:grid-cols-3">
           {filteredItems.map((item) => {
             const onHand = getBranchStock(item);
             const meta = props.bootstrap.item_metadata[item.item_id];
             const isAvailable = meta ? meta.is_available : true;
-            const swatch = props.bootstrap.item_swatches[item.item_id] ?? '#4F46E5';
+            const swatch = props.bootstrap.item_swatches[item.item_id] ?? '#171717';
             const catName =
               props.bootstrap.categories.find((c) => c.id === item.category_id)?.name ?? 'عام';
 
@@ -658,17 +872,17 @@ export function PosPage(props: {
                 type="button"
                 disabled={!isAvailable}
                 onClick={() => addItemToCart(item)}
-                className={`group flex flex-col justify-between overflow-hidden rounded-xl border bg-white text-right shadow-sm transition-all ${
+                className={`group flex min-h-[112px] flex-col justify-between overflow-hidden rounded-[var(--radius-card)] border bg-[var(--surface-base)] text-right shadow-[var(--elevation-sm)] transition-all ${
                   isAvailable
-                    ? 'border-slate-200 hover:-translate-y-0.5 hover:border-indigo-400 hover:shadow-md'
-                    : 'cursor-not-allowed border-slate-200 opacity-55'
+                    ? 'border-[var(--outline-subtle)] hover:-translate-y-0.5 hover:border-[var(--outline-strong)] hover:shadow-[var(--elevation-md)]'
+                    : 'cursor-not-allowed border-[var(--outline-subtle)] opacity-55'
                 }`}
               >
                 <div className="h-1.5 w-full" style={{ backgroundColor: swatch }} />
-                <div className="flex flex-1 flex-col justify-between p-3.5">
+                <div className="flex flex-1 flex-col justify-between p-[var(--card-pad)]">
                   <div>
                     <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <span className="truncate text-[10px] font-semibold text-slate-400">
+                      <span className="truncate text-[10px] font-semibold text-[var(--ink-muted)]">
                         {catName}
                       </span>
                       {!isAvailable ? (
@@ -687,16 +901,16 @@ export function PosPage(props: {
                         </Badge>
                       )}
                     </div>
-                    <h3 className="text-sm font-bold leading-snug text-slate-900 group-hover:text-indigo-700">
+                    <h3 className="text-sm font-bold leading-snug text-[var(--ink-primary)]">
                       {item.name}
                     </h3>
                   </div>
 
-                  <div className="mt-3 flex items-end justify-between border-t border-slate-100 pt-2.5">
-                    <span className="text-[11px] font-medium text-slate-400 tabular-nums">
+                  <div className="mt-3 flex items-end justify-between border-t border-[var(--outline-subtle)] pt-2.5">
+                    <span className="text-[11px] font-medium text-[var(--ink-muted)] tabular-nums">
                       {item.sku}
                     </span>
-                    <span className="text-base font-extrabold text-slate-900 tabular-nums">
+                    <span className="text-base font-extrabold text-[var(--ink-primary)] tabular-nums">
                       {formatEgp(item.sale_price_piasters)}
                     </span>
                   </div>
@@ -716,9 +930,9 @@ export function PosPage(props: {
               onSubmit={(e) => {
                 void handleOpenShift(e);
               }}
-              className="border-b border-amber-200 bg-amber-50 p-4"
+              className="border-b border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-[var(--card-pad)]"
             >
-              <div className="mb-2 text-xs font-bold text-amber-900">
+              <div className="mb-2 text-xs font-bold text-[var(--tone-warning-ink)]">
                 الوردية مغلقة — افتح وردية الكاشير بالفرع لبدء البيع:
               </div>
               <div className="flex items-center gap-2">
@@ -728,27 +942,32 @@ export function PosPage(props: {
                   step="1"
                   value={floatEgp}
                   onChange={(e) => setFloatEgp(e.target.value)}
-                  className="w-28 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 tabular-nums outline-none"
+                  className="min-h-[var(--control-height)] w-28 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs font-bold text-[var(--ink-primary)] tabular-nums outline-none"
                 />
-                <span className="text-xs font-medium text-amber-900">ج.م عهدة بداية</span>
-                <button
+                <span className="text-xs font-medium text-[var(--tone-warning-ink)]">
+                  ج.م عهدة بداية
+                </span>
+                <Button
                   type="submit"
+                  variant="primary"
+                  size="sm"
                   disabled={shiftBusy}
-                  className="mr-auto rounded-lg bg-amber-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+                  loading={shiftBusy}
+                  className="mr-auto"
                 >
                   {shiftBusy ? 'جاري الفتح...' : 'فتح الوردية الآن'}
-                </button>
+                </Button>
               </div>
             </form>
           ) : (
-            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3 text-xs">
+            <div className="flex items-center justify-between border-b border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-4 py-3 text-xs">
               <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                <span className="font-bold text-slate-800">
+                <span className="h-2 w-2 rounded-full bg-[var(--tone-success-ink)]" />
+                <span className="font-bold text-[var(--ink-primary)]">
                   وردية مفتوحة: {props.bootstrap.open_shift.cashier_name}
                 </span>
               </div>
-              <span className="text-slate-500 tabular-nums">
+              <span className="text-[var(--ink-secondary)] tabular-nums">
                 عهدة: {formatEgp(props.bootstrap.open_shift.opening_float_piasters)}
               </span>
             </div>
@@ -756,17 +975,17 @@ export function PosPage(props: {
 
           {/* Optional F&B Order Channel & Table Selector */}
           {kitchenMode ? (
-            <div className="border-b border-slate-200 px-4 py-3">
+            <div className="border-b border-[var(--outline-subtle)] px-4 py-3">
               <div className="flex flex-wrap items-center gap-2">
                 {(['takeaway', 'dine_in', 'delivery'] as const).map((t) => (
                   <button
                     key={t}
                     type="button"
                     onClick={() => setOrderType(t)}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                    className={`min-h-[var(--control-height)] rounded-[var(--radius-control)] border px-3 py-1 text-xs font-semibold ${
                       orderType === t
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+                        : 'border-[var(--outline-strong)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
                     }`}
                   >
                     {ORDER_TYPE_AR[t]}
@@ -776,7 +995,8 @@ export function PosPage(props: {
                   <select
                     value={selectedTableId}
                     onChange={(e) => setSelectedTableId(e.target.value)}
-                    className="mr-auto rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-800"
+                    aria-label="اختيار الطاولة"
+                    className="mr-auto min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-primary)]"
                   >
                     <option value="">اختر الطاولة</option>
                     {props.bootstrap.tables.map((tbl) => (
@@ -791,25 +1011,27 @@ export function PosPage(props: {
           ) : null}
 
           {/* NexCRM 4-digit Customer Lookup */}
-          <div className="border-b border-slate-200 px-4 py-3">
+          <div className="border-b border-[var(--outline-subtle)] px-4 py-3">
             {attachedCustomer ? (
-              <div className="flex items-center justify-between rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs">
+              <div className="flex items-center justify-between rounded-[var(--radius-card)] border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-3 py-2 text-xs">
                 <div>
-                  <span className="font-bold text-slate-900">{attachedCustomer.name}</span>
-                  <span className="mr-2 text-slate-600 tabular-nums">{attachedCustomer.phone}</span>
+                  <span className="font-bold text-[var(--ink-primary)]">{attachedCustomer.name}</span>
+                  <span className="mr-2 text-[var(--ink-secondary)] tabular-nums">
+                    {attachedCustomer.phone}
+                  </span>
                   {attachedCustomer.isVip ? (
                     <Badge tone="warning" className="mr-2">
                       VIP
                     </Badge>
                   ) : null}
-                  <span className="mr-2 text-indigo-700 font-semibold tabular-nums">
+                  <span className="mr-2 font-semibold text-[var(--tone-info-ink)] tabular-nums">
                     نقاط: {attachedCustomer.points}
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setAttachedCustomer(null)}
-                  className="text-xs font-bold text-rose-600 hover:text-rose-700"
+                  className="text-xs font-bold text-[var(--tone-danger-ink)] hover:opacity-80"
                 >
                   إزالة
                 </button>
@@ -822,26 +1044,30 @@ export function PosPage(props: {
                     value={customerQuery}
                     onChange={(e) => setCustomerQuery(e.target.value)}
                     placeholder="ربط عميل بآخر 4 أرقام أو الاسم..."
-                    className="flex-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs outline-none focus:border-indigo-500"
+                    aria-label="بحث عن عميل"
+                    className="min-h-[var(--control-height)] flex-1 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-1.5 text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
                   />
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="sm"
                     onClick={() => void handleSearchCustomer()}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
                   >
                     بحث
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="icon"
                     onClick={() => setNewCustomerOpen(true)}
                     title="إضافة عميل جديد"
-                    className="rounded-lg border border-indigo-200 bg-indigo-50 p-1.5 text-indigo-700 hover:bg-indigo-100"
+                    aria-label="إضافة عميل جديد"
                   >
-                    <UserPlus className="h-4 w-4" />
-                  </button>
+                    <UserPlus className="h-4 w-4" aria-hidden="true" />
+                  </Button>
                 </div>
                 {customerMatches.length > 0 ? (
-                  <div className="max-h-28 space-y-1 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-1.5">
+                  <div className="max-h-28 space-y-1 overflow-y-auto rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-1.5">
                     {customerMatches.map((m) => (
                       <button
                         key={m.id}
@@ -856,10 +1082,12 @@ export function PosPage(props: {
                           });
                           setCustomerMatches([]);
                         }}
-                        className="flex w-full items-center justify-between rounded-md bg-white px-2.5 py-1.5 text-xs hover:bg-indigo-50"
+                        className="flex w-full items-center justify-between rounded-[var(--radius-control)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs hover:bg-[var(--surface-hover)]"
                       >
-                        <span className="font-bold text-slate-800">{m.name}</span>
-                        <span className="text-slate-500 tabular-nums">{m.phone_display}</span>
+                        <span className="font-bold text-[var(--ink-primary)]">{m.name}</span>
+                        <span className="text-[var(--ink-secondary)] tabular-nums">
+                          {m.phone_display}
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -869,9 +1097,9 @@ export function PosPage(props: {
           </div>
 
           {/* Cart Items */}
-          <div className="max-h-72 flex-1 divide-y divide-slate-100 overflow-y-auto px-4">
+          <div className="max-h-72 flex-1 divide-y divide-[var(--outline-subtle)] overflow-y-auto px-4">
             {cart.length === 0 ? (
-              <div className="py-10 text-center text-xs text-slate-400">
+              <div className="py-10 text-center text-xs text-[var(--ink-muted)]">
                 اضغط على أي صنف لإضافته إلى الفاتورة
               </div>
             ) : (
@@ -879,23 +1107,26 @@ export function PosPage(props: {
                 <div key={line.item_id} className="py-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-bold text-slate-900">{line.name}</div>
-                      <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-500 tabular-nums">
+                      <div className="truncate text-xs font-bold text-[var(--ink-primary)]">
+                        {line.name}
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--ink-secondary)] tabular-nums">
                         <span>{formatEgp(line.unit_price_piasters)} / وحدة</span>
                         {line.unit_price_piasters !== line.default_price_piasters ? (
                           <Badge tone="warning">سعر معدّل</Badge>
                         ) : null}
                       </div>
                     </div>
-                    <span className="text-xs font-extrabold text-slate-900 tabular-nums">
+                    <span className="text-xs font-extrabold text-[var(--ink-primary)] tabular-nums">
                       {formatEgp(line.unit_price_piasters * line.quantity)}
                     </span>
                   </div>
 
                   <div className="mt-2 flex items-center justify-between">
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
+                        aria-label={`إنقاص كمية ${line.name}`}
                         onClick={() =>
                           setCart((prev) =>
                             prev
@@ -907,15 +1138,16 @@ export function PosPage(props: {
                               .filter((c) => c.quantity > 0),
                           )
                         }
-                        className="rounded-md border border-slate-200 bg-slate-50 p-1 text-slate-600 hover:bg-slate-100"
+                        className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
                       >
-                        <Minus className="h-3 w-3" />
+                        <Minus className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
-                      <span className="w-7 text-center text-xs font-bold text-slate-900 tabular-nums">
+                      <span className="w-7 text-center text-xs font-bold text-[var(--ink-primary)] tabular-nums">
                         {line.quantity}
                       </span>
                       <button
                         type="button"
+                        aria-label={`زيادة كمية ${line.name}`}
                         onClick={() =>
                           setCart((prev) =>
                             prev.map((c) =>
@@ -925,9 +1157,9 @@ export function PosPage(props: {
                             ),
                           )
                         }
-                        className="rounded-md border border-slate-200 bg-slate-50 p-1 text-slate-600 hover:bg-slate-100"
+                        className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
                       >
-                        <Plus className="h-3 w-3" />
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     </div>
 
@@ -939,9 +1171,9 @@ export function PosPage(props: {
                           setOverridePriceEgp((line.unit_price_piasters / 100).toFixed(2));
                           setOverrideApproverId(approvers[0]?.id ?? '');
                         }}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
                       >
-                        <Lock className="h-3 w-3 text-amber-600" />
+                        <Lock className="h-3 w-3 text-[var(--tone-warning-ink)]" aria-hidden="true" />
                         <span>تعديل السعر</span>
                       </button>
                       <button
@@ -949,10 +1181,10 @@ export function PosPage(props: {
                         onClick={() =>
                           setCart((prev) => prev.filter((c) => c.item_id !== line.item_id))
                         }
-                        aria-label="حذف"
-                        className="rounded-md p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        aria-label={`حذف ${line.name}`}
+                        className="rounded-[var(--radius-control)] p-1.5 text-[var(--ink-muted)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)]"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   </div>
@@ -962,13 +1194,15 @@ export function PosPage(props: {
           </div>
 
           {/* Totals & Payment Footer */}
-          <div className="border-t border-slate-200 bg-slate-50 p-4 space-y-3">
+          <div className="space-y-3 border-t border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-[var(--card-pad)]">
             <div className="space-y-1 text-xs">
-              <div className="flex justify-between text-slate-600">
+              <div className="flex justify-between text-[var(--ink-secondary)]">
                 <span>المجموع الفرعي</span>
-                <span className="font-semibold tabular-nums">{formatEgp(subtotalPiasters)}</span>
+                <span className="font-semibold text-[var(--ink-primary)] tabular-nums">
+                  {formatEgp(subtotalPiasters)}
+                </span>
               </div>
-              <div className="flex items-center justify-between text-slate-600">
+              <div className="flex items-center justify-between text-[var(--ink-secondary)]">
                 <button
                   type="button"
                   disabled={cart.length === 0}
@@ -976,28 +1210,28 @@ export function PosPage(props: {
                     setDiscountApproverId(approvers[0]?.id ?? '');
                     setDiscountModalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:text-indigo-700 disabled:opacity-40"
+                  className="inline-flex items-center gap-1 font-semibold text-[var(--ink-primary)] underline-offset-4 hover:underline disabled:opacity-40"
                 >
-                  <Percent className="h-3 w-3" />
+                  <Percent className="h-3 w-3" aria-hidden="true" />
                   <span>
                     {appliedDiscount
                       ? `خصم (${appliedDiscount.percent}%) — تعديل`
                       : 'إضافة خصم على الفاتورة'}
                   </span>
                 </button>
-                <span className="font-semibold text-rose-600 tabular-nums">
+                <span className="font-semibold text-[var(--tone-danger-ink)] tabular-nums">
                   -{formatEgp(discountPiasters)}
                 </span>
               </div>
               {serviceChargeEstimatePiasters > 0 ? (
-                <div className="flex justify-between text-slate-600">
+                <div className="flex justify-between text-[var(--ink-secondary)]">
                   <span>تقدير خدمة الصالة (12%)</span>
-                  <span className="font-semibold tabular-nums">
+                  <span className="font-semibold text-[var(--ink-primary)] tabular-nums">
                     +{formatEgp(serviceChargeEstimatePiasters)}
                   </span>
                 </div>
               ) : null}
-              <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-extrabold text-slate-900">
+              <div className="flex justify-between border-t border-[var(--outline-subtle)] pt-2 text-base font-extrabold text-[var(--ink-primary)]">
                 <span>الإجمالي المطلوب (شامل 14% VAT)</span>
                 <span className="tabular-nums">{formatEgp(netTotalPiasters)}</span>
               </div>
@@ -1007,20 +1241,24 @@ export function PosPage(props: {
             <div className="grid grid-cols-4 gap-1.5">
               {(
                 [
-                  { id: 'cash', label: 'كاش', icon: <Wallet className="h-3.5 w-3.5" /> },
-                  { id: 'card', label: 'فيزا', icon: <CreditCard className="h-3.5 w-3.5" /> },
-                  { id: 'wallet', label: 'محفظة', icon: <Wallet className="h-3.5 w-3.5" /> },
-                  { id: 'instapay', label: 'إنستاباي', icon: <CreditCard className="h-3.5 w-3.5" /> },
+                  { id: 'cash', label: 'كاش', icon: <Wallet className="h-3.5 w-3.5" aria-hidden="true" /> },
+                  { id: 'card', label: 'فيزا', icon: <CreditCard className="h-3.5 w-3.5" aria-hidden="true" /> },
+                  { id: 'wallet', label: 'محفظة', icon: <Wallet className="h-3.5 w-3.5" aria-hidden="true" /> },
+                  {
+                    id: 'instapay',
+                    label: 'إنستاباي',
+                    icon: <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />,
+                  },
                 ] as const
               ).map((m) => (
                 <button
                   key={m.id}
                   type="button"
                   onClick={() => setPaymentMethod(m.id)}
-                  className={`flex flex-col items-center justify-center gap-1 rounded-lg border py-2 text-[11px] font-bold transition-colors ${
+                  className={`flex min-h-[var(--control-height)] flex-col items-center justify-center gap-1 rounded-[var(--radius-control)] border py-1.5 text-[11px] font-bold transition-colors ${
                     paymentMethod === m.id
-                      ? 'border-indigo-600 bg-indigo-600 text-white'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                      ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+                      : 'border-[var(--outline-strong)] bg-[var(--surface-base)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
                   }`}
                 >
                   {m.icon}
@@ -1031,12 +1269,12 @@ export function PosPage(props: {
 
             {/* Quick Banknotes for Cash */}
             {paymentMethod === 'cash' && cart.length > 0 ? (
-              <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-2.5">
+              <div className="space-y-2 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] p-2.5">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setCashTenderedEgp((netTotalPiasters / 100).toFixed(2))}
-                    className="rounded-md bg-slate-900 px-2 py-1 text-[11px] font-bold text-white"
+                    className="min-h-[34px] rounded-[var(--radius-control)] bg-[var(--ink-primary)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-on-accent)]"
                   >
                     المبلغ بالضبط
                   </button>
@@ -1045,7 +1283,7 @@ export function PosPage(props: {
                       key={note}
                       type="button"
                       onClick={() => setCashTenderedEgp(String(note))}
-                      className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 tabular-nums"
+                      className="min-h-[34px] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] tabular-nums"
                     >
                       {note} ج.م
                     </button>
@@ -1053,7 +1291,7 @@ export function PosPage(props: {
                 </div>
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-slate-600">المدفوع:</span>
+                    <span className="text-[var(--ink-secondary)]">المدفوع:</span>
                     <input
                       type="number"
                       min="0"
@@ -1061,25 +1299,38 @@ export function PosPage(props: {
                       value={cashTenderedEgp}
                       onChange={(e) => setCashTenderedEgp(e.target.value)}
                       placeholder={(netTotalPiasters / 100).toFixed(2)}
-                      className="w-24 rounded-md border border-slate-300 px-2 py-1 text-xs font-bold tabular-nums outline-none focus:border-indigo-500"
+                      className="min-h-[36px] w-24 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 text-xs font-bold text-[var(--ink-primary)] tabular-nums outline-none focus:border-[var(--ink-primary)]"
                     />
                   </div>
-                  <div className="font-bold text-emerald-700 tabular-nums">
+                  <div className="font-bold text-[var(--tone-success-ink)] tabular-nums">
                     الباقي للعميل: {formatEgp(changePiasters)}
                   </div>
                 </div>
               </div>
             ) : null}
 
-            <button
-              type="button"
-              disabled={checkoutBusy || cart.length === 0 || !props.bootstrap.open_shift}
-              onClick={() => void handleCheckout()}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-extrabold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-50"
-            >
-              <CheckCircle2 className="h-4 w-4" />
-              <span>{checkoutBusy ? 'جاري تسجيل الفاتورة...' : 'إتمام البيع وإصدار الإيصال'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={cart.length === 0}
+                onClick={handleHoldCurrentCart}
+                icon={<PauseCircle className="h-4 w-4" aria-hidden="true" />}
+              >
+                تعليق (F4)
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                disabled={checkoutBusy || cart.length === 0 || !props.bootstrap.open_shift}
+                loading={checkoutBusy}
+                onClick={() => void handleCheckout()}
+                icon={<CheckCircle2 className="h-4 w-4" aria-hidden="true" />}
+                className="flex-1 text-sm font-extrabold"
+              >
+                {checkoutBusy ? 'جاري تسجيل الفاتورة...' : 'إتمام البيع وإصدار الإيصال (F9)'}
+              </Button>
+            </div>
           </div>
         </Card>
       </div>
@@ -1093,14 +1344,14 @@ export function PosPage(props: {
       >
         {priceModalItem ? (
           <form onSubmit={handleSavePriceOverride} className="space-y-3.5">
-            <div className="rounded-lg bg-slate-50 p-2.5 text-xs text-slate-600 flex justify-between">
+            <div className="flex justify-between rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-2.5 text-xs text-[var(--ink-secondary)]">
               <span>متوسط التكلفة (الحد الأدنى):</span>
-              <strong className="text-slate-900 tabular-nums">
+              <strong className="text-[var(--ink-primary)] tabular-nums">
                 {formatEgp(Math.round(priceModalItem.avg_cost_milli_piasters / 1000))}
               </strong>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
+              <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
                 السعر الجديد (ج.م)
               </label>
               <input
@@ -1109,30 +1360,30 @@ export function PosPage(props: {
                 step="0.01"
                 value={overridePriceEgp}
                 onChange={(e) => setOverridePriceEgp(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold tabular-nums outline-none focus:border-indigo-500"
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm font-bold text-[var(--ink-primary)] tabular-nums outline-none focus:border-[var(--ink-primary)]"
                 required
               />
             </div>
 
-            <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+            <label className="flex items-center gap-2 text-xs font-medium text-[var(--ink-primary)]">
               <input
                 type="checkbox"
                 checked={allowBelowCost}
                 onChange={(e) => setAllowBelowCost(e.target.checked)}
-                className="rounded border-slate-300 text-indigo-600"
+                className="rounded border-[var(--outline-strong)]"
               />
               <span>السماح بالبيع بأقل من التكلفة (يتطلب PIN المدير)</span>
             </label>
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
                   المدير المعتمد
                 </label>
                 <select
                   value={overrideApproverId}
                   onChange={(e) => setOverrideApproverId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                  className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
                 >
                   {approvers.map((u) => (
                     <option key={u.id} value={u.id}>
@@ -1142,7 +1393,7 @@ export function PosPage(props: {
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
                   PIN المدير
                 </label>
                 <input
@@ -1151,36 +1402,31 @@ export function PosPage(props: {
                   value={overridePin}
                   onChange={(e) => setOverridePin(e.target.value)}
                   placeholder="9988 أو 0000"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-center text-sm font-bold tracking-widest"
+                  className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-center text-sm font-bold tracking-widest text-[var(--ink-primary)]"
                 />
               </div>
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">سبب التعديل</label>
+              <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
+                سبب التعديل
+              </label>
               <input
                 type="text"
                 value={overrideReason}
                 onChange={(e) => setOverrideReason(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-xs text-[var(--ink-primary)]"
                 required
               />
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setPriceModalItem(null)}
-                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
-              >
+              <Button type="button" variant="secondary" size="sm" onClick={() => setPriceModalItem(null)}>
                 إلغاء
-              </button>
-              <button
-                type="submit"
-                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
-              >
+              </Button>
+              <Button type="submit" variant="primary" size="sm">
                 تطبيق السعر
-              </button>
+              </Button>
             </div>
           </form>
         ) : null}
@@ -1212,8 +1458,9 @@ export function PosPage(props: {
           className="space-y-3.5"
         >
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">
-              نسبة الخصم (%) — حد الكاشير بدون موافقة: {(props.user.max_order_discount_bps / 100).toFixed(0)}%
+            <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
+              نسبة الخصم (%) — حد الكاشير بدون موافقة:{' '}
+              {(props.user.max_order_discount_bps / 100).toFixed(0)}%
             </label>
             <input
               type="number"
@@ -1222,19 +1469,19 @@ export function PosPage(props: {
               step="1"
               value={discountPercent}
               onChange={(e) => setDiscountPercent(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold tabular-nums"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm font-bold text-[var(--ink-primary)] tabular-nums"
               required
             />
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
+              <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
                 المدير المعتمد (عند تجاوز الحد)
               </label>
               <select
                 value={discountApproverId}
                 onChange={(e) => setDiscountApproverId(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
               >
                 {approvers.map((u) => (
                   <option key={u.id} value={u.id}>
@@ -1244,7 +1491,7 @@ export function PosPage(props: {
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
+              <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
                 PIN المدير (عند التجاوز)
               </label>
               <input
@@ -1252,33 +1499,33 @@ export function PosPage(props: {
                 inputMode="numeric"
                 value={discountPin}
                 onChange={(e) => setDiscountPin(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-center text-sm font-bold"
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-center text-sm font-bold text-[var(--ink-primary)]"
               />
             </div>
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">سبب الخصم</label>
+            <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
+              سبب الخصم
+            </label>
             <input
               type="text"
               value={discountReason}
               onChange={(e) => setDiscountReason(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-xs text-[var(--ink-primary)]"
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => setDiscountModalOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
             >
               إلغاء
-            </button>
-            <button
-              type="submit"
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white"
-            >
+            </Button>
+            <Button type="submit" variant="primary" size="sm">
               تطبيق الخصم
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>
@@ -1296,40 +1543,42 @@ export function PosPage(props: {
           className="space-y-3"
         >
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">اسم العميل</label>
+            <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
+              اسم العميل
+            </label>
             <input
               type="text"
               value={newCustName}
               onChange={(e) => setNewCustName(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)]"
               required
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">رقم الموبايل</label>
+            <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
+              رقم الموبايل
+            </label>
             <input
               type="tel"
               value={newCustPhone}
               onChange={(e) => setNewCustPhone(e.target.value)}
               placeholder="010xxxxxxxx"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm tabular-nums"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)] tabular-nums"
               required
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => setNewCustomerOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
             >
               إلغاء
-            </button>
-            <button
-              type="submit"
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white"
-            >
+            </Button>
+            <Button type="submit" variant="primary" size="sm">
               حفظ وربط بالفاتورة
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>
@@ -1343,49 +1592,57 @@ export function PosPage(props: {
       >
         {receipt ? (
           <div className="space-y-4">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs font-mono">
-              <div className="border-b border-dashed border-slate-300 pb-2 text-center">
-                <div className="text-sm font-extrabold text-slate-900">
+            <div className="rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-4 font-mono text-xs">
+              <div className="border-b border-dashed border-[var(--outline-strong)] pb-2 text-center">
+                <div className="text-sm font-extrabold text-[var(--ink-primary)]">
                   {props.bootstrap.organization.name}
                 </div>
-                <div className="text-slate-600">{receipt.branchName}</div>
-                <div className="mt-1 font-bold text-slate-800">فاتورة: {receipt.orderNumber}</div>
-                <div className="text-[11px] text-slate-500">الكاشير: {receipt.cashierName}</div>
+                <div className="text-[var(--ink-secondary)]">{receipt.branchName}</div>
+                <div className="mt-1 font-bold text-[var(--ink-primary)]">
+                  فاتورة: {receipt.orderNumber}
+                </div>
+                <div className="text-[11px] text-[var(--ink-muted)]">
+                  الكاشير: {receipt.cashierName}
+                </div>
                 {receipt.customerName ? (
-                  <div className="text-[11px] text-slate-600">العميل: {receipt.customerName}</div>
+                  <div className="text-[11px] text-[var(--ink-secondary)]">
+                    العميل: {receipt.customerName}
+                  </div>
                 ) : null}
               </div>
 
-              <div className="my-2.5 space-y-1.5 border-b border-dashed border-slate-300 pb-2.5">
+              <div className="my-2.5 space-y-1.5 border-b border-dashed border-[var(--outline-strong)] pb-2.5">
                 {receipt.items.map((it, idx) => (
                   <div key={idx} className="flex justify-between gap-2">
-                    <span className="truncate font-semibold text-slate-800">
+                    <span className="truncate font-semibold text-[var(--ink-primary)]">
                       {it.quantity}× {it.name}
                     </span>
-                    <span className="shrink-0 font-bold text-slate-900 tabular-nums">
+                    <span className="shrink-0 font-bold text-[var(--ink-primary)] tabular-nums">
                       {formatEgp(it.total)}
                     </span>
                   </div>
                 ))}
               </div>
 
-              <div className="space-y-1 text-slate-700 tabular-nums">
+              <div className="space-y-1 text-[var(--ink-secondary)] tabular-nums">
                 {receipt.discount > 0 ? (
                   <div className="flex justify-between">
                     <span>الخصم:</span>
                     <span>-{formatEgp(receipt.discount)}</span>
                   </div>
                 ) : null}
-                <div className="flex justify-between text-sm font-extrabold text-slate-900">
+                <div className="flex justify-between text-sm font-extrabold text-[var(--ink-primary)]">
                   <span>الإجمالي:</span>
                   <span>{formatEgp(receipt.total)}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span>الدفع ({PAYMENT_METHOD_AR[receipt.paymentMethod] ?? receipt.paymentMethod}):</span>
+                  <span>
+                    الدفع ({PAYMENT_METHOD_AR[receipt.paymentMethod] ?? receipt.paymentMethod}):
+                  </span>
                   <span>{formatEgp(receipt.tendered)}</span>
                 </div>
                 {receipt.change > 0 ? (
-                  <div className="flex justify-between font-bold text-emerald-700">
+                  <div className="flex justify-between font-bold text-[var(--tone-success-ink)]">
                     <span>الباقي:</span>
                     <span>{formatEgp(receipt.change)}</span>
                   </div>
@@ -1394,21 +1651,18 @@ export function PosPage(props: {
             </div>
 
             <div className="no-print flex items-center justify-end gap-2">
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="sm"
                 onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                icon={<Printer className="h-3.5 w-3.5" aria-hidden="true" />}
               >
-                <Printer className="h-3.5 w-3.5" />
-                <span>طباعة</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setReceipt(null)}
-                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
-              >
+                طباعة
+              </Button>
+              <Button type="button" variant="primary" size="sm" onClick={() => setReceipt(null)}>
                 فاتورة جديدة
-              </button>
+              </Button>
             </div>
           </div>
         ) : null}

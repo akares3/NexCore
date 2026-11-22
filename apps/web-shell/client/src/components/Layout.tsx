@@ -9,14 +9,28 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Monitor,
+  Moon,
   Package,
+  Search,
   Settings,
   ShoppingBag,
+  SlidersHorizontal,
+  Sun,
   Truck,
   Users,
   X,
 } from 'lucide-react';
+import {
+  buildBreadcrumbs,
+  type DensityPreference,
+  type EffectiveDensity,
+  type EffectiveTheme,
+  type ParsedAppRoute,
+  type ThemePreference,
+} from '@nexcore/ui';
 import type { AuthUser, BootstrapData, NavRoute } from '../lib/types';
+import { Breadcrumbs } from './UiPrimitives';
 
 interface NavGroup {
   title: string;
@@ -41,16 +55,38 @@ const SLOT_ROUTE_TO_NAV: Record<string, NavRoute> = {
   '/pilot': 'settings',
 };
 
+const THEME_LABELS_AR: Record<ThemePreference, string> = {
+  system: 'تلقائي',
+  light: 'فاتح',
+  dark: 'داكن',
+};
+
+const DENSITY_LABELS_AR: Record<DensityPreference, string> = {
+  auto: 'ذكي',
+  cozy: 'لمسي',
+  compact: 'مكثّف',
+};
+
 export function AppLayout(props: {
   bootstrap: BootstrapData;
   user: AuthUser;
-  route: NavRoute;
-  onNavigate: (route: NavRoute) => void;
+  parsedRoute: ParsedAppRoute;
+  recordLabel?: string;
+  themePreference: ThemePreference;
+  effectiveTheme: EffectiveTheme;
+  densityPreference: DensityPreference;
+  effectiveDensity: EffectiveDensity;
+  onChangeTheme: (pref: ThemePreference) => void;
+  onChangeDensity: (pref: DensityPreference) => void;
+  onOpenAwesomeBar: () => void;
+  onNavigate: (target: NavRoute | ParsedAppRoute | `/${string}`) => void;
   onBranchChange: (branchId: string) => void;
   onLogout: () => void;
   children: ReactNode;
 }): JSX.Element {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const route = props.parsedRoute.route;
 
   const slotByNavRoute = new Map<
     NavRoute,
@@ -84,7 +120,7 @@ export function AppLayout(props: {
           key: 'dashboard',
           route: 'dashboard',
           label: 'لوحة التحكم والبداية',
-          icon: <LayoutDashboard className="h-4 w-4" />,
+          icon: <LayoutDashboard className="h-4 w-4" aria-hidden="true" />,
         },
       ],
     },
@@ -95,21 +131,21 @@ export function AppLayout(props: {
           key: posSlot?.slot_id ?? 'pos',
           route: 'pos',
           label: posSlot ? `${posSlot.label_ar} (${posSlot.brand_name})` : 'الكاشير (NexCash)',
-          icon: <ShoppingBag className="h-4 w-4" />,
+          icon: <ShoppingBag className="h-4 w-4" aria-hidden="true" />,
           hidden: !posSlot,
         },
         {
           key: 'orders',
           route: 'orders',
           label: 'الفواتير والمرتجعات',
-          icon: <FileText className="h-4 w-4" />,
+          icon: <FileText className="h-4 w-4" aria-hidden="true" />,
           hidden: !posSlot,
         },
         {
           key: shiftsSlot?.slot_id ?? 'shifts',
           route: 'shifts',
           label: shiftsSlot ? `${shiftsSlot.label_ar} والتقفيل` : 'الورديات والتقفيل',
-          icon: <Clock className="h-4 w-4" />,
+          icon: <Clock className="h-4 w-4" aria-hidden="true" />,
           badge: props.bootstrap.open_shift ? 'مفتوحة' : undefined,
           hidden: !shiftsSlot,
         },
@@ -117,7 +153,7 @@ export function AppLayout(props: {
           key: kdsSlot?.slot_id ?? 'kds',
           route: 'kds',
           label: kdsSlot ? kdsSlot.label_ar : 'شاشة المطبخ (KDS)',
-          icon: <ChefHat className="h-4 w-4" />,
+          icon: <ChefHat className="h-4 w-4" aria-hidden="true" />,
           hidden: !kdsSlot,
         },
       ],
@@ -129,13 +165,13 @@ export function AppLayout(props: {
           key: 'catalog',
           route: 'catalog',
           label: 'المنتجات والتصنيفات',
-          icon: <Package className="h-4 w-4" />,
+          icon: <Package className="h-4 w-4" aria-hidden="true" />,
         },
         {
           key: stockSlot?.slot_id ?? 'stock',
           route: 'stock',
           label: stockSlot ? stockSlot.label_ar : 'المخازن والتحويلات',
-          icon: <Boxes className="h-4 w-4" />,
+          icon: <Boxes className="h-4 w-4" aria-hidden="true" />,
           badge: inTransitCount > 0 ? inTransitCount : undefined,
           hidden: !stockSlot,
         },
@@ -143,7 +179,7 @@ export function AppLayout(props: {
           key: 'purchases',
           route: 'purchases',
           label: 'الموردين والمشتريات',
-          icon: <Truck className="h-4 w-4" />,
+          icon: <Truck className="h-4 w-4" aria-hidden="true" />,
         },
       ],
     },
@@ -154,14 +190,14 @@ export function AppLayout(props: {
           key: customersSlot?.slot_id ?? 'customers',
           route: 'customers',
           label: customersSlot ? `${customersSlot.label_ar} (${customersSlot.brand_name})` : 'العملاء والولاء',
-          icon: <Users className="h-4 w-4" />,
+          icon: <Users className="h-4 w-4" aria-hidden="true" />,
           hidden: !customersSlot,
         },
         {
           key: accountingSlot?.slot_id ?? 'accounting',
           route: 'accounting',
           label: accountingSlot ? `${accountingSlot.label_ar} (${accountingSlot.brand_name})` : 'المحاسبة والضرائب',
-          icon: <BarChart3 className="h-4 w-4" />,
+          icon: <BarChart3 className="h-4 w-4" aria-hidden="true" />,
           hidden: !accountingSlot,
         },
       ],
@@ -173,7 +209,7 @@ export function AppLayout(props: {
           key: 'settings',
           route: 'settings',
           label: 'الفروع والفريق والإضافات',
-          icon: <Settings className="h-4 w-4" />,
+          icon: <Settings className="h-4 w-4" aria-hidden="true" />,
           badge: pendingProposals > 0 ? pendingProposals : undefined,
         },
       ],
@@ -194,67 +230,91 @@ export function AppLayout(props: {
     settings: 'إعدادات الفروع، الفريق، الإضافات والنسخ الاحتياطي',
   };
 
+  const breadcrumbs = buildBreadcrumbs(props.parsedRoute, props.recordLabel);
+
+  const cycleTheme = (): void => {
+    const order: ThemePreference[] = ['system', 'light', 'dark'];
+    const next = order[(order.indexOf(props.themePreference) + 1) % order.length] ?? 'system';
+    props.onChangeTheme(next);
+  };
+
+  const cycleDensity = (): void => {
+    const order: DensityPreference[] = ['auto', 'cozy', 'compact'];
+    const next = order[(order.indexOf(props.densityPreference) + 1) % order.length] ?? 'auto';
+    props.onChangeDensity(next);
+  };
+
   const handleSelectNav = (r: NavRoute): void => {
     props.onNavigate(r);
     setMobileMenuOpen(false);
   };
 
   const sidebarContent = (
-    <div className="flex h-full flex-col bg-slate-900 text-slate-200">
-      <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
+    <div className="flex h-full flex-col bg-[var(--surface-canvas)] text-[var(--ink-primary)]">
+      <div className="flex items-center justify-between border-b border-[var(--outline-subtle)] px-5 py-4">
         <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-sm font-extrabold text-white shadow-sm">
+          <div className="flex h-9 w-9 items-center justify-center rounded-[var(--radius-card)] bg-[var(--ink-primary)] text-sm font-extrabold text-[var(--ink-on-accent)] shadow-[var(--elevation-sm)]">
             NC
           </div>
           <div>
-            <div className="text-sm font-extrabold tracking-tight text-white">NexCore ERP</div>
-            <div className="text-[11px] font-medium text-slate-400">منظومة NexSolutions</div>
+            <div className="text-sm font-extrabold tracking-tight text-[var(--ink-primary)]">
+              NexCore ERP
+            </div>
+            <div className="text-[11px] font-medium text-[var(--ink-muted)]">
+              منظومة NexSolutions
+            </div>
           </div>
         </div>
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}
-          className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white lg:hidden"
+          aria-label="إغلاق القائمة"
+          className="rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] lg:hidden"
         >
-          <X className="h-5 w-5" />
+          <X className="h-5 w-5" aria-hidden="true" />
         </button>
       </div>
 
-      <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
+      <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4" aria-label="القائمة الرئيسية">
         {groups.map((group) => {
           const visibleItems = group.items.filter((i) => !i.hidden);
           if (visibleItems.length === 0) return null;
           return (
             <div key={group.title}>
-              <div className="mb-1.5 px-3 text-[11px] font-semibold text-slate-500">
+              <div className="mb-1.5 px-3 text-[11px] font-semibold text-[var(--ink-muted)]">
                 {group.title}
               </div>
               <div className="space-y-0.5">
                 {visibleItems.map((item) => {
-                  const active = props.route === item.route;
+                  const active = route === item.route;
                   return (
                     <button
                       key={item.key}
                       type="button"
                       onClick={() => handleSelectNav(item.route)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-right text-sm font-medium transition-colors ${
+                      aria-current={active ? 'page' : undefined}
+                      className={`flex min-h-[36px] w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-3 py-1.5 text-right text-sm font-medium transition-colors ${
                         active
-                          ? 'bg-indigo-600 text-white shadow-sm'
-                          : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                          ? 'bg-[var(--ink-primary)] text-[var(--ink-on-accent)] shadow-[var(--elevation-sm)]'
+                          : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
                       }`}
                     >
                       <span className="flex items-center gap-2.5 truncate">
-                        <span className={active ? 'text-white' : 'text-slate-400'}>
+                        <span
+                          className={
+                            active ? 'text-[var(--ink-on-accent)]' : 'text-[var(--ink-muted)]'
+                          }
+                        >
                           {item.icon}
                         </span>
                         <span className="truncate">{item.label}</span>
                       </span>
                       {item.badge !== undefined ? (
                         <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          className={`rounded-[var(--radius-pill)] border px-2 py-0.5 text-[10px] font-bold tabular-nums ${
                             active
-                              ? 'bg-indigo-500 text-white'
-                              : 'bg-slate-800 text-slate-200 border border-slate-700'
+                              ? 'border-white/25 bg-white/15 text-[var(--ink-on-accent)]'
+                              : 'border-[var(--outline-strong)] bg-[var(--surface-base)] text-[var(--ink-secondary)]'
                           }`}
                         >
                           {item.badge}
@@ -269,19 +329,24 @@ export function AppLayout(props: {
         })}
       </nav>
 
-      <div className="border-t border-slate-800 p-3.5">
-        <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-800/70 px-3 py-2.5">
+      <div className="border-t border-[var(--outline-subtle)] p-3.5">
+        <div className="flex items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] px-3 py-2.5 shadow-[var(--elevation-sm)]">
           <div className="min-w-0">
-            <div className="truncate text-xs font-bold text-white">{props.user.name}</div>
-            <div className="truncate text-[11px] text-slate-400">{props.user.role_name}</div>
+            <div className="truncate text-xs font-bold text-[var(--ink-primary)]">
+              {props.user.name}
+            </div>
+            <div className="truncate text-[11px] text-[var(--ink-muted)]">
+              {props.user.role_name}
+            </div>
           </div>
           <button
             type="button"
             onClick={props.onLogout}
             title="تسجيل الخروج"
-            className="flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-300 transition-colors hover:border-rose-500/40 hover:bg-rose-950/50 hover:text-rose-200"
+            aria-label="تسجيل الخروج"
+            className="flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition-colors hover:border-[var(--tone-danger-border)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)]"
           >
-            <LogOut className="h-3.5 w-3.5" />
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
             <span>خروج</span>
           </button>
         </div>
@@ -290,18 +355,18 @@ export function AppLayout(props: {
   );
 
   return (
-    <div className="flex h-screen overflow-hidden bg-slate-50 text-slate-900">
+    <div className="flex h-screen overflow-hidden bg-[var(--surface-canvas)] text-[var(--ink-primary)]">
       {/* Desktop Sidebar */}
-      <aside className="no-print hidden w-64 shrink-0 border-l border-slate-800 lg:block">
+      <aside className="no-print hidden w-64 shrink-0 border-l border-[var(--outline-subtle)] lg:block">
         {sidebarContent}
       </aside>
 
       {/* Mobile Drawer Sidebar */}
       {mobileMenuOpen ? (
         <div className="no-print fixed inset-0 z-50 flex lg:hidden">
-          <div className="w-64 shrink-0">{sidebarContent}</div>
+          <div className="w-64 shrink-0 border-l border-[var(--outline-subtle)]">{sidebarContent}</div>
           <div
-            className="flex-1 bg-slate-950/50"
+            className="flex-1 bg-black/45 backdrop-blur-[1px]"
             onClick={() => setMobileMenuOpen(false)}
           />
         </div>
@@ -309,38 +374,84 @@ export function AppLayout(props: {
 
       {/* Main Content Workspace */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <header className="no-print flex h-16 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 lg:px-6">
+        <header className="no-print sticky top-0 z-30 flex min-h-[64px] shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--outline-subtle)] bg-[var(--surface-base)] px-4 py-2 lg:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="فتح القائمة"
-              className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 lg:hidden"
+              className="rounded-[var(--radius-control)] border border-[var(--outline-strong)] p-2 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] lg:hidden"
             >
-              <Menu className="h-5 w-5" />
+              <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
             <div className="min-w-0">
-              <h1 className="truncate text-sm font-bold text-slate-900 lg:text-base">
-                {routeTitles[props.route]}
+              <h1 className="truncate text-sm font-bold text-[var(--ink-primary)] lg:text-base">
+                {routeTitles[route]}
               </h1>
-              <p className="hidden truncate text-xs text-slate-500 sm:block">
+              <p className="hidden truncate text-xs text-[var(--ink-muted)] sm:block">
                 {props.bootstrap.organization.name}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Global Ctrl+K AwesomeBar Trigger */}
+            <button
+              type="button"
+              onClick={props.onOpenAwesomeBar}
+              aria-label="فتح شريط البحث والأوامر السريع (Ctrl+K)"
+              className="inline-flex min-h-[34px] items-center gap-2 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-3 py-1 text-xs font-semibold text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <Search className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">بحث أو أمر سريع</span>
+              <kbd className="hidden rounded border border-[var(--outline-strong)] bg-[var(--surface-base)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)] md:inline">
+                Ctrl+K
+              </kbd>
+            </button>
+
+            {/* Theme Switcher */}
+            <button
+              type="button"
+              onClick={cycleTheme}
+              title={`المظهر: ${THEME_LABELS_AR[props.themePreference]}`}
+              aria-label={`تبديل المظهر (${THEME_LABELS_AR[props.themePreference]})`}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            >
+              {props.themePreference === 'system' ? (
+                <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : props.effectiveTheme === 'dark' ? (
+                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span className="hidden xl:inline">{THEME_LABELS_AR[props.themePreference]}</span>
+            </button>
+
+            {/* Density Switcher */}
+            <button
+              type="button"
+              onClick={cycleDensity}
+              title={`الكثافة: ${DENSITY_LABELS_AR[props.densityPreference]} (${props.effectiveDensity === 'cozy' ? 'لمسي 44px' : 'مكثّف 32px'})`}
+              aria-label={`تبديل الكثافة (${DENSITY_LABELS_AR[props.densityPreference]})`}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden xl:inline">{DENSITY_LABELS_AR[props.densityPreference]}</span>
+            </button>
+
             {/* Data Mode Pill */}
             <span
-              className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold md:inline-flex ${
+              className={`hidden items-center gap-1.5 rounded-[var(--radius-pill)] border px-2.5 py-1 text-xs font-semibold md:inline-flex ${
                 props.bootstrap.data_mode === 'demo'
-                  ? 'border-amber-200 bg-amber-50 text-amber-800'
-                  : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  ? 'border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]'
+                  : 'border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]'
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  props.bootstrap.data_mode === 'demo' ? 'bg-amber-500' : 'bg-emerald-500'
+                  props.bootstrap.data_mode === 'demo'
+                    ? 'bg-[var(--tone-warning-ink)]'
+                    : 'bg-[var(--tone-success-ink)]'
                 }`}
               />
               {props.bootstrap.data_mode === 'demo' ? 'بيانات تجريبية' : 'بيانات شركتك'}
@@ -350,27 +461,31 @@ export function AppLayout(props: {
             <button
               type="button"
               onClick={() => props.onNavigate('shifts')}
-              className={`hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold sm:inline-flex ${
+              className={`hidden items-center gap-1.5 rounded-[var(--radius-pill)] border px-2.5 py-1 text-xs font-semibold sm:inline-flex ${
                 props.bootstrap.open_shift
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : 'border-slate-200 bg-slate-100 text-slate-600'
+                  ? 'border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]'
+                  : 'border-[var(--outline-strong)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]'
               }`}
             >
-              <Clock className="h-3.5 w-3.5" />
+              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
               {props.bootstrap.open_shift ? 'وردية مفتوحة' : 'الوردية مغلقة'}
             </button>
 
             {/* Branch Switcher */}
-            <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-              <Building2 className="h-4 w-4 text-slate-500" />
+            <div className="flex min-h-[34px] items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1">
+              <Building2 className="h-4 w-4 text-[var(--ink-muted)]" aria-hidden="true" />
               <select
                 aria-label="الفرع النشط"
                 value={props.bootstrap.active_branch_id}
                 onChange={(e) => props.onBranchChange(e.target.value)}
-                className="bg-transparent text-xs font-bold text-slate-800 outline-none"
+                className="bg-transparent text-xs font-bold text-[var(--ink-primary)] outline-none"
               >
                 {props.bootstrap.branches.map((b) => (
-                  <option key={b.id} value={b.id}>
+                  <option
+                    key={b.id}
+                    value={b.id}
+                    className="bg-[var(--surface-base)] text-[var(--ink-primary)]"
+                  >
                     {b.name}
                   </option>
                 ))}
@@ -378,6 +493,16 @@ export function AppLayout(props: {
             </div>
           </div>
         </header>
+
+        {/* Sticky RTL Breadcrumbs Strip */}
+        <div className="no-print sticky top-0 z-20 border-b border-[var(--outline-subtle)] bg-[var(--surface-canvas)]/95 px-4 py-2 backdrop-blur-sm lg:px-6">
+          <Breadcrumbs
+            items={breadcrumbs}
+            onNavigate={(targetRoute, href) => {
+              props.onNavigate(href && href.startsWith('/') ? (href as `/${string}`) : targetRoute);
+            }}
+          />
+        </div>
 
         <main className="flex-1 overflow-y-auto p-4 lg:p-6">{props.children}</main>
       </div>
