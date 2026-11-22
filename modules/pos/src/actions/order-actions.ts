@@ -445,13 +445,13 @@ export const posOrderAddItemsAction = defineAction<OrderAddItemsInput, OrderAddI
       const modifierRecords: Array<{ id: string; price_piasters: number }> = [];
       for (const modId of lineInput.modifier_ids ?? []) {
         const modRow = ctx.db
-          .prepare('SELECT id, price_delta_piasters FROM modifiers WHERE id = ?')
-          .get(modId) as { id: string; price_delta_piasters: number } | undefined;
+          .prepare('SELECT id, price_piasters FROM modifiers WHERE id = ?')
+          .get(modId) as { id: string; price_piasters: number } | undefined;
         if (!modRow) {
           throw new Error(`MODIFIER_NOT_FOUND: '${modId}'`);
         }
-        modifiersUnitTotal += modRow.price_delta_piasters;
-        modifierRecords.push({ id: modRow.id, price_piasters: modRow.price_delta_piasters });
+        modifiersUnitTotal += modRow.price_piasters;
+        modifierRecords.push({ id: modRow.id, price_piasters: modRow.price_piasters });
       }
 
       const unitPrice = lineInput.unit_price_piasters ?? itemRow.sale_price_piasters + variantDelta;
@@ -1703,7 +1703,12 @@ export const posOrderApplyDiscountAction = defineAction<
 
     const orderCostRow = ctx.db
       .prepare(
-        `SELECT COALESCE(SUM(oi.quantity * i.avg_cost_milli_piasters), 0) AS total_cost_milli
+        `SELECT COALESCE(SUM(
+           CASE
+             WHEN oi.line_food_cost_milli_piasters > 0 THEN oi.line_food_cost_milli_piasters
+             ELSE oi.quantity * i.avg_cost_milli_piasters
+           END
+         ), 0) AS total_cost_milli
          FROM order_items oi
          JOIN items i ON i.id = oi.item_id
          WHERE oi.order_id = ? AND oi.voided_at IS NULL`,

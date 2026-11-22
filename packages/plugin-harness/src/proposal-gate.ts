@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { executeRegisteredAction } from '@nexcore/core';
+import { defineAction, executeRegisteredAction } from '@nexcore/core';
 import type { DryRunProposalRecord, DryRunProposalStatus } from './types.js';
 
 export interface CreateDryRunProposalInput {
@@ -10,6 +10,9 @@ export interface CreateDryRunProposalInput {
   proposedByAgentId: string;
   summaryAr: string;
   executionIdempotencyKey?: string;
+  actorType?: 'user' | 'ai_agent' | 'system';
+  actorId?: string;
+  deviceId?: string;
 }
 
 export interface ApproveProposalInput {
@@ -24,6 +27,7 @@ export interface RejectProposalInput {
   proposalId: string;
   reviewerUserId: string;
   reason: string;
+  deviceId?: string;
 }
 
 const PROPOSAL_KEY_PREFIX = 'nexpilot_proposal:';
@@ -46,6 +50,144 @@ function loadProposalOrThrow(
   };
 }
 
+function resolveDeviceIdForBranch(db: DatabaseSync, branchId: string): string | null {
+  const branchDevice = db
+    .prepare('SELECT id FROM devices WHERE branch_id = ? AND is_active = 1 ORDER BY rowid ASC LIMIT 1')
+    .get(branchId) as unknown as { id: string } | undefined;
+  if (branchDevice) {
+    return branchDevice.id;
+  }
+  const anyDevice = db
+    .prepare('SELECT id FROM devices WHERE is_active = 1 ORDER BY rowid ASC LIMIT 1')
+    .get() as unknown as { id: string } | undefined;
+  return anyDevice?.id ?? null;
+}
+
+interface ProposalCreateActionInput {
+  branch_id: string;
+  record: DryRunProposalRecord;
+}
+
+interface ProposalRejectActionInput {
+  branch_id: string;
+  proposal_id: string;
+  reviewer_user_id: string;
+  reason: string;
+}
+
+export const nexpilotProposalCreateAction = defineAction<
+  ProposalCreateActionInput,
+  DryRunProposalRecord
+>({
+  name: 'nexpilot.proposal.create',
+  module: 'core',
+  permissionCode: 'core.rbac.override',
+  description: 'Persists a dry-run validated NexPilot proposal with full audit trail.',
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'nexpilot_proposal',
+  validate(raw) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw new Error('nexpilot.proposal.create input must be an object');
+    }
+    const obj = raw as Record<string, unknown>;
+    const branchId = typeof obj['branch_id'] === 'string' ? obj['branch_id'].trim() : '';
+    const record = obj['record'] as DryRunProposalRecord | undefined;
+    if (!branchId || !record || typeof record.proposal_id !== 'string') {
+      throw new Error('nexpilot.proposal.create requires valid branch_id and record');
+    }
+    return {
+      branch_id: branchId,
+      record,
+    };
+  },
+  getEntityId(input) {
+    return input.record.proposal_id;
+  },
+  handler(ctx, input) {
+    ctx.db
+      .prepare(
+        `INSERT INTO settings (key, branch_id, value_json, updated_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run(
+        `${PROPOSAL_KEY_PREFIX}${input.record.proposal_id}`,
+        input.branch_id,
+        JSON.stringify(input.record),
+        input.record.created_at,
+      );
+    return input.record;
+  },
+});
+
+export const nexpilotProposalRejectAction = defineAction<
+  ProposalRejectActionInput,
+  DryRunProposalRecord
+>({
+  name: 'nexpilot.proposal.reject',
+  module: 'core',
+  permissionCode: 'core.rbac.override',
+  description: 'Rejects a pending NexPilot proposal with reviewer RBAC validation and audit log.',
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'nexpilot_proposal',
+  validate(raw) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw new Error('nexpilot.proposal.reject input must be an object');
+    }
+    const obj = raw as Record<string, unknown>;
+    const branchId = typeof obj['branch_id'] === 'string' ? obj['branch_id'].trim() : '';
+    const proposalId = typeof obj['proposal_id'] === 'string' ? obj['proposal_id'].trim() : '';
+    const reviewerUserId =
+      typeof obj['reviewer_user_id'] === 'string' ? obj['reviewer_user_id'].trim() : '';
+    const reason = typeof obj['reason'] === 'string' ? obj['reason'].trim() : '';
+    if (!branchId || !proposalId || !reviewerUserId || !reason) {
+      throw new Error(
+        'nexpilot.proposal.reject requires non-empty branch_id, proposal_id, reviewer_user_id, and reason',
+      );
+    }
+    return {
+      branch_id: branchId,
+      proposal_id: proposalId,
+      reviewer_user_id: reviewerUserId,
+      reason,
+    };
+  },
+  getEntityId(input) {
+    return input.proposal_id;
+  },
+  handler(ctx, input) {
+    const { branch_id: branchId, record } = loadProposalOrThrow(ctx.db, input.proposal_id);
+    if (record.status !== 'pending_approval') {
+      throw new Error(
+        `PROPOSAL_NOT_PENDING: '${record.proposal_id}' already has status '${record.status}'`,
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const updated: DryRunProposalRecord = {
+      ...record,
+      status: 'rejected',
+      decided_at: nowIso,
+      decided_by_user_id: input.reviewer_user_id,
+      decision_reason: input.reason,
+    };
+
+    ctx.db
+      .prepare('UPDATE settings SET value_json = ?, updated_at = ? WHERE key = ? AND branch_id = ?')
+      .run(
+        JSON.stringify(updated),
+        nowIso,
+        `${PROPOSAL_KEY_PREFIX}${record.proposal_id}`,
+        branchId,
+      );
+
+    return updated;
+  },
+});
+
 /**
  * NexPilot Safe AI Proposal Gate:
  * Validates and previews a proposed write action via dry-run (rolling back all SQL changes),
@@ -58,10 +200,15 @@ export function createDryRunProposal(
   const proposalId = `prop_${crypto.randomUUID()}`;
   const executionIdemKey = input.executionIdempotencyKey ?? `nexpilot_exec_${proposalId}`;
 
+  const previewActorType = input.actorId ? (input.actorType ?? 'user') : (input.actorType ?? 'system');
+  const resolvedDeviceId = input.deviceId ?? resolveDeviceIdForBranch(db, input.branchId);
+
   // Run dry-run validation & preview inside defineAction (automatic ROLLBACK — zero DB mutations)
   const dryRunResult = executeRegisteredAction(input.actionName, input.payload, {
     db,
-    actorType: 'system',
+    actorType: previewActorType,
+    actorId: input.actorId ?? null,
+    deviceId: resolvedDeviceId,
     dryRun: true,
     idempotencyKey: `dry_preview_${proposalId}`,
   });
@@ -85,12 +232,24 @@ export function createDryRunProposal(
     execution_result: null,
   };
 
-  db.prepare(
-    `INSERT INTO settings (key, branch_id, value_json, updated_at)
-     VALUES (?, ?, ?, ?)`,
-  ).run(`${PROPOSAL_KEY_PREFIX}${proposalId}`, input.branchId, JSON.stringify(record), nowIso);
+  const canAuditAsUser = Boolean(input.actorId && resolvedDeviceId);
+  const created = executeRegisteredAction(
+    'nexpilot.proposal.create',
+    {
+      branch_id: input.branchId,
+      record,
+    },
+    {
+      db,
+      actorType: canAuditAsUser ? 'user' : 'system',
+      actorId: input.actorId ?? null,
+      deviceId: canAuditAsUser ? resolvedDeviceId : null,
+      idempotencyKey: `prop_create_${proposalId}`,
+      reason: `NexPilot dry-run proposal created by ${input.proposedByAgentId}`,
+    },
+  );
 
-  return record;
+  return created.data as DryRunProposalRecord;
 }
 
 /**
@@ -140,7 +299,7 @@ export function approveAndExecuteProposal(
       db,
       actorType: 'system',
       deviceId: input.deviceId,
-      idempotencyKey: `pin_check_${record.proposal_id}_${Date.now()}`,
+      idempotencyKey: `pin_check_${record.proposal_id}_${crypto.randomUUID()}`,
     },
   );
   const pinData = pinCheck.data as { authenticated: boolean; locked_until?: string | null };
@@ -179,6 +338,10 @@ export function approveAndExecuteProposal(
   return updated;
 }
 
+/**
+ * Rejects a pending NexPilot proposal after verifying Owner/Manager role,
+ * recording the rejection in audit_logs via defineAction.
+ */
 export function rejectProposal(
   db: DatabaseSync,
   input: RejectProposalInput,
@@ -190,23 +353,46 @@ export function rejectProposal(
     );
   }
 
-  const nowIso = new Date().toISOString();
-  const updated: DryRunProposalRecord = {
-    ...record,
-    status: 'rejected',
-    decided_at: nowIso,
-    decided_by_user_id: input.reviewerUserId,
-    decision_reason: input.reason,
-  };
+  const reviewerRow = db
+    .prepare(
+      `SELECT u.id, u.is_active, r.code AS role_code
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE u.id = ?`,
+    )
+    .get(input.reviewerUserId) as unknown as
+    | { id: string; is_active: number; role_code: string }
+    | undefined;
 
-  db.prepare('UPDATE settings SET value_json = ?, updated_at = ? WHERE key = ? AND branch_id = ?').run(
-    JSON.stringify(updated),
-    nowIso,
-    `${PROPOSAL_KEY_PREFIX}${record.proposal_id}`,
-    branchId,
+  if (!reviewerRow || reviewerRow.is_active !== 1) {
+    throw new Error(`REVIEWER_NOT_FOUND_OR_INACTIVE: '${input.reviewerUserId}'`);
+  }
+  if (reviewerRow.role_code !== 'owner' && reviewerRow.role_code !== 'manager') {
+    throw new Error(
+      `REVIEWER_ROLE_FORBIDDEN: only owner or manager may reject AI proposals (got '${reviewerRow.role_code}')`,
+    );
+  }
+
+  const resolvedDeviceId = input.deviceId ?? resolveDeviceIdForBranch(db, branchId);
+  const res = executeRegisteredAction(
+    'nexpilot.proposal.reject',
+    {
+      branch_id: branchId,
+      proposal_id: input.proposalId,
+      reviewer_user_id: input.reviewerUserId,
+      reason: input.reason,
+    },
+    {
+      db,
+      actorType: resolvedDeviceId ? 'user' : 'system',
+      actorId: input.reviewerUserId,
+      deviceId: resolvedDeviceId,
+      idempotencyKey: `prop_reject_${input.proposalId}_${crypto.randomUUID()}`,
+      reason: input.reason,
+    },
   );
 
-  return updated;
+  return res.data as DryRunProposalRecord;
 }
 
 export function listProposals(

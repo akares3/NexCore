@@ -88,6 +88,35 @@ export interface StockMatrixParityReport {
   mismatches: StockParityMismatch[];
 }
 
+function digestSyncFields(fields: Record<string, unknown>): string {
+  return crypto.createHash('sha256').update(JSON.stringify(fields)).digest('hex').slice(0, 16);
+}
+
+function buildVersionedSyncKey(db: DatabaseSync, prefix: string, digest: string): string {
+  const matchPrefix = `${prefix}:`;
+  const rows = db
+    .prepare(
+      `SELECT idempotency_key
+       FROM sync_outbox
+       WHERE substr(idempotency_key, 1, ?) = ?
+       ORDER BY rowid DESC`,
+    )
+    .all(matchPrefix.length, matchPrefix) as unknown as Array<{ idempotency_key: string }>;
+
+  if (rows.length === 0) {
+    return `${prefix}:${digest}:1`;
+  }
+
+  const latestKey = rows[0]?.idempotency_key ?? '';
+  const parts = latestKey.split(':');
+  const latestDigest = parts[parts.length - 2];
+  if (latestDigest === digest) {
+    return latestKey;
+  }
+
+  return `${prefix}:${digest}:${rows.length + 1}`;
+}
+
 /**
  * Captures branch warehouses, active catalog items, and append-only stock_movements into sync_outbox
  * for exact cross-branch piece visibility in the cloud Owner Dashboard (NexPulse).
@@ -146,10 +175,15 @@ export function captureBranchStockToSyncOutbox(
         is_default_prep_warehouse: wh.is_default_prep_warehouse,
         is_active: wh.is_active,
       };
+      const whDigest = digestSyncFields({
+        name: wh.name,
+        is_default_prep_warehouse: wh.is_default_prep_warehouse,
+        is_active: wh.is_active,
+      });
       track(
         'sync.warehouse.upsert',
         payload,
-        `sync:warehouse:${wh.id}:${wh.name}:${wh.is_active}`,
+        buildVersionedSyncKey(db, `sync:warehouse:${wh.id}`, whDigest),
         wh.created_at ?? capturedAt,
       );
     }
@@ -176,10 +210,20 @@ export function captureBranchStockToSyncOutbox(
         reorder_level_base_units: item.reorder_level_base_units,
         is_active: item.is_active,
       };
+      const itemDigest = digestSyncFields({
+        name: item.name,
+        sku: item.sku,
+        barcode: item.barcode,
+        category_id: item.category_id,
+        sale_price_piasters: item.sale_price_piasters,
+        avg_cost_milli_piasters: item.avg_cost_milli_piasters,
+        reorder_level_base_units: item.reorder_level_base_units,
+        is_active: item.is_active,
+      });
       track(
         'sync.item.upsert',
         payload,
-        `sync:item:${item.id}:${item.sale_price_piasters}:${item.reorder_level_base_units}:${item.is_active}`,
+        buildVersionedSyncKey(db, `sync:item:${item.id}`, itemDigest),
         item.created_at ?? capturedAt,
       );
     }

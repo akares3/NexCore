@@ -2,10 +2,10 @@ import { useState, type FormEvent } from 'react';
 import { ArrowLeft, CheckCircle2, Delete, KeyRound, ShieldCheck } from 'lucide-react';
 import { loginWithPin } from '../lib/api';
 import { translateErrorAr } from '../lib/format';
-import type { AuthUser, BootstrapData } from '../lib/types';
+import type { AuthUser, PublicLoginInfo } from '../lib/types';
 
 export function LoginScreen(props: {
-  bootstrap: BootstrapData;
+  loginInfo: PublicLoginInfo;
   onLoginSuccess: (user: AuthUser) => void;
 }): JSX.Element {
   const [selectedUserId, setSelectedUserId] = useState<string>('');
@@ -27,7 +27,7 @@ export function LoginScreen(props: {
       const user = await loginWithPin({
         pinCode: pin.trim(),
         userId: selectedUserId || undefined,
-        branchId: props.bootstrap.active_branch_id,
+        branchId: props.loginInfo.active_branch_id,
       });
       props.onLoginSuccess(user);
     } catch (err: unknown) {
@@ -55,7 +55,7 @@ export function LoginScreen(props: {
             </div>
 
             <h2 className="mt-7 text-xl font-bold leading-snug text-white">
-              {props.bootstrap.organization.name}
+              {props.loginInfo.organization.name}
             </h2>
             <p className="mt-2 text-xs leading-relaxed text-slate-300">
               نظام متكامل لنقاط البيع، المخازن متعددة الفروع، المشتريات والموردين، الضرائب والحسابات العامة — يعمل بالكامل أوفلاين على شبكتك المحلية.
@@ -81,12 +81,12 @@ export function LoginScreen(props: {
             <div className="mb-1 flex items-center gap-1.5 font-bold text-slate-100">
               <ShieldCheck className="h-4 w-4 text-indigo-400" />
               <span>
-                {props.bootstrap.data_mode === 'demo'
+                {props.loginInfo.data_mode === 'demo'
                   ? 'أرقام الدخول السريعة (وضع العرض التجريبي):'
                   : 'وضع الشركة الجديدة (من الصفر):'}
               </span>
             </div>
-            {props.bootstrap.data_mode === 'demo' ? (
+            {props.loginInfo.data_mode === 'demo' ? (
               <div className="grid grid-cols-2 gap-1.5 pt-1 text-[11px] text-slate-300 tabular-nums">
                 <div>كاشير: 1234</div>
                 <div>مدير فرع: 9988</div>
@@ -135,7 +135,7 @@ export function LoginScreen(props: {
                   className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                 >
                   <option value="">تعرّف تلقائي من الـ PIN</option>
-                  {props.bootstrap.users.map((u) => (
+                  {props.loginInfo.users.map((u) => (
                     <option key={u.id} value={u.id}>
                       {u.name} — {u.role_name}
                     </option>

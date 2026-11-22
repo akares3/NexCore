@@ -16,7 +16,7 @@ import {
 import { HorizontalBarChart, PaymentDonutChart } from '../components/Charts';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
 import { Badge, Card, Modal, PageHeader, StatCard } from '../components/UiPrimitives';
-import { apiGet, apiPost } from '../lib/api';
+import { apiGet, apiPost, resetSystemDatabase } from '../lib/api';
 import { formatEgp, formatNumber, translateErrorAr } from '../lib/format';
 import type {
   AuthUser,
@@ -31,7 +31,7 @@ export function DashboardPage(props: {
   user: AuthUser;
   onNavigate: (route: NavRoute) => void;
   onRefresh: () => Promise<void>;
-  onResetComplete: (nextBootstrap: BootstrapData, message: string) => void;
+  onResetComplete: (nextBootstrap: BootstrapData | null, message: string) => void;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
   const [ownerData, setOwnerData] = useState<OwnerSummaryData | null>(null);
@@ -39,6 +39,7 @@ export function DashboardPage(props: {
   const [resetModalMode, setResetModalMode] = useState<'empty' | 'demo' | null>(null);
   const [newOrgName, setNewOrgName] = useState<string>('شركتي الجديدة');
   const [newBranchName, setNewBranchName] = useState<string>('الفرع الرئيسي');
+  const [resetOwnerPin, setResetOwnerPin] = useState<string>('');
   const [resetBusy, setResetBusy] = useState<boolean>(false);
 
   const [pendingProposal, setPendingProposal] = useState<ProposalRecord | null>(null);
@@ -155,25 +156,22 @@ export function DashboardPage(props: {
     'device_srv_br1';
 
   const handleConfirmReset = async (): Promise<void> => {
-    if (!resetModalMode) return;
+    if (!resetModalMode || !resetOwnerPin.trim()) return;
     setResetBusy(true);
     try {
-      const res = await apiPost<{
-        ok: boolean;
-        error?: string;
-        mode: 'empty' | 'demo';
-        bootstrap: BootstrapData;
-      }>('/api/system/reset', {
+      await resetSystemDatabase({
         mode: resetModalMode,
-        organization_name: resetModalMode === 'empty' ? newOrgName.trim() : undefined,
-        branch_name: resetModalMode === 'empty' ? newBranchName.trim() : undefined,
+        ownerPin: resetOwnerPin.trim(),
+        organizationName: resetModalMode === 'empty' ? newOrgName.trim() : undefined,
+        branchName: resetModalMode === 'empty' ? newBranchName.trim() : undefined,
       });
       const modeLabel =
         resetModalMode === 'empty'
-          ? 'تم تهيئة شركة جديدة فاضية من الصفر بنجاح.'
-          : 'تم إعادة تحميل بيانات كايرو ستوديو التجريبية بنجاح.';
+          ? 'تم تهيئة شركة جديدة فاضية من الصفر بنجاح. سجّل الدخول مجدداً.'
+          : 'تم إعادة تحميل بيانات كايرو ستوديو التجريبية بنجاح. سجّل الدخول مجدداً.';
       setResetModalMode(null);
-      props.onResetComplete(res.bootstrap, modeLabel);
+      setResetOwnerPin('');
+      props.onResetComplete(null, modeLabel);
     } catch (err: unknown) {
       props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
     } finally {
@@ -206,7 +204,6 @@ export function DashboardPage(props: {
     try {
       await apiPost('/api/proposals/reject', {
         proposal_id: proposal.proposal_id,
-        reviewer_user_id: props.user.id,
         reason: 'مرفوض من لوحة المالك',
       });
       props.notify('info', 'تم رفض المقترح وحفظ السجل.');
@@ -571,7 +568,10 @@ export function DashboardPage(props: {
             ? 'بدء شركة جديدة من الصفر (مسح الديمو)'
             : 'إعادة تحميل بيانات العرض التجريبية (كايرو ستوديو)'
         }
-        onClose={() => setResetModalMode(null)}
+        onClose={() => {
+          setResetModalMode(null);
+          setResetOwnerPin('');
+        }}
       >
         <div className="space-y-4">
           <p className="text-xs leading-relaxed text-slate-600">
@@ -607,17 +607,34 @@ export function DashboardPage(props: {
             </div>
           ) : null}
 
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              الرقم السري للمالك للتأكيد (Owner PIN)
+            </label>
+            <input
+              type="password"
+              inputMode="numeric"
+              value={resetOwnerPin}
+              onChange={(e) => setResetOwnerPin(e.target.value)}
+              placeholder="••••"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-center text-lg font-bold tracking-[0.35em] text-slate-900 tabular-nums outline-none focus:border-indigo-500"
+            />
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setResetModalMode(null)}
+              onClick={() => {
+                setResetModalMode(null);
+                setResetOwnerPin('');
+              }}
               className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               إلغاء
             </button>
             <button
               type="button"
-              disabled={resetBusy}
+              disabled={resetBusy || !resetOwnerPin.trim()}
               onClick={() => void handleConfirmReset()}
               className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
             >

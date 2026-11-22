@@ -143,6 +143,35 @@
           "description": "Idempotent sync_outbox cloud sync across outage/recovery with zero duplicate records and exact-piaster Owner Mobile PWA parity"
         }
       ]
+    },
+    "7": {
+      "name": "Phase 7 — Harness Security, Financial Parity, Everything-is-a-Plugin Runtime & Hardened Web Shell",
+      "tests": [
+        {
+          "test_id": "P7-T01",
+          "description": "Everything-is-a-Plugin runtime (ctx.effect() disposers, inject ordering, emit/waterfall/bail hooks, CapabilitySeam, reverse-dependency disable block), multiline SQL boundary-guard + scripts/lint-plugin-boundaries.mjs, and RBAC/audit Dry-Run Proposal Gate"
+        },
+        {
+          "test_id": "P7-T02",
+          "description": "Two-step multi-branch transfer with transit shortage atomically posting balanced shrinkage GL (DR inventory_waste_adjustment / CR inventory_asset), rejecting unknown transfer items, and full-field catalog stock-sync idempotency digests"
+        },
+        {
+          "test_id": "P7-T03",
+          "description": "Retail price lock, modifier single-multiplication math (qty > 1 with modifiers), ex-VAT & recipe-item below-cost discount/price guards, and unified NexCRM VIP thresholds & DB-scoped phone HMAC"
+        },
+        {
+          "test_id": "P7-T04",
+          "description": "Web-Shell HttpOnly session auth (401 unauthenticated, Cashier 403 RBAC + Blind Close expected/variance masking, Owner-PIN reset wiping sessions with zero auto-login, PIN lockout enforcement, and audited inventory.item.update)"
+        },
+        {
+          "test_id": "P7-T05",
+          "description": "Atomic defineAction Purchase + VAT Input GL + Settlement (including closed-period rollback), Day-1 Blank Company persistence across restart, real binary XLSX/CSV export, and AES-256 encrypted backup"
+        },
+        {
+          "test_id": "P7-T06",
+          "description": "Offline React/Vite RTL bundle serving, live PluginErrorBoundary & ui_slots plugin integration, Retail <-> Cafe preset switching, and PIN-approved + rejected NexPilot proposals"
+        }
+      ]
     }
   }
 }

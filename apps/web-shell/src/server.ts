@@ -18,6 +18,7 @@ import {
   NexCorePluginHarness,
   approveAndExecuteProposal,
   createDryRunProposal,
+  listCustomerSummaries,
   listProposals,
   rejectProposal,
   type VerticalPresetName,
@@ -34,6 +35,25 @@ import {
   verifyOwnerDashboardParity,
 } from '@nexcore/sync-engine';
 import { seedCairoDemoDatabase, seedFreshCompanyDatabase } from './demo-seed.js';
+import {
+  InMemorySessionStore,
+  buildClearSessionCookieHeader,
+  buildSessionCookieHeader,
+  extractClientIp,
+} from './session-store.js';
+
+const MAX_JSON_BODY_BYTES = 1024 * 1024; // 1 MiB
+const SESSION_TTL_SECONDS = 12 * 60 * 60; // 12 hours
+
+class HttpError extends Error {
+  public readonly statusCode: number;
+
+  public constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = 'HttpError';
+    this.statusCode = statusCode;
+  }
+}
 
 export interface WebShellServerOptions {
   db: DatabaseSync;
@@ -44,7 +64,8 @@ export interface WebShellServerOptions {
   defaultBranchId?: string;
   defaultDeviceId?: string;
   publicDir?: string;
-  onResetDatabase?: (mode: 'empty' | 'demo', orgName?: string) => DatabaseSync;
+  sessionStore?: InMemorySessionStore;
+  onResetDatabase?: (mode: 'empty' | 'demo', orgName?: string, branchName?: string) => DatabaseSync;
 }
 
 export interface RunningWebShellServer {
@@ -84,11 +105,17 @@ function defaultPublicDir(): string {
   return path.resolve(path.dirname(currentFile), '../public');
 }
 
-function sendJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
+function sendJson(
+  res: http.ServerResponse,
+  statusCode: number,
+  body: unknown,
+  extraHeaders?: Record<string, string | string[]>,
+): void {
   const payload = JSON.stringify(body);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...(extraHeaders ?? {}),
   });
   res.end(payload);
 }
@@ -105,18 +132,84 @@ function sendStaticFile(res: http.ServerResponse, filePath: string): void {
 
 async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer));
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer);
+    totalBytes += buf.length;
+    if (totalBytes > MAX_JSON_BODY_BYTES) {
+      throw new HttpError(413, 'PAYLOAD_TOO_LARGE: حجم الطلب يتجاوز الحد الأقصى 1 ميجابايت');
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) {
     return {};
   }
-  const parsed: unknown = JSON.parse(raw);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, 'INVALID_JSON: صيغة البيانات غير صالحة');
+  }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new Error('Request JSON body must be an object');
+    throw new HttpError(400, 'Request JSON body must be an object');
   }
   return parsed as Record<string, unknown>;
+}
+
+function sanitizeFilenameSegment(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function requireRole(roleCode: string, allowedRoles: readonly string[]): void {
+  if (!allowedRoles.includes(roleCode)) {
+    throw new HttpError(403, 'FORBIDDEN: ليس لديك صلاحية تنفيذ هذا الإجراء');
+  }
+}
+
+function mapErrorToHttpStatus(message: string): number {
+  if (message.includes('UNAUTHENTICATED')) {
+    return 401;
+  }
+  if (
+    message.includes('FORBIDDEN') ||
+    message.includes('RBAC_DENIED') ||
+    message.includes('APPROVER_ROLE_FORBIDDEN') ||
+    message.includes('REVIEWER_ROLE_FORBIDDEN') ||
+    message.includes('APPROVER_PIN_INVALID') ||
+    message.includes('OWNER_PIN_INVALID') ||
+    message.includes('MANAGER_PIN_INVALID') ||
+    message.includes('MANAGER_PIN_REQUIRED')
+  ) {
+    return 403;
+  }
+  if (
+    message.includes('NOT_FOUND') ||
+    message.includes('PROPOSAL_NOT_FOUND') ||
+    message.includes('PLUGIN_NOT_FOUND')
+  ) {
+    return 404;
+  }
+  if (message.includes('TOO_MANY_ATTEMPTS') || message.includes('RATE_LIMIT')) {
+    return 429;
+  }
+  if (message.includes('PAYLOAD_TOO_LARGE')) {
+    return 413;
+  }
+  if (
+    message.includes('duplicate') ||
+    message.includes('ALREADY_EXISTS') ||
+    message.includes('ALREADY_OPEN') ||
+    message.includes('PROPOSAL_NOT_PENDING') ||
+    message.includes('PLUGIN_HAS_ACTIVE_DEPENDENTS') ||
+    message.includes('PLUGIN_DEPENDENCY_DISABLED') ||
+    message.includes('PERIOD_ALREADY_CLOSED') ||
+    message.includes('CLOSED_PERIOD') ||
+    message.includes('SQLITE_CONSTRAINT')
+  ) {
+    return 409;
+  }
+  return 400;
 }
 
 function parseDataMode(db: DatabaseSync): 'demo' | 'fresh' {
@@ -184,6 +277,39 @@ function verifyManagerPinIfProvided(
     return { ok: false, status: 403, error: 'MANAGER_PIN_INVALID: رقم موافقة المدير خطأ' };
   }
   return { ok: true };
+}
+
+function buildPublicLoginInfo(
+  db: DatabaseSync,
+  requestedBranchId: string,
+): Record<string, unknown> {
+  const branchId = resolveEffectiveBranchId(db, requestedBranchId);
+  const org = db
+    .prepare('SELECT name FROM organizations LIMIT 1')
+    .get() as unknown as { name: string } | undefined;
+
+  const users = db
+    .prepare(
+      `SELECT u.id, u.name, u.branch_id, r.code AS role_code, r.name AS role_name
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE u.is_active = 1 AND r.code <> 'ai_agent'
+       ORDER BY CASE r.code WHEN 'cashier' THEN 1 WHEN 'manager' THEN 2 WHEN 'owner' THEN 3 ELSE 4 END, u.name ASC`,
+    )
+    .all() as unknown as Array<{
+    id: string;
+    name: string;
+    branch_id: string | null;
+    role_code: string;
+    role_name: string;
+  }>;
+
+  return {
+    organization: { name: org?.name ?? 'NexSolutions' },
+    data_mode: parseDataMode(db),
+    active_branch_id: branchId,
+    users,
+  };
 }
 
 function buildBootstrapState(
@@ -558,6 +684,7 @@ export async function startWebShellServer(
       : path.join(os.tmpdir(), 'nexcore-backups'));
 
   const dbRef: { current: DatabaseSync } = { current: options.db };
+  const sessionStore = options.sessionStore ?? new InMemorySessionStore();
   const harness = new NexCorePluginHarness();
   let cloudTransport = new InMemoryCloudSyncTransport();
   let syncEngine = new CloudSyncEngine({
@@ -573,7 +700,7 @@ export async function startWebShellServer(
   ): DatabaseSync => {
     let nextDb: DatabaseSync;
     if (options.onResetDatabase) {
-      nextDb = options.onResetDatabase(mode, orgName);
+      nextDb = options.onResetDatabase(mode, orgName, branchName);
     } else if (options.dbPath && options.dbPath !== ':memory:') {
       try {
         dbRef.current.close();
@@ -667,22 +794,21 @@ export async function startWebShellServer(
         }
       }
 
-      // 2. API Health & Bootstrap
+      // 2. Public Health & Authentication Routes (ONLY public /api/* endpoints)
       if (method === 'GET' && pathname === '/api/health') {
         sendJson(res, 200, { ok: true, service: 'nexcore-web-shell' });
         return;
       }
 
-      if (method === 'GET' && pathname === '/api/bootstrap') {
+      if (method === 'GET' && pathname === '/api/auth/users') {
         const branchId = reqUrl.searchParams.get('branch_id') ?? defaultBranchId;
         sendJson(res, 200, {
           ok: true,
-          data: buildBootstrapState(db, harness, branchId),
+          data: buildPublicLoginInfo(db, branchId),
         });
         return;
       }
 
-      // 3. Authentication
       if (method === 'POST' && pathname === '/api/auth/login') {
         const body = await readJsonBody(req);
         const pinCode = typeof body['pin_code'] === 'string' ? body['pin_code'].trim() : '';
@@ -704,8 +830,34 @@ export async function startWebShellServer(
           return;
         }
 
+        const clientIp = extractClientIp(req);
         let targetUserId = requestedUserId;
-        if (!targetUserId) {
+
+        if (targetUserId) {
+          const explicitUser = db
+            .prepare(
+              `SELECT u.id, u.is_active, r.code AS role_code
+               FROM users u
+               JOIN roles r ON r.id = u.role_id
+               WHERE u.id = ?`,
+            )
+            .get(targetUserId) as
+            | { id: string; is_active: number; role_code: string }
+            | undefined;
+
+          if (!explicitUser || explicitUser.is_active !== 1 || explicitUser.role_code === 'ai_agent') {
+            sendJson(res, 401, { ok: false, error: 'INVALID_CREDENTIALS: الحساب غير متاح' });
+            return;
+          }
+        } else {
+          if (sessionStore.isPinLoginRateLimited(clientIp)) {
+            sendJson(res, 429, {
+              ok: false,
+              error: 'TOO_MANY_ATTEMPTS: تم تجاوز حد محاولات الدخول بالـ PIN، انتظر 5 دقائق',
+            });
+            return;
+          }
+
           const activeUsers = db
             .prepare(
               `SELECT u.id, u.pin_code_hash
@@ -723,6 +875,14 @@ export async function startWebShellServer(
           }
 
           if (!targetUserId) {
+            const count = sessionStore.recordFailedPinLoginAttempt(clientIp);
+            if (count >= 5) {
+              sendJson(res, 429, {
+                ok: false,
+                error: 'TOO_MANY_ATTEMPTS: تم تجاوز حد محاولات الدخول بالـ PIN، انتظر 5 دقائق',
+              });
+              return;
+            }
             sendJson(res, 401, { ok: false, error: 'INVALID_PIN: رقم الـ PIN غير صحيح' });
             return;
           }
@@ -758,6 +918,8 @@ export async function startWebShellServer(
           return;
         }
 
+        sessionStore.clearPinLoginFailures(clientIp);
+
         const userRow = db
           .prepare(
             `SELECT u.id, u.name, u.branch_id, r.code AS role_code, r.name AS role_name, r.max_order_discount_bps
@@ -774,11 +936,126 @@ export async function startWebShellServer(
           max_order_discount_bps: number;
         };
 
-        sendJson(res, 200, { ok: true, user: userRow });
+        const session = sessionStore.createSession({
+          userId: userRow.id,
+          roleCode: userRow.role_code,
+          branchId: userRow.branch_id,
+          name: userRow.name,
+        });
+
+        sendJson(
+          res,
+          200,
+          { ok: true, user: userRow },
+          { 'Set-Cookie': buildSessionCookieHeader(session.sid, SESSION_TTL_SECONDS) },
+        );
         return;
       }
 
-      // 4. Unified Kernel Action Endpoint
+      if (method === 'POST' && pathname === '/api/auth/logout') {
+        sessionStore.deleteSessionFromRequest(req);
+        sendJson(
+          res,
+          200,
+          { ok: true },
+          { 'Set-Cookie': buildClearSessionCookieHeader() },
+        );
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/auth/me') {
+        const activeSession = sessionStore.getSessionFromRequest(req);
+        if (!activeSession) {
+          sendJson(res, 401, { ok: false, error: 'UNAUTHENTICATED: يجب تسجيل الدخول أولاً' });
+          return;
+        }
+        const userRow = db
+          .prepare(
+            `SELECT u.id, u.name, u.branch_id, u.is_active, r.code AS role_code, r.name AS role_name, r.max_order_discount_bps
+             FROM users u
+             JOIN roles r ON r.id = u.role_id
+             WHERE u.id = ?`,
+          )
+          .get(activeSession.userId) as unknown as
+          | {
+              id: string;
+              name: string;
+              branch_id: string | null;
+              is_active: number;
+              role_code: string;
+              role_name: string;
+              max_order_discount_bps: number;
+            }
+          | undefined;
+
+        if (!userRow || userRow.is_active !== 1 || userRow.role_code === 'ai_agent') {
+          sessionStore.deleteSession(activeSession.sid);
+          sendJson(
+            res,
+            401,
+            { ok: false, error: 'UNAUTHENTICATED: الجلسة منتهية' },
+            { 'Set-Cookie': buildClearSessionCookieHeader() },
+          );
+          return;
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          user: {
+            id: userRow.id,
+            name: userRow.name,
+            branch_id: userRow.branch_id,
+            role_code: userRow.role_code,
+            role_name: userRow.role_name,
+            max_order_discount_bps: userRow.max_order_discount_bps,
+          },
+        });
+        return;
+      }
+
+      // 3. Authenticated Session Gate (ALL remaining /api/* routes require valid HttpOnly session)
+      const rawSession = sessionStore.getSessionFromRequest(req);
+      if (!rawSession) {
+        sendJson(res, 401, { ok: false, error: 'UNAUTHENTICATED: يجب تسجيل الدخول أولاً' });
+        return;
+      }
+      const sessionUserRow = db
+        .prepare(
+          `SELECT u.id, u.is_active, r.code AS role_code
+           FROM users u
+           JOIN roles r ON r.id = u.role_id
+           WHERE u.id = ?`,
+        )
+        .get(rawSession.userId) as unknown as
+        | { id: string; is_active: number; role_code: string }
+        | undefined;
+
+      if (!sessionUserRow || sessionUserRow.is_active !== 1 || sessionUserRow.role_code === 'ai_agent') {
+        sessionStore.deleteSession(rawSession.sid);
+        sendJson(
+          res,
+          401,
+          { ok: false, error: 'UNAUTHENTICATED: يجب تسجيل الدخول أولاً' },
+          { 'Set-Cookie': buildClearSessionCookieHeader() },
+        );
+        return;
+      }
+
+      const session = {
+        ...rawSession,
+        roleCode: sessionUserRow.role_code,
+      };
+
+      if (method === 'GET' && pathname === '/api/bootstrap') {
+        const branchId = reqUrl.searchParams.get('branch_id') ?? defaultBranchId;
+        sendJson(res, 200, {
+          ok: true,
+          data: buildBootstrapState(db, harness, branchId),
+        });
+        return;
+      }
+
+      // 4. Unified Kernel Action Endpoint (actorId strictly bound to authenticated session)
       if (method === 'POST' && pathname === '/api/action') {
         const body = await readJsonBody(req);
         const actionName = typeof body['action'] === 'string' ? body['action'].trim() : '';
@@ -786,15 +1063,16 @@ export async function startWebShellServer(
           sendJson(res, 400, { ok: false, error: 'action name is required' });
           return;
         }
+        if (actionName === 'core.auth.verifyPin') {
+          sendJson(res, 403, { ok: false, error: 'FORBIDDEN: استخدم مسار تسجيل الدخول المعتمد' });
+          return;
+        }
 
         const rawPayload =
           typeof body['payload'] === 'object' && body['payload'] !== null
             ? (body['payload'] as Record<string, unknown>)
             : {};
-        const actorId =
-          typeof body['actor_id'] === 'string' && body['actor_id'].trim().length > 0
-            ? body['actor_id'].trim()
-            : 'user_owner_default';
+        const actorId = session.userId;
         const deviceId =
           typeof body['device_id'] === 'string' && body['device_id'].trim().length > 0
             ? body['device_id'].trim()
@@ -836,18 +1114,16 @@ export async function startWebShellServer(
         return;
       }
 
-      // 5. Branches, Warehouses, Categories & Items Lifecycle
+      // 5. Branches, Warehouses, Categories & Items Lifecycle (via atomic defineAction only)
       if (method === 'POST' && pathname === '/api/branches/setup') {
+        requireRole(session.roleCode, ['owner', 'manager']);
         const body = await readJsonBody(req);
         const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
         if (!name) {
           sendJson(res, 400, { ok: false, error: 'اسم الفرع مطلوب' });
           return;
         }
-        const actorId =
-          typeof body['actor_id'] === 'string' && body['actor_id'].trim()
-            ? body['actor_id'].trim()
-            : 'user_owner_default';
+        const actorId = session.userId;
         const deviceId =
           typeof body['device_id'] === 'string' && body['device_id'].trim()
             ? body['device_id'].trim()
@@ -869,75 +1145,48 @@ export async function startWebShellServer(
         const preset: VerticalPresetName =
           presetRaw === 'fnb' || presetRaw === 'hybrid' ? presetRaw : 'retail';
 
-        const branchRes = executeRegisteredAction(
-          'core.branch.create',
+        const setupRes = executeRegisteredAction(
+          'inventory.branch.setup',
           {
             organization_id: organizationId,
             code: branchCode,
             name,
-            is_local_server: 0,
-          },
-          { db, actorType: 'user', actorId, deviceId },
-        ).data as { id: string; code: string; name: string };
-
-        if (address || phone) {
-          db.prepare('UPDATE branches SET address = ?, phone = ? WHERE id = ?').run(
-            address || null,
-            phone || null,
-            branchRes.id,
-          );
-        }
-
-        const taxRes = executeRegisteredAction(
-          'core.taxPolicy.create',
-          {
-            branch_id: branchRes.id,
-            policy_version: 1,
-            effective_from: new Date().toISOString().slice(0, 10),
-            tax_rate_bps: 1400,
+            address: address || undefined,
+            phone: phone || undefined,
+            warehouse_name: warehouseName,
+            vat_bps: 1400,
             service_charge_bps: preset === 'retail' ? 0 : 1200,
             price_includes_tax: 1,
             service_charge_scope: preset === 'retail' ? 'none' : 'dine_in',
-            service_base_config: 'net_after_discount',
-            cash_rounding_step_piasters: 5,
           },
           { db, actorType: 'user', actorId, deviceId },
-        ).data as { id: string };
+        ).data as {
+          branch_id: string;
+          code: string;
+          name: string;
+          tax_policy_id: string;
+          device_id: string;
+          warehouse_id: string;
+        };
 
-        const devRes = executeRegisteredAction(
-          'core.device.register',
-          {
-            branch_id: branchRes.id,
-            code: `DEV-${branchCode}`,
-            name: `نقطة بيع — ${name}`,
-            device_type: 'pos',
-          },
-          { db, actorType: 'user', actorId, deviceId },
-        ).data as { id: string; code: string };
-
-        const whId = `wh_${crypto.randomUUID().slice(0, 8)}`;
-        db.prepare(
-          `INSERT INTO warehouses (id, branch_id, name, is_default_prep_warehouse, is_active, created_at)
-           VALUES (?, ?, ?, 1, 1, ?)`,
-        ).run(whId, branchRes.id, warehouseName, new Date().toISOString());
-
-        harness.applyVerticalPreset(db, branchRes.id, preset, {
+        harness.applyVerticalPreset(db, setupRes.branch_id, preset, {
           actorId,
-          deviceId: devRes.id,
-          idempotencyKeyPrefix: `branch_setup_${branchRes.id}`,
+          deviceId: setupRes.device_id,
+          idempotencyKeyPrefix: `branch_setup_${setupRes.branch_id}`,
         });
 
         sendJson(res, 200, {
           ok: true,
-          branch: branchRes,
-          tax_policy_id: taxRes.id,
-          device_id: devRes.id,
-          warehouse_id: whId,
+          branch: { id: setupRes.branch_id, code: setupRes.code, name: setupRes.name },
+          tax_policy_id: setupRes.tax_policy_id,
+          device_id: setupRes.device_id,
+          warehouse_id: setupRes.warehouse_id,
         });
         return;
       }
 
       if (method === 'POST' && pathname === '/api/warehouses') {
+        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
         const body = await readJsonBody(req);
         const branchId = typeof body['branch_id'] === 'string' ? body['branch_id'].trim() : '';
         const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
@@ -945,53 +1194,75 @@ export async function startWebShellServer(
           sendJson(res, 400, { ok: false, error: 'الفرع واسم المخزن مطلوبان' });
           return;
         }
-        const branchExists = db
-          .prepare('SELECT id FROM branches WHERE id = ? AND is_active = 1')
-          .get(branchId) as { id: string } | undefined;
-        if (!branchExists) {
-          sendJson(res, 400, { ok: false, error: 'الفرع غير موجود' });
-          return;
-        }
-        const id = `wh_${crypto.randomUUID().slice(0, 8)}`;
-        const createdAt = new Date().toISOString();
-        db.prepare(
-          `INSERT INTO warehouses (id, branch_id, name, is_default_prep_warehouse, is_active, created_at)
-           VALUES (?, ?, ?, 0, 1, ?)`,
-        ).run(id, branchId, name, createdAt);
+        const deviceId =
+          typeof body['device_id'] === 'string' && body['device_id'].trim()
+            ? body['device_id'].trim()
+            : resolveBranchDeviceId(db, branchId, defaultDeviceId);
+
+        const whRes = executeRegisteredAction(
+          'inventory.warehouse.create',
+          {
+            branch_id: branchId,
+            name,
+            ...(body['is_default_prep_warehouse'] === 1 || body['is_default_prep_warehouse'] === true
+              ? { is_default_prep_warehouse: 1 }
+              : {}),
+          },
+          { db, actorType: 'user', actorId: session.userId, deviceId },
+        ).data as {
+          warehouse_id: string;
+          branch_id: string;
+          name: string;
+          is_default_prep_warehouse?: number;
+          created_at?: string;
+        };
+
         sendJson(res, 200, {
           ok: true,
-          warehouse: { id, branch_id: branchId, name, is_default_prep_warehouse: 0, created_at: createdAt },
+          warehouse: {
+            id: whRes.warehouse_id,
+            branch_id: whRes.branch_id,
+            name: whRes.name,
+            is_default_prep_warehouse: whRes.is_default_prep_warehouse ?? 0,
+            created_at: whRes.created_at ?? new Date().toISOString(),
+          },
         });
         return;
       }
 
       if (method === 'POST' && pathname === '/api/categories') {
+        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
         const body = await readJsonBody(req);
         const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
         if (!name) {
           sendJson(res, 400, { ok: false, error: 'اسم التصنيف مطلوب' });
           return;
         }
-        const id = `cat_${crypto.randomUUID().slice(0, 8)}`;
-        const maxRow = db
-          .prepare('SELECT COALESCE(MAX(sort_order), 0) AS mx FROM categories')
-          .get() as { mx: number } | undefined;
-        const sortOrder = Number(maxRow?.mx ?? 0) + 1;
-        db.prepare('INSERT INTO categories (id, name, sort_order) VALUES (?, ?, ?)').run(
-          id,
-          name,
-          sortOrder,
-        );
-        sendJson(res, 200, { ok: true, category: { id, name, sort_order: sortOrder } });
+        const deviceId =
+          typeof body['device_id'] === 'string' && body['device_id'].trim()
+            ? body['device_id'].trim()
+            : defaultDeviceId;
+
+        const catRes = executeRegisteredAction(
+          'inventory.category.create',
+          {
+            name,
+            ...(typeof body['sort_order'] === 'number' ? { sort_order: body['sort_order'] } : {}),
+          },
+          { db, actorType: 'user', actorId: session.userId, deviceId },
+        ).data as { category_id: string; name: string; sort_order: number };
+
+        sendJson(res, 200, {
+          ok: true,
+          category: { id: catRes.category_id, name: catRes.name, sort_order: catRes.sort_order },
+        });
         return;
       }
 
       if (method === 'POST' && pathname === '/api/items/create') {
+        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
         const body = await readJsonBody(req);
-        const actorId =
-          typeof body['actor_id'] === 'string' && body['actor_id'].trim()
-            ? body['actor_id'].trim()
-            : 'user_owner_default';
+        const actorId = session.userId;
         const deviceId =
           typeof body['device_id'] === 'string' && body['device_id'].trim()
             ? body['device_id'].trim()
@@ -1032,10 +1303,11 @@ export async function startWebShellServer(
 
         const color = typeof body['color'] === 'string' ? body['color'].trim() : '';
         if (color) {
-          db.prepare(
-            `INSERT OR REPLACE INTO settings (key, branch_id, value_json, updated_at)
-             VALUES (?, 'GLOBAL', ?, ?)`,
-          ).run(`item_swatch:${created.id}`, JSON.stringify({ color }), new Date().toISOString());
+          executeRegisteredAction(
+            'inventory.item.update',
+            { item_id: created.id, color },
+            { db, actorType: 'user', actorId, deviceId },
+          );
         }
 
         const openingQty =
@@ -1065,6 +1337,7 @@ export async function startWebShellServer(
       }
 
       if (method === 'PUT' && pathname.startsWith('/api/items/')) {
+        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
         const itemId = decodeURIComponent(pathname.slice('/api/items/'.length)).trim();
         if (!itemId) {
           sendJson(res, 400, { ok: false, error: 'معرّف المنتج مطلوب' });
@@ -1079,60 +1352,65 @@ export async function startWebShellServer(
         }
 
         const body = await readJsonBody(req);
-        const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
-        if (!name) {
-          sendJson(res, 400, { ok: false, error: 'اسم المنتج مطلوب' });
-          return;
+        const deviceId =
+          typeof body['device_id'] === 'string' && body['device_id'].trim()
+            ? body['device_id'].trim()
+            : defaultDeviceId;
+
+        const updatePayload: Record<string, unknown> = { item_id: itemId };
+        if ('name' in body) {
+          const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
+          if (!name) {
+            sendJson(res, 400, { ok: false, error: 'اسم المنتج مطلوب' });
+            return;
+          }
+          updatePayload['name'] = name;
         }
-        const barcodeRaw = typeof body['barcode'] === 'string' ? body['barcode'].trim() : '';
-        const categoryId =
-          typeof body['category_id'] === 'string' && body['category_id'].trim()
-            ? body['category_id'].trim()
-            : 'cat_default';
-        const salePrice =
-          typeof body['sale_price_piasters'] === 'number'
-            ? Math.max(0, Math.round(body['sale_price_piasters']))
-            : 0;
-        const reorder =
-          typeof body['reorder_level_base_units'] === 'number'
-            ? Math.max(0, Math.round(body['reorder_level_base_units']))
-            : 0;
-        const prepStationRaw =
-          typeof body['prep_station'] === 'string' ? body['prep_station'].trim() : 'none';
-        const prepStation =
-          prepStationRaw === 'bar' || prepStationRaw === 'kitchen' ? prepStationRaw : 'none';
-        const vatApplicable = body['vat_applicable'] === 0 || body['vat_applicable'] === false ? 0 : 1;
-
-        db.prepare(
-          `UPDATE items
-           SET name = ?,
-               barcode = ?,
-               category_id = ?,
-               sale_price_piasters = ?,
-               reorder_level_base_units = ?,
-               prep_station = ?,
-               vat_applicable = ?
-           WHERE id = ?`,
-        ).run(
-          name,
-          barcodeRaw || null,
-          categoryId,
-          salePrice,
-          reorder,
-          prepStation,
-          vatApplicable,
-          itemId,
-        );
-
-        const color = typeof body['color'] === 'string' ? body['color'].trim() : '';
-        if (color) {
-          db.prepare(
-            `INSERT OR REPLACE INTO settings (key, branch_id, value_json, updated_at)
-             VALUES (?, 'GLOBAL', ?, ?)`,
-          ).run(`item_swatch:${itemId}`, JSON.stringify({ color }), new Date().toISOString());
+        if ('barcode' in body && typeof body['barcode'] === 'string' && body['barcode'].trim()) {
+          updatePayload['barcode'] = body['barcode'].trim();
+        }
+        if (
+          'category_id' in body &&
+          typeof body['category_id'] === 'string' &&
+          body['category_id'].trim()
+        ) {
+          updatePayload['category_id'] = body['category_id'].trim();
+        }
+        if (typeof body['sale_price_piasters'] === 'number') {
+          updatePayload['sale_price_piasters'] = Math.max(0, Math.round(body['sale_price_piasters']));
+        }
+        if (typeof body['reorder_level_base_units'] === 'number') {
+          updatePayload['reorder_level_base_units'] = Math.max(
+            0,
+            Math.round(body['reorder_level_base_units']),
+          );
+        }
+        if (typeof body['prep_station'] === 'string') {
+          const prepStationRaw = body['prep_station'].trim();
+          updatePayload['prep_station'] =
+            prepStationRaw === 'bar' || prepStationRaw === 'kitchen' ? prepStationRaw : 'none';
+        }
+        if ('vat_applicable' in body) {
+          updatePayload['vat_applicable'] =
+            body['vat_applicable'] === 0 || body['vat_applicable'] === false ? 0 : 1;
+        }
+        if (typeof body['color'] === 'string' && body['color'].trim()) {
+          updatePayload['color'] = body['color'].trim();
         }
 
-        sendJson(res, 200, { ok: true, item_id: itemId });
+        const updRes = executeRegisteredAction('inventory.item.update', updatePayload, {
+          db,
+          actorType: 'user',
+          actorId: session.userId,
+          deviceId,
+        }).data as { item_id: string; updated_at: string; item: unknown };
+
+        sendJson(res, 200, {
+          ok: true,
+          item_id: updRes.item_id,
+          updated_at: updRes.updated_at,
+          item: updRes.item,
+        });
         return;
       }
 
@@ -1242,15 +1520,21 @@ export async function startWebShellServer(
           )
           .all(branchId) as unknown as Array<Record<string, unknown>>;
 
-        // Enforce Blind Shift Close privacy invariant while status === 'open'
+        // Enforce Blind Shift Close privacy invariant:
+        // - Always mask expected_* & sales_total while shift is open
+        // - Always mask expected_* & variance_* & sales_total for cashiers even after close
         const shifts = rawShifts.map((s) => {
-          if (s['status'] === 'open') {
+          if (s['status'] === 'open' || session.roleCode === 'cashier') {
             return {
               ...s,
               expected_cash_piasters: null,
               expected_card_piasters: null,
               expected_wallet_piasters: null,
               expected_instapay_piasters: null,
+              variance_cash_piasters: null,
+              variance_card_piasters: null,
+              variance_wallet_piasters: null,
+              variance_instapay_piasters: null,
               sales_total_piasters: null,
             };
           }
@@ -1261,8 +1545,9 @@ export async function startWebShellServer(
         return;
       }
 
-      // 7. Suppliers & Purchase Invoices (with Automatic GL Journal Posting)
+      // 7. Suppliers & Purchase Invoices (Atomic Stock + GL via defineAction)
       if (method === 'GET' && pathname === '/api/purchases') {
+        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
         const suppliers = db
           .prepare(
             `SELECT s.id, s.name, s.phone, s.tax_id, s.payment_terms, s.created_at,
@@ -1312,24 +1597,37 @@ export async function startWebShellServer(
       }
 
       if (method === 'POST' && pathname === '/api/purchases/record') {
+        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
         const body = await readJsonBody(req);
-        const actorId =
-          typeof body['actor_id'] === 'string' && body['actor_id'].trim()
-            ? body['actor_id'].trim()
-            : 'user_owner_default';
+        const actorId = session.userId;
         const deviceId =
           typeof body['device_id'] === 'string' && body['device_id'].trim()
             ? body['device_id'].trim()
             : defaultDeviceId;
 
+        const whId = typeof body['warehouse_id'] === 'string' ? body['warehouse_id'].trim() : '';
+        const whRow = whId
+          ? (db.prepare('SELECT branch_id FROM warehouses WHERE id = ?').get(whId) as
+              | { branch_id: string }
+              | undefined)
+          : undefined;
+        const postBranchId =
+          (typeof body['branch_id'] === 'string' && body['branch_id'].trim()) ||
+          whRow?.branch_id ||
+          defaultBranchId;
+        const invoiceDate =
+          typeof body['invoice_date'] === 'string' && body['invoice_date'].trim()
+            ? body['invoice_date'].trim()
+            : new Date().toISOString().slice(0, 10);
+
         const purchaseRes = executeRegisteredAction(
-          'inventory.stock.recordPurchase',
+          'inventory.purchase.recordWithGl',
           {
-            branch_id: body['branch_id'],
+            branch_id: postBranchId,
             warehouse_id: body['warehouse_id'],
             supplier_id: body['supplier_id'],
             invoice_number: body['invoice_number'],
-            invoice_date: body['invoice_date'] ?? new Date().toISOString().slice(0, 10),
+            invoice_date: invoiceDate,
             created_by: actorId,
             lines: body['lines'],
           },
@@ -1341,88 +1639,29 @@ export async function startWebShellServer(
           subtotal_piasters: number;
           vat_input_receivable_piasters: number;
           total_piasters: number;
+          status: string;
+          journal_entry_id: string | null;
         };
-
-        let journalEntryId: string | null = null;
-        if (purchaseRes.total_piasters > 0) {
-          const whRow = db
-            .prepare('SELECT branch_id FROM warehouses WHERE id = ?')
-            .get(String(body['warehouse_id'])) as { branch_id: string } | undefined;
-          const postBranchId =
-            (typeof body['branch_id'] === 'string' && body['branch_id'].trim()) ||
-            whRow?.branch_id ||
-            defaultBranchId;
-
-          const lines: Array<Record<string, unknown>> = [];
-          if (purchaseRes.subtotal_piasters > 0) {
-            lines.push({
-              system_role: 'inventory_asset',
-              debit_piasters: purchaseRes.subtotal_piasters,
-              credit_piasters: 0,
-              memo: `مشتريات مخزنية فاتورة ${purchaseRes.invoice_number}`,
-            });
-          }
-          if (purchaseRes.vat_input_receivable_piasters > 0) {
-            lines.push({
-              system_role: 'vat_input_receivable',
-              debit_piasters: purchaseRes.vat_input_receivable_piasters,
-              credit_piasters: 0,
-              memo: `ضريبة مدخلات فاتورة ${purchaseRes.invoice_number}`,
-            });
-          }
-          lines.push({
-            system_role: 'supplier_payable',
-            subledger_entity_type: 'supplier',
-            subledger_entity_id: purchaseRes.supplier_id,
-            debit_piasters: 0,
-            credit_piasters: purchaseRes.total_piasters,
-            memo: `استحقاق مورد فاتورة ${purchaseRes.invoice_number}`,
-          });
-
-          const jeRes = executeRegisteredAction(
-            'accounting.journal.post',
-            {
-              branch_id: postBranchId,
-              entry_date:
-                typeof body['invoice_date'] === 'string' && body['invoice_date'].trim()
-                  ? body['invoice_date'].trim()
-                  : new Date().toISOString().slice(0, 10),
-              description: `فاتورة شراء ${purchaseRes.invoice_number}`,
-              reference_type: 'purchase_invoice',
-              reference_id: purchaseRes.purchase_invoice_id,
-              lines,
-            },
-            { db, actorType: 'user', actorId, deviceId },
-          ).data as { journal_entry_id: string };
-
-          journalEntryId = jeRes.journal_entry_id;
-          db.prepare('UPDATE purchase_invoices SET journal_entry_id = ? WHERE id = ?').run(
-            journalEntryId,
-            purchaseRes.purchase_invoice_id,
-          );
-        }
 
         sendJson(res, 200, {
           ok: true,
           purchase: purchaseRes,
-          journal_entry_id: journalEntryId,
+          journal_entry_id: purchaseRes.journal_entry_id,
         });
         return;
       }
 
       if (method === 'POST' && pathname === '/api/purchases/settle') {
+        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
         const body = await readJsonBody(req);
-        const actorId =
-          typeof body['actor_id'] === 'string' && body['actor_id'].trim()
-            ? body['actor_id'].trim()
-            : 'user_owner_default';
+        const actorId = session.userId;
         const deviceId =
           typeof body['device_id'] === 'string' && body['device_id'].trim()
             ? body['device_id'].trim()
             : defaultDeviceId;
 
         const settleRes = executeRegisteredAction(
-          'inventory.purchase.settle',
+          'inventory.purchase.settleWithGl',
           {
             purchase_invoice_id: body['purchase_invoice_id'],
             amount_piasters: body['amount_piasters'],
@@ -1435,104 +1674,36 @@ export async function startWebShellServer(
           paid_amount_piasters: number;
           remaining_payable_piasters: number;
           status: string;
-          paid_from_account_role: string;
+          journal_entry_id: string | null;
         };
-
-        const invMeta = db
-          .prepare('SELECT branch_id, invoice_number FROM purchase_invoices WHERE id = ?')
-          .get(settleRes.purchase_invoice_id) as
-          | { branch_id: string; invoice_number: string }
-          | undefined;
-        const amountPiasters = Number(body['amount_piasters']);
-
-        const jeRes = executeRegisteredAction(
-          'accounting.journal.post',
-          {
-            branch_id: invMeta?.branch_id ?? defaultBranchId,
-            description: `سداد فاتورة مورد ${invMeta?.invoice_number ?? settleRes.purchase_invoice_id}`,
-            reference_type: 'supplier_settlement',
-            reference_id: settleRes.purchase_invoice_id,
-            lines: [
-              {
-                system_role: 'supplier_payable',
-                subledger_entity_type: 'supplier',
-                subledger_entity_id: settleRes.supplier_id,
-                debit_piasters: amountPiasters,
-                credit_piasters: 0,
-                memo: `سداد ذمم موردين (${invMeta?.invoice_number ?? ''})`,
-              },
-              {
-                system_role: settleRes.paid_from_account_role,
-                debit_piasters: 0,
-                credit_piasters: amountPiasters,
-                memo: `دفع من ${settleRes.paid_from_account_role}`,
-              },
-            ],
-          },
-          { db, actorType: 'user', actorId, deviceId },
-        ).data as { journal_entry_id: string };
 
         sendJson(res, 200, {
           ok: true,
           settlement: settleRes,
-          journal_entry_id: jeRes.journal_entry_id,
+          journal_entry_id: settleRes.journal_entry_id,
         });
         return;
       }
 
-      // 8. Customers CRM & Loyalty Directory
+      // 8. Customers CRM & Loyalty Directory (Single Source of Truth via NexCRM — zero N+1)
       if (method === 'GET' && pathname === '/api/customers') {
-        const q = (reqUrl.searchParams.get('q') ?? '').trim().toLowerCase();
-        const rows = db
-          .prepare(
-            `SELECT c.id, c.name, c.phone_display, c.phone_last4, c.address, c.email, c.tax_id, c.created_at,
-                    COUNT(CASE WHEN o.status = 'completed' THEN 1 END) AS orders_count,
-                    COALESCE(SUM(CASE WHEN o.status = 'completed' THEN o.total_piasters ELSE 0 END), 0) AS total_spent_piasters,
-                    MAX(CASE WHEN o.status = 'completed' THEN o.completed_at END) AS last_order_at
-             FROM customers c
-             LEFT JOIN orders o ON o.customer_id = c.id
-             GROUP BY c.id, c.name, c.phone_display, c.phone_last4, c.address, c.email, c.tax_id, c.created_at
-             ORDER BY total_spent_piasters DESC, c.created_at DESC`,
-          )
-          .all() as unknown as Array<{
-          id: string;
-          name: string;
-          phone_display: string;
-          phone_last4: string;
-          address: string | null;
-          email: string | null;
-          tax_id: string | null;
-          created_at: string;
-          orders_count: number;
-          total_spent_piasters: number;
-          last_order_at: string | null;
-        }>;
-
-        const filtered = q
-          ? rows.filter(
-              (c) =>
-                c.name.toLowerCase().includes(q) ||
-                c.phone_display.includes(q) ||
-                c.phone_last4.includes(q),
-            )
-          : rows;
-
-        const customers = filtered.map((c) => {
-          const spentEgp = Math.floor(Number(c.total_spent_piasters) / 100);
-          const loyaltyPoints = Math.floor(spentEgp / 10);
-          const isVip = Number(c.orders_count) >= 3 || Number(c.total_spent_piasters) >= 150000;
-          const cleanPhone = c.phone_display.replace(/\D+/g, '');
-          const intlPhone = cleanPhone.startsWith('0') ? `2${cleanPhone}` : cleanPhone;
-          const msg = encodeURIComponent(`أهلاً ${c.name}، شكراً لتسوقك من متجرنا!`);
-          return {
-            ...c,
-            orders_count: Number(c.orders_count),
-            total_spent_piasters: Number(c.total_spent_piasters),
-            loyalty_points: loyaltyPoints,
-            is_vip: isVip,
-            whatsapp_url: `https://wa.me/${intlPhone}?text=${msg}`,
-          };
-        });
+        const q = (reqUrl.searchParams.get('q') ?? '').trim();
+        const customers = listCustomerSummaries(db, { query: q || undefined }).map((c) => ({
+          id: c.id,
+          name: c.name,
+          phone_display: c.phone_display,
+          phone_last4: c.phone_last4,
+          address: c.address,
+          email: c.email,
+          tax_id: c.tax_id,
+          created_at: c.created_at,
+          orders_count: c.orders_count,
+          total_spent_piasters: c.total_spent_piasters,
+          last_order_at: c.last_order_at,
+          loyalty_points: c.loyalty_points,
+          is_vip: c.is_vip,
+          whatsapp_url: c.whatsapp_url,
+        }));
 
         sendJson(res, 200, { ok: true, customers });
         return;
@@ -1558,10 +1729,12 @@ export async function startWebShellServer(
 
       // 9. Accounting Overview & Offline XLSX/CSV Download
       if (method === 'GET' && pathname === '/api/accounting/overview') {
+        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
         const branchId = resolveEffectiveBranchId(
           db,
           reqUrl.searchParams.get('branch_id') ?? defaultBranchId,
         );
+        const deviceId = resolveBranchDeviceId(db, branchId, defaultDeviceId);
         const now = new Date();
         const todayStr = now.toISOString().slice(0, 10);
         const monthStartStr = `${todayStr.slice(0, 7)}-01`;
@@ -1575,19 +1748,19 @@ export async function startWebShellServer(
         const balances = executeRegisteredAction(
           'accounting.reports.balances',
           { branch_id: branchId },
-          { db, actorType: 'system' },
+          { db, actorType: 'user', actorId: session.userId, deviceId },
         ).data;
 
         const pnl = executeRegisteredAction(
           'accounting.reports.dailyProfitLoss',
           { branch_id: branchId, from_date: fromDate, to_date: toDate },
-          { db, actorType: 'system' },
+          { db, actorType: 'user', actorId: session.userId, deviceId },
         ).data;
 
         const vat = executeRegisteredAction(
           'accounting.reports.vat',
           { branch_id: branchId, year, month },
-          { db, actorType: 'system' },
+          { db, actorType: 'user', actorId: session.userId, deviceId },
         ).data;
 
         const expenses = db
@@ -1667,10 +1840,12 @@ export async function startWebShellServer(
       }
 
       if (method === 'GET' && pathname === '/api/accounting/export') {
+        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
         const branchId = resolveEffectiveBranchId(
           db,
           reqUrl.searchParams.get('branch_id') ?? defaultBranchId,
         );
+        const deviceId = resolveBranchDeviceId(db, branchId, defaultDeviceId);
         const todayStr = new Date().toISOString().slice(0, 10);
         const fromDate = reqUrl.searchParams.get('from_date') ?? `${todayStr.slice(0, 7)}-01`;
         const toDate = reqUrl.searchParams.get('to_date') ?? todayStr;
@@ -1688,16 +1863,19 @@ export async function startWebShellServer(
               format,
               output_path: tmpFile,
             },
-            { db, actorType: 'system' },
+            { db, actorType: 'user', actorId: session.userId, deviceId },
           ).data as { file_path: string };
 
           const bytes = fs.readFileSync(exportRes.file_path);
+          const safeBranch = sanitizeFilenameSegment(branchId);
+          const safeFrom = sanitizeFilenameSegment(fromDate);
+          const safeTo = sanitizeFilenameSegment(toDate);
           res.writeHead(200, {
             'Content-Type':
               format === 'xlsx'
                 ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
                 : 'text/csv; charset=utf-8',
-            'Content-Disposition': `attachment; filename="nexcore-ledger-${branchId}-${fromDate}_${toDate}.${format}"`,
+            'Content-Disposition': `attachment; filename="nexcore-ledger-${safeBranch}-${safeFrom}_${safeTo}.${format}"`,
             'Cache-Control': 'no-store',
           });
           res.end(bytes);
@@ -1711,6 +1889,7 @@ export async function startWebShellServer(
 
       // 10. Encrypted Backups & System Data Reset
       if (method === 'GET' && pathname === '/api/backups') {
+        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
         const branchId = resolveEffectiveBranchId(
           db,
           reqUrl.searchParams.get('branch_id') ?? defaultBranchId,
@@ -1730,6 +1909,7 @@ export async function startWebShellServer(
       }
 
       if (method === 'POST' && pathname === '/api/backups/run') {
+        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
         const body = await readJsonBody(req);
         const branchId = resolveEffectiveBranchId(
           db,
@@ -1737,10 +1917,7 @@ export async function startWebShellServer(
             ? body['branch_id'].trim()
             : defaultBranchId,
         );
-        const actorId =
-          typeof body['actor_id'] === 'string' && body['actor_id'].trim()
-            ? body['actor_id'].trim()
-            : 'user_owner_default';
+        const actorId = session.userId;
         const deviceId =
           typeof body['device_id'] === 'string' && body['device_id'].trim()
             ? body['device_id'].trim()
@@ -1766,12 +1943,49 @@ export async function startWebShellServer(
       }
 
       if (method === 'POST' && pathname === '/api/system/reset') {
+        requireRole(session.roleCode, ['owner']);
         const body = await readJsonBody(req);
         const modeRaw = typeof body['mode'] === 'string' ? body['mode'].trim() : '';
         if (modeRaw !== 'empty' && modeRaw !== 'demo') {
           sendJson(res, 400, { ok: false, error: 'mode must be empty or demo' });
           return;
         }
+        const ownerPin = typeof body['owner_pin'] === 'string' ? body['owner_pin'].trim() : '';
+        if (!ownerPin) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'OWNER_PIN_REQUIRED: يلزم إدخال رقم PIN المالك لتأكيد إعادة ضبط النظام',
+          });
+          return;
+        }
+
+        const effectiveBranchId = resolveEffectiveBranchId(db, defaultBranchId);
+        const deviceId = resolveBranchDeviceId(db, effectiveBranchId, defaultDeviceId);
+        const pinVerify = executeRegisteredAction(
+          'core.auth.verifyPin',
+          {
+            user_id: session.userId,
+            pin_code: ownerPin,
+            device_id: deviceId,
+          },
+          {
+            db,
+            actorType: 'system',
+            deviceId,
+            idempotencyKey: `web_reset_pin_${session.userId}_${crypto.randomUUID()}`,
+          },
+        ).data as { authenticated: boolean; locked: boolean };
+
+        if (!pinVerify.authenticated) {
+          sendJson(res, 403, {
+            ok: false,
+            error: pinVerify.locked
+              ? 'ACCOUNT_LOCKED: الحساب مقفول مؤقتاً'
+              : 'OWNER_PIN_INVALID: رقم PIN المالك غير صحيح',
+          });
+          return;
+        }
+
         const orgName =
           typeof body['organization_name'] === 'string' && body['organization_name'].trim()
             ? body['organization_name'].trim()
@@ -1782,16 +1996,28 @@ export async function startWebShellServer(
             : undefined;
 
         const nextDb = performDatabaseReset(modeRaw, orgName, branchName);
-        sendJson(res, 200, {
-          ok: true,
-          mode: modeRaw,
-          bootstrap: buildBootstrapState(nextDb, harness, defaultBranchId),
-        });
+        sessionStore.clearAll();
+        const nextOrg = nextDb
+          .prepare('SELECT name FROM organizations LIMIT 1')
+          .get() as unknown as { name: string } | undefined;
+
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            mode: modeRaw,
+            data_mode: modeRaw === 'empty' ? 'fresh' : 'demo',
+            organization_name: nextOrg?.name ?? orgName ?? 'NexSolutions',
+          },
+          { 'Set-Cookie': buildClearSessionCookieHeader() },
+        );
         return;
       }
 
       // 11. Plugin Harness Preset & Individual Toggle
       if (method === 'POST' && pathname === '/api/plugins/preset') {
+        requireRole(session.roleCode, ['owner', 'manager']);
         const body = await readJsonBody(req);
         const branchId = resolveEffectiveBranchId(
           db,
@@ -1804,10 +2030,7 @@ export async function startWebShellServer(
           sendJson(res, 400, { ok: false, error: 'preset must be retail, fnb, or hybrid' });
           return;
         }
-        const actorId =
-          typeof body['actor_id'] === 'string' && body['actor_id'].trim().length > 0
-            ? body['actor_id'].trim()
-            : 'user_owner_default';
+        const actorId = session.userId;
         const deviceId =
           typeof body['device_id'] === 'string' && body['device_id'].trim().length > 0
             ? body['device_id'].trim()
@@ -1829,6 +2052,7 @@ export async function startWebShellServer(
       }
 
       if (method === 'POST' && pathname === '/api/plugins/toggle') {
+        requireRole(session.roleCode, ['owner', 'manager']);
         const body = await readJsonBody(req);
         const branchId = resolveEffectiveBranchId(
           db,
@@ -1842,10 +2066,7 @@ export async function startWebShellServer(
           sendJson(res, 400, { ok: false, error: 'plugin_id is required' });
           return;
         }
-        const actorId =
-          typeof body['actor_id'] === 'string' && body['actor_id'].trim()
-            ? body['actor_id'].trim()
-            : 'user_owner_default';
+        const actorId = session.userId;
         const deviceId =
           typeof body['device_id'] === 'string' && body['device_id'].trim()
             ? body['device_id'].trim()
@@ -1882,6 +2103,7 @@ export async function startWebShellServer(
       }
 
       if (method === 'POST' && pathname === '/api/proposals/create') {
+        requireRole(session.roleCode, ['owner', 'manager']);
         const body = await readJsonBody(req);
         const branchId = resolveEffectiveBranchId(
           db,
@@ -1893,29 +2115,48 @@ export async function startWebShellServer(
           typeof body['action_name'] === 'string' ? body['action_name'].trim() : '';
         const summaryAr =
           typeof body['summary_ar'] === 'string' ? body['summary_ar'].trim() : '';
+        if (!actionName || !summaryAr) {
+          sendJson(res, 400, { ok: false, error: 'action_name and summary_ar are required' });
+          return;
+        }
         const payload =
           typeof body['payload'] === 'object' && body['payload'] !== null
             ? (body['payload'] as Record<string, unknown>)
             : {};
-        const proposal = createDryRunProposal(db, {
+        const proposedByAgentId =
+          typeof body['proposed_by_agent_id'] === 'string' && body['proposed_by_agent_id'].trim()
+            ? body['proposed_by_agent_id'].trim()
+            : 'nexpilot_ui_agent';
+
+        const proposalInput = {
           branchId,
           actionName,
           payload,
-          proposedByAgentId: 'nexpilot_ui_agent',
+          proposedByAgentId,
           summaryAr,
-        });
+          actorType: 'user' as const,
+          actorId: session.userId,
+        };
+        const proposal = createDryRunProposal(db, proposalInput);
         sendJson(res, 200, { ok: true, proposal });
         return;
       }
 
       if (method === 'POST' && pathname === '/api/proposals/approve') {
+        requireRole(session.roleCode, ['owner', 'manager']);
         const body = await readJsonBody(req);
         const proposalId =
           typeof body['proposal_id'] === 'string' ? body['proposal_id'].trim() : '';
-        const approverUserId =
-          typeof body['approver_user_id'] === 'string' ? body['approver_user_id'].trim() : '';
+        const requestedApproverId =
+          typeof body['approver_user_id'] === 'string' && body['approver_user_id'].trim().length > 0
+            ? body['approver_user_id'].trim()
+            : session.userId;
         const approverPin =
           typeof body['approver_pin'] === 'string' ? body['approver_pin'].trim() : '';
+        if (!proposalId || !approverPin) {
+          sendJson(res, 400, { ok: false, error: 'APPROVER_PIN_REQUIRED' });
+          return;
+        }
         const deviceId =
           typeof body['device_id'] === 'string' && body['device_id'].trim().length > 0
             ? body['device_id'].trim()
@@ -1927,7 +2168,7 @@ export async function startWebShellServer(
 
         const updated = approveAndExecuteProposal(db, {
           proposalId,
-          approverUserId,
+          approverUserId: requestedApproverId,
           approverPin,
           deviceId,
           reason,
@@ -1937,22 +2178,26 @@ export async function startWebShellServer(
       }
 
       if (method === 'POST' && pathname === '/api/proposals/reject') {
+        requireRole(session.roleCode, ['owner', 'manager']);
         const body = await readJsonBody(req);
         const proposalId =
           typeof body['proposal_id'] === 'string' ? body['proposal_id'].trim() : '';
-        const reviewerUserId =
-          typeof body['reviewer_user_id'] === 'string' ? body['reviewer_user_id'].trim() : '';
         const reason =
           typeof body['reason'] === 'string' && body['reason'].trim().length > 0
             ? body['reason'].trim()
             : 'تم الرفض من المالك';
 
-        const updated = rejectProposal(db, { proposalId, reviewerUserId, reason });
+        const updated = rejectProposal(db, {
+          proposalId,
+          reviewerUserId: session.userId,
+          reason,
+        });
         sendJson(res, 200, { ok: true, proposal: updated });
         return;
       }
 
       if (method === 'GET' && pathname === '/api/owner/summary') {
+        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
         const branchId = resolveEffectiveBranchId(
           db,
           reqUrl.searchParams.get('branch_id') ?? defaultBranchId,
@@ -2000,8 +2245,13 @@ export async function startWebShellServer(
 
       sendJson(res, 404, { ok: false, error: `Not found: ${method} ${pathname}` });
     })().catch((err: unknown) => {
-      const msg = err instanceof Error ? err.message : String(err);
-      sendJson(res, 400, { ok: false, error: msg });
+      if (err instanceof HttpError) {
+        sendJson(res, err.statusCode, { ok: false, error: err.message });
+        return;
+      }
+      const msg = err instanceof Error ? err.message : 'INTERNAL_ERROR';
+      const status = mapErrorToHttpStatus(msg);
+      sendJson(res, status, { ok: false, error: msg });
     });
   });
 

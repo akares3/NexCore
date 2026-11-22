@@ -1,3 +1,4 @@
+import { resolveBranchTaxPolicy } from '@nexcore/accounting';
 import { defineAction } from '@nexcore/core';
 import {
   asRecord,
@@ -170,8 +171,8 @@ export const posOrderOverrideItemPriceAction = defineAction<
   },
   handler(ctx, input) {
     const order = ctx.db
-      .prepare('SELECT id, status FROM orders WHERE id = ?')
-      .get(input.order_id) as unknown as { id: string; status: string } | undefined;
+      .prepare('SELECT id, branch_id, status FROM orders WHERE id = ?')
+      .get(input.order_id) as unknown as { id: string; branch_id: string; status: string } | undefined;
     if (!order) {
       throw new Error(`ORDER_NOT_FOUND: '${input.order_id}'`);
     }
@@ -184,7 +185,8 @@ export const posOrderOverrideItemPriceAction = defineAction<
     const line = ctx.db
       .prepare(
         `SELECT oi.id, oi.order_id, oi.item_id, oi.quantity, oi.unit_price_piasters,
-                oi.modifiers_total_piasters, oi.voided_at, i.avg_cost_milli_piasters
+                oi.modifiers_total_piasters, oi.voided_at, oi.vat_applicable, oi.tax_rate_bps,
+                oi.tax_policy_id, oi.line_food_cost_milli_piasters, i.avg_cost_milli_piasters
          FROM order_items oi
          JOIN items i ON i.id = oi.item_id
          WHERE oi.id = ? AND oi.order_id = ?`,
@@ -198,6 +200,10 @@ export const posOrderOverrideItemPriceAction = defineAction<
           unit_price_piasters: number;
           modifiers_total_piasters: number;
           voided_at: string | null;
+          vat_applicable: 0 | 1;
+          tax_rate_bps: number;
+          tax_policy_id: string;
+          line_food_cost_milli_piasters: number;
           avg_cost_milli_piasters: number;
         }
       | undefined;
@@ -233,12 +239,21 @@ export const posOrderOverrideItemPriceAction = defineAction<
 
     requireManagerOrOwner(ctx.db, approverId, 'pos.order.overrideItemPrice');
 
-    const unitCostPiasters = Math.round(line.avg_cost_milli_piasters / 1000);
-    const isBelowCost = unitCostPiasters > 0 && input.new_unit_price_piasters < unitCostPiasters;
+    const unitCostMilli =
+      line.avg_cost_milli_piasters > 0
+        ? line.avg_cost_milli_piasters
+        : Math.round(line.line_food_cost_milli_piasters / line.quantity);
+    const unitCostPiasters = Math.round(unitCostMilli / 1000);
+    const linePolicy = resolveBranchTaxPolicy(ctx.db, order.branch_id, line.tax_policy_id);
+    const exVatNewUnitPricePiasters =
+      linePolicy.price_includes_tax === 1 && line.vat_applicable === 1 && line.tax_rate_bps > 0
+        ? Math.round((input.new_unit_price_piasters * 10000) / (10000 + line.tax_rate_bps))
+        : input.new_unit_price_piasters;
+    const isBelowCost = unitCostPiasters > 0 && exVatNewUnitPricePiasters < unitCostPiasters;
 
     if (isBelowCost && !input.allow_below_cost) {
       throw new Error(
-        `BELOW_COST_PRICE_BLOCKED: new unit price ${input.new_unit_price_piasters} is below item cost ${unitCostPiasters}; explicit allow_below_cost with Manager/Owner PIN required`,
+        `BELOW_COST_PRICE_BLOCKED: new unit price ${input.new_unit_price_piasters} (ex-VAT net ${exVatNewUnitPricePiasters}) is below item cost ${unitCostPiasters}; explicit allow_below_cost with Manager/Owner PIN required`,
       );
     }
 
@@ -252,8 +267,9 @@ export const posOrderOverrideItemPriceAction = defineAction<
       verifyUserPin(ctx.db, approverId, input.approver_pin);
     }
 
+    // order_items.modifiers_total_piasters is already pre-multiplied by line.quantity
     const newLineTotal =
-      (input.new_unit_price_piasters + line.modifiers_total_piasters) * line.quantity;
+      input.new_unit_price_piasters * line.quantity + line.modifiers_total_piasters;
 
     ctx.db
       .prepare(

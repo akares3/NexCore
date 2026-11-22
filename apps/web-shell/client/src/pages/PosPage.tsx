@@ -363,7 +363,10 @@ export function PosPage(props: {
   const discountPiasters = appliedDiscount
     ? Math.round((subtotalPiasters * Math.min(100, appliedDiscount.percent) * 100) / 10000)
     : 0;
-  const netTotalPiasters = Math.max(0, subtotalPiasters - discountPiasters);
+  const afterDiscountPiasters = Math.max(0, subtotalPiasters - discountPiasters);
+  const serviceChargeEstimatePiasters =
+    kitchenMode && orderType === 'dine_in' ? Math.round((afterDiscountPiasters * 1200) / 10000) : 0;
+  const netTotalPiasters = afterDiscountPiasters + serviceChargeEstimatePiasters;
   const tenderedPiasters =
     cashTenderedEgp.trim() !== '' ? parseEgpToPiasters(cashTenderedEgp) : netTotalPiasters;
   const changePiasters =
@@ -470,6 +473,8 @@ export function PosPage(props: {
       }
 
       // 5. Pay & Complete -> triggers automatic stock deduction + COGS + Revenue/VAT GL posting!
+      const effectiveCashTendered =
+        cashTenderedEgp.trim() !== '' ? tenderedPiasters : latestTotal;
       await callKernelAction({
         action: 'pos.order.payAndComplete',
         payload: {
@@ -478,8 +483,9 @@ export function PosPage(props: {
             {
               payment_method: paymentMethod,
               amount_piasters: latestTotal,
-              cash_tendered_piasters: paymentMethod === 'cash' ? tenderedPiasters : undefined,
-              change_piasters: paymentMethod === 'cash' ? Math.max(0, tenderedPiasters - latestTotal) : 0,
+              cash_tendered_piasters: paymentMethod === 'cash' ? effectiveCashTendered : undefined,
+              change_piasters:
+                paymentMethod === 'cash' ? Math.max(0, effectiveCashTendered - latestTotal) : 0,
             },
           ],
         },
@@ -504,8 +510,8 @@ export function PosPage(props: {
         discount: discountPiasters,
         total: latestTotal,
         paymentMethod,
-        tendered: paymentMethod === 'cash' ? tenderedPiasters : latestTotal,
-        change: paymentMethod === 'cash' ? Math.max(0, tenderedPiasters - latestTotal) : 0,
+        tendered: paymentMethod === 'cash' ? effectiveCashTendered : latestTotal,
+        change: paymentMethod === 'cash' ? Math.max(0, effectiveCashTendered - latestTotal) : 0,
       });
 
       setCart([]);
@@ -983,6 +989,14 @@ export function PosPage(props: {
                   -{formatEgp(discountPiasters)}
                 </span>
               </div>
+              {serviceChargeEstimatePiasters > 0 ? (
+                <div className="flex justify-between text-slate-600">
+                  <span>تقدير خدمة الصالة (12%)</span>
+                  <span className="font-semibold tabular-nums">
+                    +{formatEgp(serviceChargeEstimatePiasters)}
+                  </span>
+                </div>
+              ) : null}
               <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-extrabold text-slate-900">
                 <span>الإجمالي المطلوب (شامل 14% VAT)</span>
                 <span className="tabular-nums">{formatEgp(netTotalPiasters)}</span>

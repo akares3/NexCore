@@ -23,6 +23,21 @@ export interface AuthUser {
   max_order_discount_bps: number;
 }
 
+export interface PublicLoginUser {
+  id: string;
+  name: string;
+  role_code: string;
+  role_name: string;
+  branch_id: string | null;
+}
+
+export interface PublicLoginInfo {
+  organization: { name: string };
+  data_mode: 'demo' | 'fresh';
+  active_branch_id: string;
+  users: PublicLoginUser[];
+}
+
 export interface BranchRecord {
   id: string;
   code: string;
@@ -141,9 +156,9 @@ export interface ProposalRecord {
   summary_ar: string;
   status: 'pending_approval' | 'executed' | 'rejected' | 'failed';
   created_at: string;
-  reviewed_by_user_id: string | null;
-  reviewed_at: string | null;
-  rejection_reason: string | null;
+  decided_at: string | null;
+  decided_by_user_id: string | null;
+  decision_reason: string | null;
   executed_audit_id: string | null;
 }
 
@@ -242,7 +257,16 @@ export interface BootstrapData {
   expense_categories: ExpenseCategoryRecord[];
   accounts: AccountRecord[];
   plugins: PluginRuntimeStatus[];
-  ui_slots: Array<{ slot_id: string; route?: string; label_ar: string; brand_name: string }>;
+  ui_slots: Array<{
+    slot_id: string;
+    kind?: string;
+    route?: string;
+    label_ar: string;
+    label_en?: string;
+    brand_name: string;
+    plugin_id?: string;
+    order?: number;
+  }>;
   active_preset: VerticalPreset;
   transfers: StockTransferRecord[];
   proposals: ProposalRecord[];

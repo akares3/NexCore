@@ -1,5 +1,6 @@
+import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { executeRegisteredAction } from '@nexcore/core';
+import { defineAction, executeRegisteredAction } from '@nexcore/core';
 import type {
   NexCorePluginManifest,
   PluginRuntimeStatus,
@@ -236,6 +237,82 @@ export interface PluginToggleActorOptions {
   idempotencyKeyPrefix?: string;
 }
 
+export interface PluginToggleInput {
+  branch_id: string;
+  plugin_id: string;
+  is_enabled: 0 | 1;
+  config_json: string;
+}
+
+export interface PluginToggleOutput {
+  branch_id: string;
+  plugin_id: string;
+  is_enabled: 0 | 1;
+  updated_at: string;
+}
+
+export const corePluginToggleAction = defineAction<PluginToggleInput, PluginToggleOutput>({
+  name: 'core.plugin.toggle',
+  module: 'core',
+  permissionCode: 'core.module.manage',
+  description: 'Audited plugin enable/disable toggle persisted per branch.',
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'plugin_state',
+  validate(raw) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw new Error('core.plugin.toggle input must be an object');
+    }
+    const obj = raw as Record<string, unknown>;
+    const branchId = typeof obj['branch_id'] === 'string' ? obj['branch_id'].trim() : '';
+    const pluginId = typeof obj['plugin_id'] === 'string' ? obj['plugin_id'].trim() : '';
+    if (!branchId || !pluginId) {
+      throw new Error('core.plugin.toggle requires non-empty branch_id and plugin_id');
+    }
+    const rawEnabled = obj['is_enabled'];
+    const isEnabled: 0 | 1 =
+      rawEnabled === 1 || rawEnabled === true || rawEnabled === '1' ? 1 : 0;
+    const configJson =
+      typeof obj['config_json'] === 'string' && obj['config_json'].trim()
+        ? obj['config_json']
+        : '{}';
+    return {
+      branch_id: branchId,
+      plugin_id: pluginId,
+      is_enabled: isEnabled,
+      config_json: configJson,
+    };
+  },
+  getEntityId(input) {
+    return `${input.branch_id}:${input.plugin_id}`;
+  },
+  handler(ctx, input) {
+    const nowIso = new Date().toISOString();
+    const parsedConfig = JSON.parse(input.config_json) as Record<string, unknown>;
+    const statePayload: StoredPluginState = {
+      is_enabled: input.is_enabled === 1,
+      config: parsedConfig,
+    };
+    ctx.db
+      .prepare(
+        `INSERT INTO settings (key, branch_id, value_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(key, branch_id) DO UPDATE
+           SET value_json = excluded.value_json,
+               updated_at = excluded.updated_at`,
+      )
+      .run(`plugin_state:${input.plugin_id}`, input.branch_id, JSON.stringify(statePayload), nowIso);
+
+    return {
+      branch_id: input.branch_id,
+      plugin_id: input.plugin_id,
+      is_enabled: input.is_enabled,
+      updated_at: nowIso,
+    };
+  },
+});
+
 /**
  * Central Plugin Harness managing NexSolutions vertical plugins over the protected NexCore Kernel.
  */
@@ -326,7 +403,25 @@ export class NexCorePluginHarness {
           );
         }
       }
+    } else {
+      const activeDependents = this.listPlugins(db, branchId)
+        .filter(
+          (p) =>
+            p.is_enabled &&
+            p.manifest.id !== pluginId &&
+            p.manifest.requires.includes(pluginId),
+        )
+        .map((p) => p.manifest.id);
+
+      if (activeDependents.length > 0) {
+        throw new Error(
+          `PLUGIN_HAS_ACTIVE_DEPENDENTS: cannot disable '${pluginId}' while dependent plugin(s) are enabled: ${activeDependents.join(', ')}`,
+        );
+      }
     }
+
+    const opNonce = crypto.randomUUID();
+    const prefix = actor.idempotencyKeyPrefix ?? 'plugin_toggle';
 
     if (manifest.kernel_module) {
       executeRegisteredAction(
@@ -342,27 +437,34 @@ export class NexCorePluginHarness {
           actorType: 'user',
           actorId: actor.actorId,
           deviceId: actor.deviceId,
-          idempotencyKey: `${actor.idempotencyKeyPrefix ?? 'plugin_toggle'}:${branchId}:${pluginId}:${enabled ? '1' : '0'}:${Date.now()}`,
+          idempotencyKey: `${prefix}:mod:${branchId}:${pluginId}:${enabled ? '1' : '0'}:${opNonce}`,
         },
       );
     }
 
-    const nowIso = new Date().toISOString();
-    const statePayload: StoredPluginState = { is_enabled: enabled, config };
-    db.prepare(
-      `INSERT INTO settings (key, branch_id, value_json, updated_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(key, branch_id) DO UPDATE
-         SET value_json = excluded.value_json,
-             updated_at = excluded.updated_at`,
-    ).run(`plugin_state:${pluginId}`, branchId, JSON.stringify(statePayload), nowIso);
+    const pluginToggleRes = executeRegisteredAction(
+      'core.plugin.toggle',
+      {
+        branch_id: branchId,
+        plugin_id: pluginId,
+        is_enabled: enabled ? 1 : 0,
+        config_json: JSON.stringify(config),
+      },
+      {
+        db,
+        actorType: 'user',
+        actorId: actor.actorId,
+        deviceId: actor.deviceId,
+        idempotencyKey: `${prefix}:plg:${branchId}:${pluginId}:${enabled ? '1' : '0'}:${opNonce}`,
+      },
+    ).data as PluginToggleOutput;
 
     return {
       manifest,
       branch_id: branchId,
       is_enabled: enabled,
       config,
-      updated_at: nowIso,
+      updated_at: pluginToggleRes.updated_at,
     };
   }
 

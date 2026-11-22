@@ -1,0 +1,38 @@
+flowchart TD
+  WebShell["Web Shell (12 React Screens + PluginErrorBoundary)"] --> AuthGate["HttpOnly Session Auth + RBAC + Blind Close Mask"]
+  AuthGate --> PluginRuntime["Everything-is-a-Plugin Runtime (Context, inject, effect(), Hooks, CapabilitySeams) + Proposal Gate"]
+  PluginRuntime --> ActionLayer["Atomic POS/Inventory/CRM defineActions + Multiline Boundary Guard"]
+  ActionLayer --> Kernel["61-Table SQLite Kernel + Stock-vs-GL Parity"]
+
+  subgraph SecurityLayer["Web Shell Security & Session Plane"]
+    AuthGate
+    SessionStore["session-store.ts (Cookie nexcore_sid, 401/403, 1MB Cap, PIN Lockout & Reset Wipe)"]
+    Day1["Day-1 Blank Company ('fresh' Mode Persistence Across Restart)"]
+    AuthGate --> SessionStore
+    WebShell --> Day1
+  end
+
+  subgraph RuntimeLayer["Plugin Harness & Governance Plane"]
+    PluginRuntime
+    DepGuard["Reverse-Dependency Disable Block & ui_slots Isolation"]
+    BoundaryLint["boundary-guard.ts + scripts/lint-plugin-boundaries.mjs"]
+    PluginRuntime --> DepGuard
+    PluginRuntime --> BoundaryLint
+  end
+
+  subgraph FinancialLayer["ERPNext-Aligned Financial & Stock Parity"]
+    ActionLayer
+    Transfer["transfer.confirmReceive (Unknown Item Reject + Shrinkage GL DR/CR)"]
+    Purchase["inventory.purchase.recordWithGl / settleWithGl (Closed-Period Rollback)"]
+    Pricing["Retail Price Lock + Single Modifier Math + Ex-VAT/Recipe Cost Guards"]
+    CRM["Unified NexCRM VIP + DB-Scoped Phone HMAC + Full-Digest stock-sync"]
+    ActionLayer --> Transfer
+    ActionLayer --> Purchase
+    ActionLayer --> Pricing
+    ActionLayer --> CRM
+  end
+
+  Transfer --> Kernel
+  Purchase --> Kernel
+  Pricing --> Kernel
+  CRM --> Kernel

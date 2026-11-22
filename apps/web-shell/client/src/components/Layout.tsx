@@ -21,6 +21,7 @@ import type { AuthUser, BootstrapData, NavRoute } from '../lib/types';
 interface NavGroup {
   title: string;
   items: Array<{
+    key: string;
     route: NavRoute;
     label: string;
     icon: ReactNode;
@@ -28,6 +29,17 @@ interface NavGroup {
     hidden?: boolean;
   }>;
 }
+
+const SLOT_ROUTE_TO_NAV: Record<string, NavRoute> = {
+  '/pos': 'pos',
+  '/shifts': 'shifts',
+  '/kds': 'kds',
+  '/stock': 'stock',
+  '/customers': 'customers',
+  '/accounting': 'accounting',
+  '/owner': 'dashboard',
+  '/pilot': 'settings',
+};
 
 export function AppLayout(props: {
   bootstrap: BootstrapData;
@@ -40,9 +52,24 @@ export function AppLayout(props: {
 }): JSX.Element {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const kitchenEnabled =
-    props.bootstrap.plugins.find((p) => p.manifest.id === 'nexcore.plugin.nexkitchen')
-      ?.is_enabled ?? false;
+  const slotByNavRoute = new Map<
+    NavRoute,
+    { slot_id: string; route?: string; label_ar: string; brand_name: string }
+  >();
+  for (const slot of props.bootstrap.ui_slots) {
+    if (!slot.route) continue;
+    const mapped = SLOT_ROUTE_TO_NAV[slot.route];
+    if (mapped && !slotByNavRoute.has(mapped)) {
+      slotByNavRoute.set(mapped, slot);
+    }
+  }
+
+  const posSlot = slotByNavRoute.get('pos');
+  const shiftsSlot = slotByNavRoute.get('shifts');
+  const kdsSlot = slotByNavRoute.get('kds');
+  const stockSlot = slotByNavRoute.get('stock');
+  const customersSlot = slotByNavRoute.get('customers');
+  const accountingSlot = slotByNavRoute.get('accounting');
 
   const pendingProposals = props.bootstrap.proposals.filter(
     (p) => p.status === 'pending_approval',
@@ -54,6 +81,7 @@ export function AppLayout(props: {
       title: 'الرئيسية',
       items: [
         {
+          key: 'dashboard',
           route: 'dashboard',
           label: 'لوحة التحكم والبداية',
           icon: <LayoutDashboard className="h-4 w-4" />,
@@ -64,26 +92,33 @@ export function AppLayout(props: {
       title: 'المبيعات والكاشير',
       items: [
         {
+          key: posSlot?.slot_id ?? 'pos',
           route: 'pos',
-          label: 'الكاشير (NexCash)',
+          label: posSlot ? `${posSlot.label_ar} (${posSlot.brand_name})` : 'الكاشير (NexCash)',
           icon: <ShoppingBag className="h-4 w-4" />,
+          hidden: !posSlot,
         },
         {
+          key: 'orders',
           route: 'orders',
           label: 'الفواتير والمرتجعات',
           icon: <FileText className="h-4 w-4" />,
+          hidden: !posSlot,
         },
         {
+          key: shiftsSlot?.slot_id ?? 'shifts',
           route: 'shifts',
-          label: 'الورديات والتقفيل',
+          label: shiftsSlot ? `${shiftsSlot.label_ar} والتقفيل` : 'الورديات والتقفيل',
           icon: <Clock className="h-4 w-4" />,
           badge: props.bootstrap.open_shift ? 'مفتوحة' : undefined,
+          hidden: !shiftsSlot,
         },
         {
+          key: kdsSlot?.slot_id ?? 'kds',
           route: 'kds',
-          label: 'شاشة المطبخ (KDS)',
+          label: kdsSlot ? kdsSlot.label_ar : 'شاشة المطبخ (KDS)',
           icon: <ChefHat className="h-4 w-4" />,
-          hidden: !kitchenEnabled,
+          hidden: !kdsSlot,
         },
       ],
     },
@@ -91,17 +126,21 @@ export function AppLayout(props: {
       title: 'المخزون والمشتريات',
       items: [
         {
+          key: 'catalog',
           route: 'catalog',
           label: 'المنتجات والتصنيفات',
           icon: <Package className="h-4 w-4" />,
         },
         {
+          key: stockSlot?.slot_id ?? 'stock',
           route: 'stock',
-          label: 'المخازن والتحويلات',
+          label: stockSlot ? stockSlot.label_ar : 'المخازن والتحويلات',
           icon: <Boxes className="h-4 w-4" />,
           badge: inTransitCount > 0 ? inTransitCount : undefined,
+          hidden: !stockSlot,
         },
         {
+          key: 'purchases',
           route: 'purchases',
           label: 'الموردين والمشتريات',
           icon: <Truck className="h-4 w-4" />,
@@ -112,14 +151,18 @@ export function AppLayout(props: {
       title: 'العملاء والمالية',
       items: [
         {
+          key: customersSlot?.slot_id ?? 'customers',
           route: 'customers',
-          label: 'العملاء والولاء',
+          label: customersSlot ? `${customersSlot.label_ar} (${customersSlot.brand_name})` : 'العملاء والولاء',
           icon: <Users className="h-4 w-4" />,
+          hidden: !customersSlot,
         },
         {
+          key: accountingSlot?.slot_id ?? 'accounting',
           route: 'accounting',
-          label: 'المحاسبة والضرائب',
+          label: accountingSlot ? `${accountingSlot.label_ar} (${accountingSlot.brand_name})` : 'المحاسبة والضرائب',
           icon: <BarChart3 className="h-4 w-4" />,
+          hidden: !accountingSlot,
         },
       ],
     },
@@ -127,6 +170,7 @@ export function AppLayout(props: {
       title: 'الإدارة والنظام',
       items: [
         {
+          key: 'settings',
           route: 'settings',
           label: 'الفروع والفريق والإضافات',
           icon: <Settings className="h-4 w-4" />,
@@ -190,7 +234,7 @@ export function AppLayout(props: {
                   const active = props.route === item.route;
                   return (
                     <button
-                      key={item.route}
+                      key={item.key}
                       type="button"
                       onClick={() => handleSelectNav(item.route)}
                       className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-right text-sm font-medium transition-colors ${

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { defineAction } from '@nexcore/core';
+import { postBalancedInventoryJournalEntry } from './gl-helper.js';
 
 function asRecord(raw: unknown, actionName: string): Record<string, unknown> {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -99,6 +100,7 @@ export interface StockTransferRecord {
   dispatched_at: string;
   received_by: string | null;
   received_at: string | null;
+  shortage_journal_entry_id?: string | null;
 }
 
 export interface TransferDispatchInput {
@@ -131,6 +133,7 @@ export interface TransferConfirmReceiveOutput {
   total_units_received: number;
   total_shortage_units: number;
   movement_ids: string[];
+  shortage_journal_entry_id: string | null;
 }
 
 export interface BranchMatrixInput {
@@ -277,11 +280,19 @@ export const inventoryTransferDispatchAction = defineAction<
     const nowIso = new Date().toISOString();
     const movementIds: string[] = [];
     const lines: TransferLineRecord[] = [];
+    const seenDispatchItems = new Set<string>();
     let totalDispatched = 0;
 
     for (let i = 0; i < input.items.length; i += 1) {
       const lineInput = input.items[i];
       if (!lineInput) continue;
+
+      if (seenDispatchItems.has(lineInput.item_id)) {
+        throw new Error(
+          `DUPLICATE_TRANSFER_ITEM: duplicate item_id '${lineInput.item_id}' in transfer dispatch`,
+        );
+      }
+      seenDispatchItems.add(lineInput.item_id);
 
       const item = ctx.db
         .prepare('SELECT id, avg_cost_milli_piasters FROM items WHERE id = ? AND is_active = 1')
@@ -438,9 +449,20 @@ export const inventoryTransferConfirmReceiveAction = defineAction<
       );
     }
 
+    const transferItemIds = new Set(transfer.items.map((line) => line.item_id));
     const receivedMap = new Map<string, number>();
     if (input.received_items) {
       for (const entry of input.received_items) {
+        if (!transferItemIds.has(entry.item_id)) {
+          throw new Error(
+            `UNKNOWN_TRANSFER_ITEM: item '${entry.item_id}' is not in transfer '${transfer.transfer_id}'`,
+          );
+        }
+        if (receivedMap.has(entry.item_id)) {
+          throw new Error(
+            `DUPLICATE_TRANSFER_ITEM: duplicate item_id '${entry.item_id}' in received_items`,
+          );
+        }
         receivedMap.set(entry.item_id, entry.received_quantity_base_units);
       }
     }
@@ -449,6 +471,7 @@ export const inventoryTransferConfirmReceiveAction = defineAction<
     const movementIds: string[] = [];
     let totalReceived = 0;
     let totalShortage = 0;
+    let totalShortageCostMilli = 0;
 
     const updatedItems: TransferLineRecord[] = transfer.items.map((line, idx) => {
       const receivedQty = receivedMap.has(line.item_id)
@@ -464,6 +487,7 @@ export const inventoryTransferConfirmReceiveAction = defineAction<
       const shortageQty = line.dispatched_quantity_base_units - receivedQty;
       totalReceived += receivedQty;
       totalShortage += shortageQty;
+      totalShortageCostMilli += shortageQty * line.unit_cost_milli_piasters;
 
       if (receivedQty > 0) {
         const movId = `mov_${crypto.randomUUID()}`;
@@ -507,6 +531,38 @@ export const inventoryTransferConfirmReceiveAction = defineAction<
       };
     });
 
+    const shortageCostPiasters = Math.round(totalShortageCostMilli / 1000);
+    let shortageJournalEntryId: string | null = null;
+    if (shortageCostPiasters > 0) {
+      const destWh = getWarehouseOrThrow(ctx.db, transfer.to_warehouse_id);
+      const je = postBalancedInventoryJournalEntry(ctx.db, {
+        branchId: destWh.branch_id,
+        entryDate: nowIso.slice(0, 10),
+        description: `عجز تحويل مخزني ${transfer.transfer_id}`,
+        referenceType: 'stock_transfer',
+        referenceId: transfer.transfer_id,
+        idempotencyKey: ctx.dryRun
+          ? `dry_trf_shortage_${ctx.idempotencyKey}`
+          : `trf_shortage_gl:${transfer.transfer_id}`,
+        createdBy: ctx.actorId,
+        lines: [
+          {
+            system_role: 'inventory_waste_adjustment',
+            debit_piasters: shortageCostPiasters,
+            credit_piasters: 0,
+            memo: `عجز استلام تحويل ${transfer.transfer_id}`,
+          },
+          {
+            system_role: 'inventory_asset',
+            debit_piasters: 0,
+            credit_piasters: shortageCostPiasters,
+            memo: `تخفيض أصل المخزون لعجز تحويل ${transfer.transfer_id}`,
+          },
+        ],
+      });
+      shortageJournalEntryId = je.journal_entry_id;
+    }
+
     const finalStatus: 'received' | 'received_with_variance' =
       totalShortage > 0 ? 'received_with_variance' : 'received';
 
@@ -517,6 +573,7 @@ export const inventoryTransferConfirmReceiveAction = defineAction<
       receive_notes: input.notes ?? null,
       received_by: ctx.actorId,
       received_at: nowIso,
+      shortage_journal_entry_id: shortageJournalEntryId,
     };
 
     ctx.db
@@ -535,6 +592,7 @@ export const inventoryTransferConfirmReceiveAction = defineAction<
       total_units_received: totalReceived,
       total_shortage_units: totalShortage,
       movement_ids: movementIds,
+      shortage_journal_entry_id: shortageJournalEntryId,
     };
   },
 });

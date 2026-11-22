@@ -76,3 +76,37 @@ export type {
   TransferLineRecord,
   WarehouseDescriptor,
 } from './actions/transfer-actions.js';
+export {
+  postBalancedInventoryJournalEntry,
+  resolvePeriodIdForInventoryEntry,
+} from './actions/gl-helper.js';
+export type {
+  InventoryJournalLineInput,
+  InventoryPostedJournalResult,
+  InventorySubledgerEntityType,
+} from './actions/gl-helper.js';
+export {
+  inventoryBranchSetupAction,
+  inventoryCategoryCreateAction,
+  inventoryItemUpdateAction,
+  inventoryPurchaseRecordWithGlAction,
+  inventoryPurchaseSettleWithGlAction,
+  inventoryWarehouseCreateAction,
+} from './actions/phase7-catalog-purchase-actions.js';
+export type {
+  BranchSetupInput,
+  BranchSetupOutput,
+  CategoryCreateInput,
+  CategoryCreateOutput,
+  ItemUpdateInput,
+  ItemUpdateOutput,
+  PurchaseRecordWithGlInput,
+  PurchaseRecordWithGlOutput,
+  PurchaseSettleWithGlInput,
+  PurchaseSettleWithGlOutput,
+  PurchaseSettlementAccountRole,
+  PurchaseWithGlLineInput,
+  UpdatedItemRecord,
+  WarehouseCreateInput,
+  WarehouseCreateOutput,
+} from './actions/phase7-catalog-purchase-actions.js';

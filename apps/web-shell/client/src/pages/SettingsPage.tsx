@@ -12,8 +12,8 @@ import {
   Warehouse,
 } from 'lucide-react';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
-import { Badge, Card, Drawer, PageHeader } from '../components/UiPrimitives';
-import { apiGet, apiPost, callKernelAction } from '../lib/api';
+import { Badge, Card, Drawer, Modal, PageHeader } from '../components/UiPrimitives';
+import { apiGet, apiPost, callKernelAction, resetSystemDatabase } from '../lib/api';
 import {
   BACKUP_TYPE_AR,
   PROPOSAL_STATUS_AR,
@@ -33,7 +33,7 @@ export function SettingsPage(props: {
   bootstrap: BootstrapData;
   user: AuthUser;
   onRefresh: () => Promise<void>;
-  onResetComplete: (nextBootstrap: BootstrapData, message: string) => void;
+  onResetComplete: (nextBootstrap: BootstrapData | null, message: string) => void;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
   const [tab, setTab] = useState<'branches' | 'staff' | 'plugins' | 'pilot' | 'backups'>('branches');
@@ -66,11 +66,15 @@ export function SettingsPage(props: {
 
   // Proposals
   const [pendingProposal, setPendingProposal] = useState<ProposalRecord | null>(null);
+  const [rejectingProposal, setRejectingProposal] = useState<ProposalRecord | null>(null);
+  const [rejectReason, setRejectReason] = useState<string>('مرفوض من المالك');
   const [proposalBusy, setProposalBusy] = useState<boolean>(false);
 
-  // Backups
+  // Backups & Owner-PIN Reset
   const [backups, setBackups] = useState<BackupLogRecord[]>([]);
   const [backupBusy, setBackupBusy] = useState<boolean>(false);
+  const [resetModalMode, setResetModalMode] = useState<'empty' | 'demo' | null>(null);
+  const [resetOwnerPin, setResetOwnerPin] = useState<string>('');
   const [resetBusy, setResetBusy] = useState<boolean>(false);
 
   const activeBranchId = props.bootstrap.active_branch_id;
@@ -228,19 +232,23 @@ export function SettingsPage(props: {
     }
   };
 
-  const handleReset = async (mode: 'empty' | 'demo'): Promise<void> => {
+  const handleReset = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!resetModalMode || !resetOwnerPin.trim()) return;
     setResetBusy(true);
     try {
-      const res = await apiPost<{
-        ok: boolean;
-        error?: string;
-        bootstrap: BootstrapData;
-      }>('/api/system/reset', { mode });
+      await resetSystemDatabase({
+        mode: resetModalMode,
+        ownerPin: resetOwnerPin.trim(),
+      });
+      const doneMode = resetModalMode;
+      setResetModalMode(null);
+      setResetOwnerPin('');
       props.onResetComplete(
-        res.bootstrap,
-        mode === 'empty'
-          ? 'تم إعادة ضبط النظام إلى شركة جديدة فاضية من الصفر.'
-          : 'تم إعادة تحميل بيانات كايرو ستوديو التجريبية.',
+        null,
+        doneMode === 'empty'
+          ? 'تم إعادة ضبط النظام إلى شركة جديدة فاضية من الصفر. سجّل الدخول مجدداً.'
+          : 'تم إعادة تحميل بيانات كايرو ستوديو التجريبية. سجّل الدخول مجدداً.',
       );
     } catch (err: unknown) {
       props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
@@ -262,6 +270,26 @@ export function SettingsPage(props: {
       });
       setPendingProposal(null);
       props.notify('success', 'تم اعتماد المقترح وتنفيذ الأمر.');
+      await props.onRefresh();
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setProposalBusy(false);
+    }
+  };
+
+  const handleRejectProposal = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!rejectingProposal) return;
+    setProposalBusy(true);
+    try {
+      await apiPost('/api/proposals/reject', {
+        proposal_id: rejectingProposal.proposal_id,
+        reason: rejectReason.trim() || 'تم الرفض من المالك',
+      });
+      setRejectingProposal(null);
+      setRejectReason('مرفوض من المالك');
+      props.notify('info', 'تم رفض المقترح وتسجيل القرار في سجل التدقيق.');
       await props.onRefresh();
     } catch (err: unknown) {
       props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
@@ -548,16 +576,45 @@ export function SettingsPage(props: {
                   </div>
                   <p className="font-semibold text-slate-800">{p.summary_ar}</p>
                   {p.status === 'pending_approval' ? (
-                    <div className="mt-3">
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => setPendingProposal(p)}
-                        className="rounded-lg bg-indigo-600 px-3 py-1.5 font-bold text-white"
+                        className="rounded-lg bg-indigo-600 px-3 py-1.5 font-bold text-white hover:bg-indigo-700"
                       >
                         اعتماد بـ PIN وتنفيذ
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRejectReason('مرفوض من المالك');
+                          setRejectingProposal(p);
+                        }}
+                        className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 font-bold text-rose-700 hover:bg-rose-100"
+                      >
+                        رفض المقترح
+                      </button>
                     </div>
-                  ) : null}
+                  ) : (
+                    <div className="mt-2.5 space-y-1 rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                      <div>
+                        <span className="font-semibold">تاريخ القرار: </span>
+                        <span>{formatDateTime(p.decided_at)}</span>
+                      </div>
+                      {p.decided_by_user_id ? (
+                        <div>
+                          <span className="font-semibold">المعتمد/المراجع: </span>
+                          <span className="tabular-nums">{p.decided_by_user_id}</span>
+                        </div>
+                      ) : null}
+                      {p.decision_reason ? (
+                        <div>
+                          <span className="font-semibold">السبب: </span>
+                          <span>{p.decision_reason}</span>
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -641,7 +698,10 @@ export function SettingsPage(props: {
                 <button
                   type="button"
                   disabled={resetBusy}
-                  onClick={() => void handleReset('empty')}
+                  onClick={() => {
+                    setResetOwnerPin('');
+                    setResetModalMode('empty');
+                  }}
                   className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50"
                 >
                   بدء شركة فاضية من الصفر
@@ -649,7 +709,10 @@ export function SettingsPage(props: {
                 <button
                   type="button"
                   disabled={resetBusy}
-                  onClick={() => void handleReset('demo')}
+                  onClick={() => {
+                    setResetOwnerPin('');
+                    setResetModalMode('demo');
+                  }}
                   className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${resetBusy ? 'animate-spin' : ''}`} />
@@ -892,6 +955,108 @@ export function SettingsPage(props: {
         onCancel={() => setPendingProposal(null)}
         onConfirm={handleApproveProposal}
       />
+
+      <Modal
+        open={rejectingProposal !== null}
+        title="رفض مقترح NexPilot"
+        onClose={() => setRejectingProposal(null)}
+      >
+        <form
+          onSubmit={(e) => {
+            void handleRejectProposal(e);
+          }}
+          className="space-y-4 text-xs"
+        >
+          <p className="rounded-lg bg-slate-50 p-3 font-medium text-slate-700">
+            {rejectingProposal?.summary_ar}
+          </p>
+          <div>
+            <label className="mb-1 block font-semibold text-slate-700">سبب الرفض</label>
+            <input
+              type="text"
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="اكتب سبب رفض المقترح..."
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setRejectingProposal(null)}
+              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700"
+            >
+              إلغاء
+            </button>
+            <button
+              type="submit"
+              disabled={proposalBusy}
+              className="rounded-lg bg-rose-600 px-4 py-2 font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+            >
+              {proposalBusy ? 'جاري الحفظ...' : 'تأكيد الرفض'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={resetModalMode !== null}
+        title={
+          resetModalMode === 'empty'
+            ? 'تأكيد بدء شركة جديدة من الصفر'
+            : 'تأكيد تحميل بيانات العرض التجريبية'
+        }
+        onClose={() => {
+          setResetModalMode(null);
+          setResetOwnerPin('');
+        }}
+      >
+        <form
+          onSubmit={(e) => {
+            void handleReset(e);
+          }}
+          className="space-y-4 text-xs"
+        >
+          <p className="leading-relaxed text-slate-600">
+            هذا الإجراء يعيد تهيئة قاعدة البيانات بالكامل وينهي كل الجلسات النشطة. أدخل رقم الـ PIN الخاص بالمالك للتأكيد.
+          </p>
+          <div>
+            <label className="mb-1 block font-semibold text-slate-700">
+              الرقم السري للمالك (Owner PIN)
+            </label>
+            <input
+              type="password"
+              inputMode="numeric"
+              autoFocus
+              value={resetOwnerPin}
+              onChange={(e) => setResetOwnerPin(e.target.value)}
+              placeholder="••••"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-center text-lg font-bold tracking-[0.35em] tabular-nums"
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setResetModalMode(null);
+                setResetOwnerPin('');
+              }}
+              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700"
+            >
+              إلغاء
+            </button>
+            <button
+              type="submit"
+              disabled={resetBusy || !resetOwnerPin.trim()}
+              className="rounded-lg bg-rose-600 px-4 py-2 font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+            >
+              {resetBusy ? 'جاري التنفيذ...' : 'تأكيد إعادة الضبط'}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

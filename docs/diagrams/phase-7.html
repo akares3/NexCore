@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexCore ERP — Phase 7 Interactive Architecture &amp; Security Explainer</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --bg-elevated: #111827;
+      --card: #1e293b;
+      --card-hover: #263449;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --ok: #34d399;
+      --ok-soft: rgba(52, 211, 153, 0.14);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.14);
+      --danger: #f87171;
+      --danger-soft: rgba(248, 113, 113, 0.14);
+      --purple: #a78bfa;
+      --shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+    }
+
+    html[data-theme="light"] {
+      --bg: #f8fafc;
+      --bg-elevated: #ffffff;
+      --card: #ffffff;
+      --card-hover: #f1f5f9;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #0284c7;
+      --accent-soft: rgba(2, 132, 199, 0.1);
+      --ok: #059669;
+      --ok-soft: rgba(5, 150, 105, 0.1);
+      --warn: #d97706;
+      --warn-soft: rgba(217, 119, 6, 0.1);
+      --danger: #dc2626;
+      --danger-soft: rgba(220, 38, 38, 0.1);
+      --purple: #7c3aed;
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 1.5rem;
+      font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    .container {
+      max-width: 1220px;
+      margin: 0 auto;
+    }
+
+    header.topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 1.25rem 1.5rem;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: var(--shadow);
+      margin-bottom: 1.5rem;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 1.35rem;
+      letter-spacing: -0.01em;
+    }
+
+    .brand p {
+      margin: 0.3rem 0 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    .controls {
+      display: flex;
+      gap: 0.65rem;
+      align-items: center;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      padding: 0.55rem 0.95rem;
+      border-radius: 9px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn:hover {
+      background: var(--card-hover);
+      border-color: var(--accent);
+    }
+
+    .btn:active {
+      transform: translateY(1px);
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-top: 0.65rem;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.22rem 0.65rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .badge.ok { background: var(--ok-soft); color: var(--ok); }
+    .badge.warn { background: var(--warn-soft); color: var(--warn); }
+
+    .grid-main {
+      display: grid;
+      grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr);
+      gap: 1.25rem;
+      margin-bottom: 1.5rem;
+    }
+
+    @media (max-width: 960px) {
+      .grid-main { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.25rem;
+      box-shadow: var(--shadow);
+    }
+
+    .card h2 {
+      margin: 0 0 0.75rem;
+      font-size: 1.08rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .hint {
+      font-size: 0.82rem;
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    .svg-wrap {
+      width: 100%;
+      overflow-x: auto;
+      direction: ltr;
+    }
+
+    svg {
+      width: 100%;
+      min-width: 640px;
+      height: auto;
+      display: block;
+    }
+
+    .node-group {
+      cursor: pointer;
+      outline: none;
+    }
+
+    .node-group rect.node-box {
+      transition: stroke-width 0.15s ease, filter 0.15s ease;
+    }
+
+    .node-group:hover rect.node-box,
+    .node-group:focus-visible rect.node-box {
+      filter: brightness(1.12);
+      stroke-width: 3;
+    }
+
+    .node-group.active rect.node-box {
+      stroke-width: 3.5;
+      filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.45));
+    }
+
+    .detail-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 0.9rem;
+    }
+
+    .detail-header {
+      padding-bottom: 0.75rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .detail-tag {
+      display: inline-block;
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 0.2rem 0.55rem;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      margin-bottom: 0.45rem;
+    }
+
+    .detail-title {
+      margin: 0;
+      font-size: 1.12rem;
+    }
+
+    .detail-sub {
+      margin: 0.25rem 0 0;
+      font-size: 0.86rem;
+      color: var(--muted);
+      direction: ltr;
+      text-align: right;
+    }
+
+    .detail-section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.85rem 1rem;
+    }
+
+    .detail-section h3 {
+      margin: 0 0 0.4rem;
+      font-size: 0.9rem;
+      color: var(--accent);
+    }
+
+    .detail-section p {
+      margin: 0;
+      font-size: 0.9rem;
+    }
+
+    .detail-section ul {
+      margin: 0.3rem 0 0;
+      padding-right: 1.2rem;
+      font-size: 0.86rem;
+    }
+
+    .detail-section li + li {
+      margin-top: 0.25rem;
+    }
+
+    .ltr-code {
+      direction: ltr;
+      unicode-bidi: isolate;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.82rem;
+      background: var(--accent-soft);
+      padding: 0.1rem 0.35rem;
+      border-radius: 4px;
+    }
+
+    .remediation-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 1rem;
+    }
+
+    .rem-item {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.95rem 1rem;
+    }
+
+    .rem-item header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.45rem;
+    }
+
+    .sev {
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 0.15rem 0.5rem;
+      border-radius: 6px;
+    }
+
+    .sev.p0 { background: var(--danger-soft); color: var(--danger); }
+    .sev.p1 { background: var(--warn-soft); color: var(--warn); }
+    .sev.ok { background: var(--ok-soft); color: var(--ok); }
+
+    .rem-item h3 {
+      margin: 0;
+      font-size: 0.94rem;
+    }
+
+    .rem-item p {
+      margin: 0;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+
+    @media print {
+      body {
+        background: #ffffff !important;
+        color: #000000 !important;
+        padding: 0.4in;
+      }
+      .controls { display: none !important; }
+      .card, header.topbar, .detail-section, .rem-item {
+        box-shadow: none !important;
+        border-color: #cbd5e1 !important;
+        background: #ffffff !important;
+        color: #000000 !important;
+        break-inside: avoid;
+      }
+      .grid-main { grid-template-columns: 1fr; }
+      .muted, .hint, .detail-sub, .rem-item p { color: #334155 !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="brand">
+        <h1>NexCore ERP — معمارية المرحلة 7 (التأمين الشامل والتطابق المالي ونظام الإضافات)</h1>
+        <p>Phase 7 Architecture: Hardened Web Shell, Everything-is-a-Plugin Runtime &amp; Stock-vs-GL Parity (100% Offline)</p>
+        <div class="badge-row">
+          <span class="badge ok">P7-T01 .. P7-T06 Gate</span>
+          <span class="badge">HttpOnly Session + RBAC + Blind Close</span>
+          <span class="badge warn">ERPNext Clean-Room Parity</span>
+          <span class="badge">deepseek-harness Cordis Pattern</span>
+        </div>
+      </div>
+      <div class="controls">
+        <button type="button" class="btn" id="themeToggle" aria-label="تبديل الوضع الليلي والنهاري">الوضع النهاري / Light</button>
+        <button type="button" class="btn" id="printBtn" aria-label="طباعة أو حفظ PDF">طباعة / PDF</button>
+      </div>
+    </header>
+
+    <div class="grid-main">
+      <section class="card" aria-label="Architecture Diagram">
+        <h2>
+          <span>المخطط التفاعلي للطبقات (اضغط على أي طبقة للتفاصيل)</span>
+          <span class="hint">Interactive SVG — Zero External CDN</span>
+        </h2>
+        <div class="svg-wrap">
+          <svg viewBox="0 0 760 560" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="NexCore Phase 7 Layered Architecture">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+              </marker>
+            </defs>
+
+            <!-- Layer 1: Web Shell -->
+            <g class="node-group active" data-node="webshell" tabindex="0" role="button" aria-label="Web Shell React 12 Screens">
+              <rect class="node-box" x="30" y="18" width="700" height="82" rx="10" fill="#172554" stroke="#60a5fa" stroke-width="2" />
+              <text x="380" y="45" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="700">1. Web Shell (12 React RTL Screens + PluginErrorBoundary)</text>
+              <text x="380" y="66" text-anchor="middle" fill="#bfdbfe" font-size="11.5">POS / KDS / Orders / Shifts / Catalog / Stock / Purchases / Customers / Accounting / Settings</text>
+              <text x="380" y="84" text-anchor="middle" fill="#93c5fd" font-size="11">Offline Vite Bundle • Live ui_slots Isolation • Retail &lt;-&gt; Cafe Preset Switch • Day-1 Fresh Mode</text>
+            </g>
+
+            <!-- Arrow 1 -> 2 -->
+            <line x1="380" y1="100" x2="380" y2="124" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arrow)" />
+
+            <!-- Layer 2: Auth & RBAC -->
+            <g class="node-group" data-node="auth" tabindex="0" role="button" aria-label="HttpOnly Session Auth RBAC Blind Close">
+              <rect class="node-box" x="30" y="126" width="700" height="84" rx="10" fill="#3f1d2b" stroke="#f472b6" stroke-width="2" />
+              <text x="380" y="153" text-anchor="middle" fill="#fdf2f8" font-size="14" font-weight="700">2. HttpOnly Session Auth + RBAC + Blind Close Mask</text>
+              <text x="380" y="174" text-anchor="middle" fill="#fbcfe8" font-size="11.5">session-store.ts (Cookie: nexcore_sid; HttpOnly; SameSite=Lax) • 401 Unauth • 403 Cashier RBAC</text>
+              <text x="380" y="193" text-anchor="middle" fill="#f9a8d4" font-size="11">Zero body.actor_id Trust • PIN Lockout (5/10/15) • Owner PIN Reset Wipes Sessions • 1MB Body Cap</text>
+            </g>
+
+            <!-- Arrow 2 -> 3 -->
+            <line x1="380" y1="210" x2="380" y2="234" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arrow)" />
+
+            <!-- Layer 3: Everything-is-a-Plugin -->
+            <g class="node-group" data-node="plugin" tabindex="0" role="button" aria-label="Everything-is-a-Plugin Runtime">
+              <rect class="node-box" x="30" y="236" width="700" height="86" rx="10" fill="#1e1b4b" stroke="#a78bfa" stroke-width="2" />
+              <text x="380" y="263" text-anchor="middle" fill="#f5f3ff" font-size="14" font-weight="700">3. Everything-is-a-Plugin Runtime + Proposal Gate</text>
+              <text x="380" y="284" text-anchor="middle" fill="#ddd6fe" font-size="11.5">NexCorePluginRuntime (ctx.provide/get, inject ordering, ctx.effect() disposers, emit/waterfall/bail)</text>
+              <text x="380" y="303" text-anchor="middle" fill="#c4b5fd" font-size="11">CapabilitySeams • Reverse-Dependency Disable Block • RBAC/PIN Dry-Run Proposal Gate (Approve + Reject)</text>
+            </g>
+
+            <!-- Arrow 3 -> 4 -->
+            <line x1="380" y1="322" x2="380" y2="346" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arrow)" />
+
+            <!-- Layer 4: Atomic defineActions + Boundary Guard -->
+            <g class="node-group" data-node="actions" tabindex="0" role="button" aria-label="Atomic defineActions and Boundary Guard">
+              <rect class="node-box" x="30" y="348" width="700" height="90" rx="10" fill="#064e3b" stroke="#34d399" stroke-width="2" />
+              <text x="380" y="375" text-anchor="middle" fill="#ecfdf5" font-size="14" font-weight="700">4. Atomic POS / Inventory / CRM defineActions + Multiline Boundary Guard</text>
+              <text x="380" y="396" text-anchor="middle" fill="#a7f3d0" font-size="11.5">transfer.confirmReceive (Shrinkage GL) • inventory.purchase.recordWithGl / settleWithGl • Audited Catalog</text>
+              <text x="380" y="415" text-anchor="middle" fill="#6ee7b7" font-size="11">Single Modifier Math &amp; Ex-VAT/Recipe Cost Guards • Unified NexCRM VIP + DB HMAC • Full-Hash stock-sync</text>
+              <text x="380" y="431" text-anchor="middle" fill="#a7f3d0" font-size="10.5">Multiline SQL boundary-guard.ts + scripts/lint-plugin-boundaries.mjs</text>
+            </g>
+
+            <!-- Arrow 4 -> 5 -->
+            <line x1="380" y1="438" x2="380" y2="462" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arrow)" />
+
+            <!-- Layer 5: SQLite Kernel -->
+            <g class="node-group" data-node="kernel" tabindex="0" role="button" aria-label="61-Table SQLite Kernel">
+              <rect class="node-box" x="30" y="464" width="700" height="78" rx="10" fill="#0f293d" stroke="#38bdf8" stroke-width="2" />
+              <text x="380" y="492" text-anchor="middle" fill="#f0f9ff" font-size="14" font-weight="700">5. 61-Table SQLite Kernel + Stock-vs-GL Parity</text>
+              <text x="380" y="512" text-anchor="middle" fill="#bae6fd" font-size="11.5">16 Append-Only &amp; Closed-Period Triggers • 35 Accounts • 7 Roles • 66 Permissions • AES-256 Backup &amp; XLSX/CSV</text>
+              <text x="380" y="529" text-anchor="middle" fill="#7dd3fc" font-size="11">Strict Integer Piaster / Milli-Piaster Truth • Immutable audit_logs • Signed Gate: phase-7-accepted</text>
+            </g>
+          </svg>
+        </div>
+      </section>
+
+      <aside class="card detail-panel" id="detailPanel" aria-live="polite">
+        <div class="detail-header">
+          <span class="detail-tag" id="detailTag">Layer 1 — Web Shell</span>
+          <h2 class="detail-title" id="detailTitle">واجهة التشغيل العربية المعزولة (12 شاشة أوفلاين)</h2>
+          <p class="detail-sub" id="detailSub">apps/web-shell/client/src/* + Layout.tsx + PluginErrorBoundary.tsx</p>
+        </div>
+
+        <div class="detail-section">
+          <h3>منظور البيزنس والأمان (للمؤسس)</h3>
+          <p id="detailAr">
+            الكاشير والمدير يشتغلون على 12 شاشة عربية سريعة من غير إنترنت، ولو أي إضافة (Plugin) علّقت أثناء الرسم، إطار الحماية بيعزلها فوراً عشان شاشة البيع (POS) ما تقفش أبداً. وبيانات المحل اللي بدأ من الصفر (Day-1 Blank Company) بتفضل محفوظة بعد إعادة التشغيل.
+          </p>
+        </div>
+
+        <div class="detail-section">
+          <h3>Technical Controls &amp; Verification</h3>
+          <ul id="detailList">
+            <li>Offline React/Vite RTL bundle served directly by <span class="ltr-code">apps/web-shell/src/server.ts</span>.</li>
+            <li>Live <span class="ltr-code">bootstrap.ui_slots</span> rendered inside <span class="ltr-code">PluginErrorBoundary</span> in <span class="ltr-code">Layout.tsx</span>.</li>
+            <li>Dine-in 12% service charge accurately reflected in <span class="ltr-code">PosPage.tsx</span> totals; <span class="ltr-code">Retail &lt;-&gt; Cafe</span> preset switching verified.</li>
+            <li><span class="ltr-code">demo-seed.ts</span> preserves <span class="ltr-code">'fresh'</span> Day-1 Blank Company databases across restarts.</li>
+          </ul>
+        </div>
+      </aside>
+    </div>
+
+    <section class="card">
+      <h2>
+        <span>ملخص معالجة الثغرات والأعطال في المرحلة 7 (`P0` / `P1` Remediations)</span>
+        <span class="hint">Verified by P7-T01 .. P7-T06</span>
+      </h2>
+      <div class="remediation-grid">
+        <article class="rem-item">
+          <header>
+            <h3>جلسات دخول مشفّرة ومنع الانتحال</h3>
+            <span class="sev p0">P0 Security</span>
+          </header>
+          <p>استبدال الثقة العمياء في <span class="ltr-code">actor_id</span> بجلسات <span class="ltr-code">HttpOnly Cookie</span> على السيرفر، مع رفض أي طلب بدون دخول بـ <span class="ltr-code">401</span> والحفاظ على قفل الـ <span class="ltr-code">PIN</span> التدريجي (5/10/15).</p>
+        </article>
+
+        <article class="rem-item">
+          <header>
+            <h3>صلاحيات الأدوار والتقفيل الأعمى</h3>
+            <span class="sev p0">P0 RBAC / Blind Close</span>
+          </header>
+          <p>منع الكاشير من المحاسبة والمشتريات والنسخ الاحتياطي وتعديل الكتالوج (<span class="ltr-code">403</span>)، وإخفاء أرقام العجز والمتوقع أثناء التقفيل الأعمى، وقصر تصفير النظام على <span class="ltr-code">owner</span> بـ <span class="ltr-code">PIN</span> طازج ومسح كل الجلسات.</p>
+        </article>
+
+        <article class="rem-item">
+          <header>
+            <h3>تطابق المخزون مع الحسابات (GL)</h3>
+            <span class="sev p1">P1 Financial Parity</span>
+          </header>
+          <p>تسجيل قيد الهالك عند عجز التحويل بين الفروع، وقيد المشتريات والسداد في معاملة واحدة تتراجع لو الفترة مقفولة، وضبط حساب الإضافات والخصم تحت التكلفة للوصفات والتجزئة.</p>
+        </article>
+
+        <article class="rem-item">
+          <header>
+            <h3>بيئة إضافات آمنة وعزل SQL</h3>
+            <span class="sev ok">Architecture</span>
+          </header>
+          <p>تفعيل نواة <span class="ltr-code">Everything-is-a-Plugin</span> (تنظيف تلقائي عبر <span class="ltr-code">effect()</span> وترتيب اعتماديات <span class="ltr-code">inject</span>)، مع فاحص حدود SQL متعدد السطور وبوابة موافقة/رفض مقترحات <span class="ltr-code">NexPilot</span> بالـ <span class="ltr-code">PIN</span>.</p>
+        </article>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      var details = {
+        webshell: {
+          tag: "Layer 1 — Web Shell",
+          title: "واجهة التشغيل العربية المعزولة (12 شاشة أوفلاين)",
+          sub: "apps/web-shell/client/src/* + Layout.tsx + PluginErrorBoundary.tsx",
+          ar: "الكاشير والمدير يشتغلون على 12 شاشة عربية سريعة من غير إنترنت، ولو أي إضافة (Plugin) علّقت أثناء الرسم، إطار الحماية بيعزلها فوراً عشان شاشة البيع (POS) ما تقفش أبداً. وبيانات المحل اللي بدأ من الصفر (Day-1 Blank Company) بتفضل محفوظة بعد إعادة التشغيل.",
+          items: [
+            "Offline React/Vite RTL bundle served directly by apps/web-shell/src/server.ts.",
+            "Live bootstrap.ui_slots rendered inside PluginErrorBoundary in Layout.tsx.",
+            "Dine-in 12% service charge accurately reflected in PosPage.tsx; Retail <-> Cafe preset switching verified.",
+            "demo-seed.ts preserves 'fresh' Day-1 Blank Company databases across cli-start restarts."
+          ]
+        },
+        auth: {
+          tag: "Layer 2 — Auth, RBAC & Blind Close",
+          title: "بوابة الجلسات والصلاحيات وحماية التقفيل الأعمى",
+          sub: "apps/web-shell/src/session-store.ts + apps/web-shell/src/server.ts",
+          ar: "ممنوع أي جهاز يفتح شاشات الحسابات أو يغير الأسعار من غير دخول حقيقي برقم PIN، والكاشير ما يقدرش يشوف الفلوس المتوقعة في الدرج قبل ما يقفل الوردية (التقفيل الأعمى). وتصفير النظام محصور على المالك فقط برقم PIN جديد ويطرد كل الجلسات المفتوحة فوراً.",
+          items: [
+            "POST /api/auth/login issues Cookie: nexcore_sid=...; HttpOnly; SameSite=Lax; Path=/ via core.auth.verifyPin.",
+            "Every protected /api/* endpoint enforces 401 when unauthenticated; zero body.actor_id or user_owner_default fallback.",
+            "Cashier RBAC returns 403 on accounting/purchases/backups/catalog writes and masks expected_*/variance_* in /api/shifts.",
+            "POST /api/system/reset requires owner + fresh Argon2id PIN + wipes all sessions; 1MB JSON body cap (413) & sanitized Content-Disposition."
+          ]
+        },
+        plugin: {
+          tag: "Layer 3 — Everything-is-a-Plugin Runtime",
+          title: "نواة الإضافات القابلة للعكس وبوابة مقترحات الذكاء الاصطناعي",
+          sub: "packages/plugin-harness/src/{plugin-runtime,plugin-registry,proposal-gate}.ts",
+          ar: "كل إضافة أو ميزة جديدة تشتغل جوه صندوق منظم: لو اتقفلت بتسحب كل تعديلاتها بنظافة، وممنوع تقفل إضافة أساسية وفيه إضافة تانية معتمدة عليها. ومقترحات NexPilot لا تتنفذ أبداً لوحدها — لازم معاينة وتأكيد أو رفض مسجّل بـ PIN المدير أو المالك.",
+          items: [
+            "NexCorePluginRuntime (deepseek-harness MIT Cordis pattern): ctx.provide/get, inject ordering, ctx.effect() disposers.",
+            "Typed hook pipelines (emit, waterfall, bail) + explicit CapabilitySeams separating read/write access.",
+            "plugin-registry.ts blocks disabling a plugin depended upon by active plugins and audits lifecycle transitions.",
+            "proposal-gate.ts enforces RBAC + Argon2id PIN for approvals and records audited reasons on rejection."
+          ]
+        },
+        actions: {
+          tag: "Layer 4 — Atomic defineActions & Boundary Guard",
+          title: "أوامر ذرّية موحدة وتطابق تام مع ERPNext",
+          sub: "modules/{pos,inventory}/src/actions/* + boundary-guard.ts + scripts/lint-plugin-boundaries.mjs",
+          ar: "أي شراء بضاعة أو تحويل بين الفروع أو تعديل سعر يمر عبر أمر واحد محكم: لو المخزون اتسجل والقيد المحاسبي فشل (مثلاً لأن الشهر مقفول)، العملية كلها تتلغي بالكامل عشان الدفاتر ما تتلخبطش أبداً. وحسابات الخصم والوصفات محمية من البيع تحت التكلفة.",
+          items: [
+            "transfer.confirmReceive rejects unknown items and atomically posts shrinkage GL (DR inventory_waste_adjustment / CR inventory_asset).",
+            "inventory.purchase.recordWithGl & settleWithGl link journal_entry_id atomically and roll back on closed periods.",
+            "overrideItemPrice fixes modifier double-multiplication & compares ex-VAT unit price; recipe discounts check line_food_cost_milli_piasters.",
+            "Unified NexCRM VIP thresholds (>= 200,000 piasters or >= 5 orders), DB-scoped phone HMAC, full-hash stock-sync & multiline SQL lint."
+          ]
+        },
+        kernel: {
+          tag: "Layer 5 — 61-Table SQLite Kernel",
+          title: "قاعدة البيانات المحمية بالمحفزات والتقارير والتشفير",
+          sub: "packages/database/* + packages/core/* + acceptance/phase-7/run",
+          ar: "قلب النظام مبني على 61 جدول و16 Trigger بيمنعوا أي حذف أو تعديل خفي في قيود اليومية أو حركات المخزن. والنسخ الاحتياطي مشفر بـ AES-256 وتصدير الإكسل والـ CSV بيشتغل 100% بدون إنترنت.",
+          items: [
+            "61 tables, 16 triggers, 35 accounts, 7 roles, 66 permissions preserved identically to Master Plan v2.5 Appendix E.",
+            "Direct SQL writes from web-shell routes eliminated in favor of audited defineAction executions.",
+            "Real binary OOXML XLSX & CSV exports plus AES-256-GCM encrypted backup/restore verified in P7-T05.",
+            "Acceptance gate enforces verify-signoff --phase 6, pnpm verify, lint-forbidden.sh, lint-plugin-boundaries.mjs, and P7-T01..P7-T06."
+          ]
+        }
+      };
+
+      var tagEl = document.getElementById("detailTag");
+      var titleEl = document.getElementById("detailTitle");
+      var subEl = document.getElementById("detailSub");
+      var arEl = document.getElementById("detailAr");
+      var listEl = document.getElementById("detailList");
+      var groups = Array.prototype.slice.call(document.querySelectorAll(".node-group"));
+
+      function selectNode(key) {
+        var d = details[key];
+        if (!d) return;
+        tagEl.textContent = d.tag;
+        titleEl.textContent = d.title;
+        subEl.textContent = d.sub;
+        arEl.textContent = d.ar;
+        while (listEl.firstChild) {
+          listEl.removeChild(listEl.firstChild);
+        }
+        for (var i = 0; i < d.items.length; i += 1) {
+          var li = document.createElement("li");
+          li.textContent = d.items[i];
+          listEl.appendChild(li);
+        }
+        groups.forEach(function (g) {
+          if (g.getAttribute("data-node") === key) {
+            g.classList.add("active");
+          } else {
+            g.classList.remove("active");
+          }
+        });
+      }
+
+      groups.forEach(function (g) {
+        g.addEventListener("click", function () {
+          selectNode(g.getAttribute("data-node"));
+        });
+        g.addEventListener("keydown", function (ev) {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            selectNode(g.getAttribute("data-node"));
+          }
+        });
+      });
+
+      var themeBtn = document.getElementById("themeToggle");
+      themeBtn.addEventListener("click", function () {
+        var html = document.documentElement;
+        var next = html.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        html.setAttribute("data-theme", next);
+        themeBtn.textContent = next === "dark" ? "الوضع النهاري / Light" : "الوضع الليلي / Dark";
+      });
+
+      document.getElementById("printBtn").addEventListener("click", function () {
+        window.print();
+      });
+    })();
+  </script>
+</body>
+</html>

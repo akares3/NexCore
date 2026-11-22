@@ -40,14 +40,32 @@ async function main(): Promise<void> {
   });
   const lanIps = getLanIpv4Addresses();
 
+  const modeRow = db
+    .prepare("SELECT value_json FROM settings WHERE key = 'app:data_mode'")
+    .get() as unknown as { value_json: string } | undefined;
+  let dataMode: 'demo' | 'fresh' = 'demo';
+  if (modeRow) {
+    try {
+      const parsed = JSON.parse(modeRow.value_json) as { mode?: unknown };
+      if (parsed.mode === 'fresh') dataMode = 'fresh';
+    } catch {
+      // keep demo
+    }
+  }
+
   console.log('');
   console.log(`NexCore ERP — NexSolutions (${seedInfo.organization_name})`);
   console.log(`Database      : ${dbPath}`);
+  console.log(`Data Mode     : ${dataMode}`);
   console.log(`Local Browser : http://127.0.0.1:${running.port}`);
   for (const ip of lanIps) {
     console.log(`LAN / Mobile  : http://${ip}:${running.port}`);
   }
-  console.log('Demo PINs     : Cashier 1234 | Manager 9988 | Owner 0000 | Barista 4321');
+  if (dataMode === 'demo') {
+    console.log('Demo PINs     : Cashier 1234 | Manager 9988 | Owner 0000 | Barista 4321');
+  } else {
+    console.log('Auth Mode     : Fresh company active — sign in with your configured Owner PIN');
+  }
   console.log('');
 
   const shutdown = (): void => {

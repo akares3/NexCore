@@ -1,11 +1,26 @@
-import type { AuthUser, BootstrapData } from './types';
+import type { AuthUser, BootstrapData, PublicLoginInfo } from './types';
 
 export interface ApiEnvelope {
   ok: boolean;
   error?: string;
 }
 
-async function parseJsonResponse<T extends ApiEnvelope>(res: Response): Promise<T> {
+let unauthorizedHandler: (() => void) | null = null;
+
+/**
+ * Registers a global handler invoked whenever an authenticated API call returns HTTP 401.
+ */
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+async function parseJsonResponse<T extends ApiEnvelope>(
+  res: Response,
+  notifyUnauthorized = true,
+): Promise<T> {
+  if (res.status === 401 && notifyUnauthorized) {
+    unauthorizedHandler?.();
+  }
   const json = (await res.json()) as T;
   if (!res.ok || !json.ok) {
     throw new Error(json.error ?? `HTTP ${res.status}`);
@@ -13,21 +28,29 @@ async function parseJsonResponse<T extends ApiEnvelope>(res: Response): Promise<
   return json;
 }
 
-export async function apiGet<T extends ApiEnvelope>(url: string): Promise<T> {
-  const res = await fetch(url, { headers: { Accept: 'application/json' } });
-  return parseJsonResponse<T>(res);
+export async function apiGet<T extends ApiEnvelope>(
+  url: string,
+  options?: { notifyUnauthorized?: boolean },
+): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+  });
+  return parseJsonResponse<T>(res, options?.notifyUnauthorized ?? true);
 }
 
 export async function apiPost<T extends ApiEnvelope>(
   url: string,
   body: Record<string, unknown>,
+  options?: { notifyUnauthorized?: boolean },
 ): Promise<T> {
   const res = await fetch(url, {
     method: 'POST',
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  return parseJsonResponse<T>(res);
+  return parseJsonResponse<T>(res, options?.notifyUnauthorized ?? true);
 }
 
 export async function apiPut<T extends ApiEnvelope>(
@@ -36,10 +59,35 @@ export async function apiPut<T extends ApiEnvelope>(
 ): Promise<T> {
   const res = await fetch(url, {
     method: 'PUT',
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  return parseJsonResponse<T>(res);
+  return parseJsonResponse<T>(res, true);
+}
+
+export async function fetchPublicLoginInfo(branchId?: string): Promise<PublicLoginInfo> {
+  const suffix = branchId ? `?branch_id=${encodeURIComponent(branchId)}` : '';
+  const json = await apiGet<{ ok: boolean; error?: string; data: PublicLoginInfo }>(
+    `/api/auth/users${suffix}`,
+    { notifyUnauthorized: false },
+  );
+  return json.data;
+}
+
+export async function fetchCurrentSessionUser(): Promise<AuthUser | null> {
+  const res = await fetch('/api/auth/me', {
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+  });
+  if (res.status === 401) {
+    return null;
+  }
+  const json = (await res.json()) as { ok: boolean; error?: string; user?: AuthUser };
+  if (!res.ok || !json.ok || !json.user) {
+    return null;
+  }
+  return json.user;
 }
 
 export async function loginWithPin(params: {
@@ -47,12 +95,20 @@ export async function loginWithPin(params: {
   userId?: string;
   branchId?: string;
 }): Promise<AuthUser> {
-  const json = await apiPost<{ ok: boolean; error?: string; user: AuthUser }>('/api/auth/login', {
-    pin_code: params.pinCode,
-    user_id: params.userId,
-    branch_id: params.branchId,
-  });
+  const json = await apiPost<{ ok: boolean; error?: string; user: AuthUser }>(
+    '/api/auth/login',
+    {
+      pin_code: params.pinCode,
+      user_id: params.userId,
+      branch_id: params.branchId,
+    },
+    { notifyUnauthorized: false },
+  );
   return json.user;
+}
+
+export async function logoutSession(): Promise<void> {
+  await apiPost<{ ok: boolean }>('/api/auth/logout', {}, { notifyUnauthorized: false });
 }
 
 export async function fetchBootstrap(branchId: string): Promise<BootstrapData> {
@@ -62,10 +118,27 @@ export async function fetchBootstrap(branchId: string): Promise<BootstrapData> {
   return json.data;
 }
 
+export async function resetSystemDatabase(params: {
+  mode: 'empty' | 'demo';
+  ownerPin: string;
+  organizationName?: string;
+  branchName?: string;
+}): Promise<{ ok: boolean; mode: 'empty' | 'demo'; organization_name?: string }> {
+  return apiPost<{ ok: boolean; error?: string; mode: 'empty' | 'demo'; organization_name?: string }>(
+    '/api/system/reset',
+    {
+      mode: params.mode,
+      owner_pin: params.ownerPin,
+      organization_name: params.organizationName,
+      branch_name: params.branchName,
+    },
+  );
+}
+
 export async function callKernelAction<T>(params: {
   action: string;
   payload: Record<string, unknown>;
-  actorId: string;
+  actorId?: string;
   deviceId: string;
   overrideByUserId?: string;
   managerPin?: string;
@@ -74,7 +147,6 @@ export async function callKernelAction<T>(params: {
   const json = await apiPost<{ ok: boolean; error?: string; result: { data: T } }>('/api/action', {
     action: params.action,
     payload: params.payload,
-    actor_id: params.actorId,
     device_id: params.deviceId,
     override_by_user_id: params.overrideByUserId,
     manager_pin: params.managerPin,

@@ -113,6 +113,34 @@ export function seedCairoDemoDatabase(db: DatabaseSync): CairoDemoSeedResult {
     applySchemaAndSeeds(db);
   }
 
+  const modeRow = db
+    .prepare("SELECT value_json FROM settings WHERE key = 'app:data_mode'")
+    .get() as unknown as { value_json: string } | undefined;
+  if (modeRow) {
+    try {
+      const parsed = JSON.parse(modeRow.value_json) as { mode?: unknown };
+      if (parsed.mode === 'fresh') {
+        const orgRow = db
+          .prepare('SELECT name FROM organizations LIMIT 1')
+          .get() as unknown as { name: string } | undefined;
+        const counts = db
+          .prepare('SELECT COUNT(*) AS cnt FROM items WHERE is_active = 1')
+          .get() as unknown as { cnt: number };
+        const branchCounts = db
+          .prepare('SELECT COUNT(*) AS cnt FROM branches WHERE is_active = 1')
+          .get() as unknown as { cnt: number };
+        return {
+          already_seeded: true,
+          organization_name: orgRow?.name ?? 'NexCore',
+          branches_count: Number(branchCounts.cnt),
+          items_count: Number(counts.cnt),
+        };
+      }
+    } catch {
+      // fall through
+    }
+  }
+
   const marker = db
     .prepare("SELECT value_json FROM settings WHERE key = 'demo:cairo_studio_seeded_v1'")
     .get() as unknown as { value_json: string } | undefined;

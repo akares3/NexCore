@@ -19,32 +19,114 @@ export const PROTECTED_KERNEL_TABLES: readonly string[] = [
 ];
 
 const TABLE_ALTERNATION = PROTECTED_KERNEL_TABLES.join('|');
-const DIRECT_SQL_WRITE_REGEX = new RegExp(
-  `\\b(?:INSERT(?:\\s+OR\\s+\\w+)?\\s+INTO|UPDATE(?:\\s+OR\\s+\\w+)?|DELETE\\s+FROM|REPLACE\\s+INTO)\\s+["'\`]?(${TABLE_ALTERNATION})["'\`]?\\b`,
-  'i',
-);
+const DIRECT_SQL_WRITE_PATTERN = `\\b(?:INSERT(?:\\s+OR\\s+\\w+)?\\s+INTO|UPDATE(?:\\s+OR\\s+\\w+)?|DELETE\\s+FROM|REPLACE\\s+INTO)\\s+["'\`]?(${TABLE_ALTERNATION})["'\`]?\\b`;
 
 /**
- * Scans a single TypeScript/JavaScript source string for illegal direct SQL writes to protected Kernel tables.
+ * Strips // line comments and /* ... *\/ block comments outside string/template literals
+ * while preserving exact line breaks so 1-based line numbers remain accurate.
+ */
+export function stripCommentsPreservingLines(sourceCode: string): string {
+  const out: string[] = [];
+  const len = sourceCode.length;
+  let i = 0;
+  let quote: "'" | '"' | '`' | null = null;
+
+  while (i < len) {
+    const ch = sourceCode[i] ?? '';
+    const next = sourceCode[i + 1] ?? '';
+
+    if (quote !== null) {
+      out.push(ch);
+      if (ch === '\\' && i + 1 < len) {
+        out.push(next);
+        i += 2;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      out.push(ch);
+      i += 1;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      out.push(' ', ' ');
+      i += 2;
+      while (i < len && sourceCode[i] !== '\n') {
+        out.push(sourceCode[i] === '\r' ? '\r' : ' ');
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      out.push(' ', ' ');
+      i += 2;
+      while (i < len) {
+        const cur = sourceCode[i] ?? '';
+        const nxt = sourceCode[i + 1] ?? '';
+        if (cur === '*' && nxt === '/') {
+          out.push(' ', ' ');
+          i += 2;
+          break;
+        }
+        out.push(cur === '\n' || cur === '\r' ? cur : ' ');
+        i += 1;
+      }
+      continue;
+    }
+
+    out.push(ch);
+    i += 1;
+  }
+
+  return out.join('');
+}
+
+function lineNumberAtOffset(text: string, offset: number): number {
+  let line = 1;
+  for (let i = 0; i < offset; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      line += 1;
+    }
+  }
+  return line;
+}
+
+/**
+ * Scans a single TypeScript/JavaScript source string for illegal direct SQL writes to protected Kernel tables,
+ * including multiline statements while ignoring comments.
  */
 export function scanSourceForBoundaryViolations(
   filePath: string,
   sourceCode: string,
 ): BoundaryViolation[] {
   const violations: BoundaryViolation[] = [];
-  const lines = sourceCode.split(/\r?\n/);
+  const stripped = stripCommentsPreservingLines(sourceCode);
+  const regex = new RegExp(DIRECT_SQL_WRITE_PATTERN, 'gi');
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const lineText = lines[i] ?? '';
-    const match = DIRECT_SQL_WRITE_REGEX.exec(lineText);
-    if (match && match[1]) {
-      violations.push({
-        file_path: filePath,
-        line: i + 1,
-        table_name: match[1].toLowerCase(),
-        statement_snippet: lineText.trim().slice(0, 140),
-      });
-    }
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(stripped)) !== null) {
+    const tableName = match[1];
+    if (!tableName) continue;
+
+    const startOffset = match.index;
+    const lineNum = lineNumberAtOffset(stripped, startOffset);
+    const snippet = match[0].replace(/\s+/g, ' ').trim().slice(0, 140);
+
+    violations.push({
+      file_path: filePath,
+      line: lineNum,
+      table_name: tableName.toLowerCase(),
+      statement_snippet: snippet,
+    });
   }
 
   return violations;
@@ -73,8 +155,12 @@ function collectTsFiles(dirPath: string): string[] {
 /**
  * Recursively scans a plugin directory to enforce Kernel isolation at build/test time.
  */
-export function scanPluginDirectory(pluginDir: string): BoundaryScanResult {
-  const files = collectTsFiles(pluginDir);
+export function scanPluginDirectory(
+  pluginDir: string,
+  excludeBasenames: readonly string[] = [],
+): BoundaryScanResult {
+  const excluded = new Set(excludeBasenames);
+  const files = collectTsFiles(pluginDir).filter((file) => !excluded.has(path.basename(file)));
   const violations: BoundaryViolation[] = [];
 
   for (const file of files) {

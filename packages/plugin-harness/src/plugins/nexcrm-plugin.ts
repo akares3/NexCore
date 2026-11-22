@@ -2,9 +2,11 @@ import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { defineAction } from '@nexcore/core';
 
-const PHONE_HMAC_SALT = 'nexcore-crm-phone-hmac-v1';
-const VIP_SPEND_THRESHOLD_PIASTERS = 200_000; // 2,000 EGP
-const VIP_ORDERS_THRESHOLD = 5;
+export const CRM_VIP_MIN_SPENT_PIASTERS = 200_000; // 2,000 EGP
+export const CRM_VIP_MIN_ORDERS = 5;
+
+const PHONE_HMAC_SETTING_KEY = 'security:phone_hmac_key';
+const EPHEMERAL_FALLBACK_KEY = crypto.randomBytes(32).toString('hex');
 
 function asRecord(raw: unknown, actionName: string): Record<string, unknown> {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -41,14 +43,73 @@ export function normalizeEgyptianPhone(rawPhone: string): string {
   return digits;
 }
 
-export function computePhoneSearchHmac(normalizedDigits: string): string {
-  return crypto.createHmac('sha256', PHONE_HMAC_SALT).update(normalizedDigits).digest('hex');
+export function resolvePhoneHmacKey(db?: DatabaseSync): string {
+  const envKey = process.env['NEXCORE_PHONE_HMAC_KEY']?.trim();
+  if (envKey && envKey.length > 0) {
+    return envKey;
+  }
+
+  if (!db) {
+    return EPHEMERAL_FALLBACK_KEY;
+  }
+
+  const existing = db
+    .prepare("SELECT value_json FROM settings WHERE key = ? AND branch_id = 'GLOBAL'")
+    .get(PHONE_HMAC_SETTING_KEY) as unknown as { value_json: string } | undefined;
+
+  if (existing) {
+    const parsed = JSON.parse(existing.value_json) as { key?: unknown };
+    if (typeof parsed.key === 'string' && parsed.key.length > 0) {
+      return parsed.key;
+    }
+  }
+
+  const generated = crypto.randomBytes(32).toString('hex');
+  db.prepare(
+    `INSERT OR IGNORE INTO settings (key, branch_id, value_json, updated_at)
+     VALUES (?, 'GLOBAL', ?, ?)`,
+  ).run(PHONE_HMAC_SETTING_KEY, JSON.stringify({ key: generated }), new Date().toISOString());
+
+  const persisted = db
+    .prepare("SELECT value_json FROM settings WHERE key = ? AND branch_id = 'GLOBAL'")
+    .get(PHONE_HMAC_SETTING_KEY) as unknown as { value_json: string } | undefined;
+  if (persisted) {
+    const parsed = JSON.parse(persisted.value_json) as { key?: unknown };
+    if (typeof parsed.key === 'string' && parsed.key.length > 0) {
+      return parsed.key;
+    }
+  }
+
+  return generated;
+}
+
+export function computePhoneSearchHmac(normalizedDigits: string, db?: DatabaseSync): string {
+  const key = resolvePhoneHmacKey(db);
+  return crypto.createHmac('sha256', key).update(normalizedDigits).digest('hex');
 }
 
 export function buildWhatsAppLink(phoneDisplay: string, messageAr: string): string {
   const digits = phoneDisplay.replace(/\D+/g, '');
-  const intl = digits.startsWith('0') ? `2${digits}` : digits.startsWith('20') ? digits : `20${digits}`;
+  const intl = digits.startsWith('0')
+    ? `2${digits}`
+    : digits.startsWith('20')
+      ? digits
+      : `20${digits}`;
   return `https://wa.me/${intl}?text=${encodeURIComponent(messageAr)}`;
+}
+
+export function buildLoyaltyMetrics(ordersCount: number, totalSpentPiasters: number): {
+  loyalty_points: number;
+  is_vip: boolean;
+} {
+  // 1 loyalty point per 10 EGP (1,000 piasters) spent
+  const loyaltyPoints = Math.floor(totalSpentPiasters / 1000);
+  const isVip =
+    totalSpentPiasters >= CRM_VIP_MIN_SPENT_PIASTERS || ordersCount >= CRM_VIP_MIN_ORDERS;
+  return {
+    loyalty_points: loyaltyPoints,
+    is_vip: isVip,
+  };
 }
 
 export interface CustomerUpsertInput {
@@ -68,7 +129,7 @@ export interface CustomerUpsertOutput {
 }
 
 export interface CustomerLookupInput {
-  query: string;
+  query?: string;
   whatsapp_message_ar?: string;
 }
 
@@ -79,6 +140,28 @@ export interface CustomerOrderSummary {
   status: string;
   total_piasters: number;
   created_at: string;
+}
+
+export interface CustomerLoyaltySummary {
+  customer_id: string;
+  orders_count: number;
+  refunded_orders_count: number;
+  total_spent_piasters: number;
+  loyalty_points: number;
+  is_vip: boolean;
+  last_order_at: string | null;
+}
+
+export interface CustomerDirectorySummary extends CustomerLoyaltySummary {
+  id: string;
+  name: string;
+  phone_display: string;
+  phone_last4: string;
+  address: string | null;
+  email: string | null;
+  tax_id: string | null;
+  created_at: string;
+  whatsapp_url: string;
 }
 
 export interface CustomerProfileView {
@@ -111,6 +194,126 @@ interface CustomerRow {
   email: string | null;
 }
 
+/**
+ * Computes loyalty points, VIP classification, and spend totals for a single customer.
+ */
+export function computeCustomerLoyaltySummary(
+  db: DatabaseSync,
+  customerId: string,
+): CustomerLoyaltySummary {
+  const row = db
+    .prepare(
+      `SELECT
+         COUNT(CASE WHEN status IN ('completed', 'out_with_courier') THEN 1 END) AS orders_count,
+         COUNT(CASE WHEN status = 'refunded' THEN 1 END) AS refunded_orders_count,
+         COALESCE(SUM(CASE WHEN status IN ('completed', 'out_with_courier') THEN total_piasters ELSE 0 END), 0) AS total_spent_piasters,
+         MAX(CASE WHEN status IN ('completed', 'out_with_courier') THEN COALESCE(completed_at, created_at) END) AS last_order_at
+       FROM orders
+       WHERE customer_id = ?`,
+    )
+    .get(customerId) as unknown as
+    | {
+        orders_count: number;
+        refunded_orders_count: number;
+        total_spent_piasters: number;
+        last_order_at: string | null;
+      }
+    | undefined;
+
+  const ordersCount = Number(row?.orders_count ?? 0);
+  const refundedCount = Number(row?.refunded_orders_count ?? 0);
+  const totalSpentPiasters = Number(row?.total_spent_piasters ?? 0);
+  const metrics = buildLoyaltyMetrics(ordersCount, totalSpentPiasters);
+
+  return {
+    customer_id: customerId,
+    orders_count: ordersCount,
+    refunded_orders_count: refundedCount,
+    total_spent_piasters: totalSpentPiasters,
+    loyalty_points: metrics.loyalty_points,
+    is_vip: metrics.is_vip,
+    last_order_at: row?.last_order_at ?? null,
+  };
+}
+
+/**
+ * Efficient single-query batch CRM customer summary listing (zero N+1 loops).
+ */
+export function listCustomerSummaries(
+  db: DatabaseSync,
+  options?: { query?: string; limit?: number },
+): CustomerDirectorySummary[] {
+  const limit =
+    options?.limit !== undefined && Number.isInteger(options.limit) && options.limit > 0
+      ? options.limit
+      : 500;
+
+  const rows = db
+    .prepare(
+      `SELECT c.id, c.name, c.phone_display, c.phone_last4, c.address, c.email, c.tax_id, c.created_at,
+              COUNT(CASE WHEN o.status IN ('completed', 'out_with_courier') THEN 1 END) AS orders_count,
+              COUNT(CASE WHEN o.status = 'refunded' THEN 1 END) AS refunded_orders_count,
+              COALESCE(SUM(CASE WHEN o.status IN ('completed', 'out_with_courier') THEN o.total_piasters ELSE 0 END), 0) AS total_spent_piasters,
+              MAX(CASE WHEN o.status IN ('completed', 'out_with_courier') THEN COALESCE(o.completed_at, o.created_at) END) AS last_order_at
+       FROM customers c
+       LEFT JOIN orders o ON o.customer_id = c.id
+       GROUP BY c.id, c.name, c.phone_display, c.phone_last4, c.address, c.email, c.tax_id, c.created_at
+       ORDER BY total_spent_piasters DESC, c.created_at DESC
+       LIMIT ?`,
+    )
+    .all(limit) as unknown as Array<{
+    id: string;
+    name: string;
+    phone_display: string;
+    phone_last4: string;
+    address: string | null;
+    email: string | null;
+    tax_id: string | null;
+    created_at: string;
+    orders_count: number;
+    refunded_orders_count: number;
+    total_spent_piasters: number;
+    last_order_at: string | null;
+  }>;
+
+  const q = options?.query?.trim().toLowerCase() ?? '';
+  const filtered = q
+    ? rows.filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          c.phone_display.includes(q) ||
+          c.phone_last4.includes(q),
+      )
+    : rows;
+
+  return filtered.map((c) => {
+    const ordersCount = Number(c.orders_count);
+    const refundedCount = Number(c.refunded_orders_count);
+    const totalSpentPiasters = Number(c.total_spent_piasters);
+    const metrics = buildLoyaltyMetrics(ordersCount, totalSpentPiasters);
+    const msg = `أهلاً ${c.name}، شكراً لتعاملك معانا! رصيد نقاطك الحالي: ${metrics.loyalty_points} نقطة.`;
+
+    return {
+      id: c.id,
+      customer_id: c.id,
+      name: c.name,
+      phone_display: c.phone_display,
+      phone_last4: c.phone_last4,
+      address: c.address,
+      email: c.email,
+      tax_id: c.tax_id,
+      created_at: c.created_at,
+      orders_count: ordersCount,
+      refunded_orders_count: refundedCount,
+      total_spent_piasters: totalSpentPiasters,
+      loyalty_points: metrics.loyalty_points,
+      is_vip: metrics.is_vip,
+      last_order_at: c.last_order_at,
+      whatsapp_url: buildWhatsAppLink(c.phone_display, msg),
+    };
+  });
+}
+
 function hydrateCustomerProfile(
   db: DatabaseSync,
   cust: CustomerRow,
@@ -126,27 +329,10 @@ function hydrateCustomerProfile(
     )
     .all(cust.id) as unknown as CustomerOrderSummary[];
 
-  let completedCount = 0;
-  let refundedCount = 0;
-  let totalSpentPiasters = 0;
-
-  for (const ord of orders) {
-    if (ord.status === 'completed' || ord.status === 'out_with_courier') {
-      completedCount += 1;
-      totalSpentPiasters += ord.total_piasters;
-    } else if (ord.status === 'refunded') {
-      refundedCount += 1;
-    }
-  }
-
-  // 1 loyalty point per 10 EGP (1,000 piasters) spent
-  const loyaltyPoints = Math.floor(totalSpentPiasters / 1000);
-  const isVip =
-    totalSpentPiasters >= VIP_SPEND_THRESHOLD_PIASTERS || completedCount >= VIP_ORDERS_THRESHOLD;
-  const lastOrderAt = orders[0]?.created_at ?? null;
+  const summary = computeCustomerLoyaltySummary(db, cust.id);
   const defaultMsg =
     customMessageAr ??
-    `أهلاً ${cust.name}، شكراً لتعاملك معانا! رصيد نقاطك الحالي: ${loyaltyPoints} نقطة.`;
+    `أهلاً ${cust.name}، شكراً لتعاملك معانا! رصيد نقاطك الحالي: ${summary.loyalty_points} نقطة.`;
 
   return {
     customer_id: cust.id,
@@ -155,12 +341,12 @@ function hydrateCustomerProfile(
     phone_last4: cust.phone_last4,
     address: cust.address,
     email: cust.email,
-    orders_count: completedCount,
-    refunded_orders_count: refundedCount,
-    total_spent_piasters: totalSpentPiasters,
-    loyalty_points: loyaltyPoints,
-    is_vip: isVip,
-    last_order_at: lastOrderAt,
+    orders_count: summary.orders_count,
+    refunded_orders_count: summary.refunded_orders_count,
+    total_spent_piasters: summary.total_spent_piasters,
+    loyalty_points: summary.loyalty_points,
+    is_vip: summary.is_vip,
+    last_order_at: summary.last_order_at ?? orders[0]?.created_at ?? null,
     whatsapp_url: buildWhatsAppLink(cust.phone_display, defaultMsg),
     recent_orders: orders.slice(0, 10),
   };
@@ -191,7 +377,7 @@ export const crmCustomerUpsertAction = defineAction<CustomerUpsertInput, Custome
   },
   handler(ctx, input) {
     const digits = normalizeEgyptianPhone(input.phone);
-    const phoneHmac = computePhoneSearchHmac(digits);
+    const phoneHmac = computePhoneSearchHmac(digits, ctx.db);
     const phoneLast4 = digits.slice(-4);
     const nowIso = new Date().toISOString();
 
@@ -271,26 +457,36 @@ export const crmCustomerLookupAction = defineAction<CustomerLookupInput, Custome
   isWrite: false,
   entityType: 'customer',
   validate(raw) {
-    const obj = asRecord(raw, 'crm.customer.lookup');
+    const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'crm.customer.lookup');
+    const rawQuery = obj['query'];
+    if (rawQuery !== undefined && rawQuery !== null && typeof rawQuery !== 'string') {
+      throw new Error('crm.customer.lookup.query must be a string');
+    }
     return {
-      query: requireString(obj, 'query', 'crm.customer.lookup'),
+      query: typeof rawQuery === 'string' ? rawQuery.trim() : '',
       whatsapp_message_ar: optionalString(obj, 'whatsapp_message_ar'),
     };
   },
   handler(ctx, input) {
-    const q = input.query.trim();
+    const q = (input.query ?? '').trim();
     const digitsOnly = q.replace(/\D+/g, '');
 
     let rows: CustomerRow[] = [];
 
-    if (q.startsWith('cust_')) {
+    if (!q) {
+      rows = ctx.db
+        .prepare(
+          'SELECT id, name, phone_display, phone_last4, address, email FROM customers ORDER BY created_at DESC LIMIT 100',
+        )
+        .all() as unknown as CustomerRow[];
+    } else if (q.startsWith('cust_')) {
       rows = ctx.db
         .prepare(
           'SELECT id, name, phone_display, phone_last4, address, email FROM customers WHERE id = ?',
         )
         .all(q) as unknown as CustomerRow[];
     } else if (digitsOnly.length >= 7) {
-      const hmac = computePhoneSearchHmac(digitsOnly);
+      const hmac = computePhoneSearchHmac(digitsOnly, ctx.db);
       rows = ctx.db
         .prepare(
           'SELECT id, name, phone_display, phone_last4, address, email FROM customers WHERE phone_search_hmac = ?',
