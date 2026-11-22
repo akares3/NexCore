@@ -1,6 +1,6 @@
 # ADR-015: NexPilot Local CLI Agent Harness (OpenMausBot Pattern), Standard JSON-RPC 2.0 MCP Server & One-Click Skills Auto-Connector
 
-- **Status:** Proposed (Approved by Founder — Scheduled for Final Sprint)
+- **Status:** Proposed (Approved — Scheduled for Phase 9, Pure-TS adapted from `t3code`, `codegraph`, `ponytail`)
 - **Date:** 2026-11-22
 - **Scope:** `packages/core/src/mcp-server.ts`, `packages/core/src/cli.ts`, `packages/plugin-harness/**`, `packages/nexpilot/**`, `apps/web-shell/**`
 - **Related:** `ADR-003`, `ADR-011`, `ADR-013`, `ADR-014`

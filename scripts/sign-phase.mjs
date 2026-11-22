@@ -10,7 +10,8 @@ function sha256File(filePath) {
 }
 
 function readReviewerSecret() {
-  const fromEnv = process.env['OPENCODE_REVIEWER_SECRET'];
+  const fromEnv =
+    process.env['ANTIGRAVITY_REVIEWER_SECRET'] ?? process.env['OPENCODE_REVIEWER_SECRET'];
   if (fromEnv && fromEnv.trim() !== '') {
     return fromEnv.trim();
   }
@@ -30,13 +31,18 @@ function main() {
   const phase = flags['phase'];
   const resultArg = flags['result'];
   const outArg = flags['out'];
+  const signerFlag = flags['signer'];
 
   if (phase === undefined || !resultArg || !outArg) {
     console.error(
-      'Usage: node scripts/sign-phase.mjs --phase <N> --result <path> --out <path>',
+      'Usage: node scripts/sign-phase.mjs --phase <N> --result <path> --out <path> [--signer <name>]',
     );
     process.exit(1);
   }
+
+  const defaultSigner = Number(phase) >= 7 ? 'antigravity-reviewer' : 'opencode';
+  const signer =
+    signerFlag && signerFlag.trim() !== '' ? signerFlag.trim() : defaultSigner;
 
   const secret = readReviewerSecret();
   const resultPath = normalizePosixPath(resultArg);
@@ -83,7 +89,7 @@ function main() {
     junit_sha256: junitSha,
     feature_list_sha256: featureListSha,
     signature_hmac_sha256: signatureHmac,
-    signed_by: 'opencode',
+    signed_by: signer,
     signed_at: new Date().toISOString(),
   };
 
@@ -91,10 +97,10 @@ function main() {
   fs.writeFileSync(outPath, `${JSON.stringify(signoff, null, 2)}\n`, 'utf8');
 
   const tagName = `phase-${phase}-accepted`;
-  execFileSync('git', ['tag', '-a', tagName, '-m', 'Accepted by opencode'], {
+  execFileSync('git', ['tag', '-a', tagName, '-m', `Accepted by ${signer}`], {
     stdio: 'inherit',
   });
-  console.log(`Signed phase ${phase} -> ${outPath} and tagged ${tagName}`);
+  console.log(`Signed phase ${phase} by ${signer} -> ${outPath} and tagged ${tagName}`);
 }
 
 try {

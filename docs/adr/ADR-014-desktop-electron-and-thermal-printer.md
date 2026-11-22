@@ -1,6 +1,6 @@
 # ADR-014: Windows Electron Desktop Packaging & Dual-Transport ESC/POS Thermal Printing
 
-- **Status:** Proposed (Approved by Founder — Scheduled for Final Sprint)
+- **Status:** Proposed (Approved — Scheduled for Phase 10–11)
 - **Date:** 2026-11-22
 - **Scope:** `apps/desktop/**`, `apps/web-shell/**`, `apps/owner-pwa/**`
 - **Related:** `ADR-001`, `ADR-002`, `ADR-012`, `ADR-013`

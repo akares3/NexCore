@@ -115,3 +115,18 @@ flowchart TD
    - زرار واحد **«ربط تلقائي»** جنب كل أداة مدعومة (`Claude Code`, `Claude Desktop`, `Antigravity`, `Codex`, `Gemini CLI`, `OpenCode`, `Cursor`): ياخد **Backup** لملف الإعدادات ← يثبّت حزمة الـ Skill ← يصدر **Token خاص مقيد بنطاق الفروع** ← يسجّل سيرفر الـ MCP. وزرار **«فصل»** يلغي التوكن ويشيل الربط بنظافة.
 4. **عزل الفروع وإلغاء التوكنات (`Branch-Scoped Revocable Tokens`):**
    - صاحب النشاط يقدر يربط Agent بـ **فرع المعادي فقط** أو بـ **كل الفروع**، ويقدر يوقف/يلغي توكن أي Agent لوحده في ثانية من لوحة `NexPilot`.
+
+---
+
+## 5. طبقة نظام التصميم الموحّدة (`NexCore Espresso-Fiori` — [ADR-016](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-016-espresso-fiori-design-system-and-ux.md)) ومعاينة القيود قبل الحفظ ([ADR-017](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-017-erpnext-inspired-erp-core-expansion.md))
+
+لضمان إن كل الـ Plugins وكل الشاشات (`apps/web-shell`، `apps/desktop`، و`apps/owner-pwa`) تتكلم لغة بصرية واحدة أنيقة بدون تشتيت:
+1. **توكنات دلالية مشتركة (`3-Tier Semantic Tokens`):** طبقة CSS Variables موحدة (`--surface-base`, `--surface-gray-1/2`, `--ink-gray-9/6/5`, `--outline-gray-1/2`) مستوحاة من **Frappe Espresso** (`#f8f8f8` Sidebar فاتح، `#171717` أزرار رئيسية فحمية، ألوان حالات باستيل فقط) مع تبديل تلقائي للوضع الليلي `[data-theme="dark"]` ومعيار تباين **WCAG 2.2 AA** من **SAP Horizon**.
+2. **تبديل الكثافة حسب سياق الاستخدام (`SAP Fiori Density`):**
+   - `data-density="cozy"` (`44px` touch targets) تلقائياً في `NexCash` (الكاشير) و`NexKitchen` (شاشة المطبخ) و`NexPulse` (الموبايل).
+   - `data-density="compact"` (`32px` dense rows) تلقائياً في `NexBooks` و`NexStock` والمشتريات والتقارير لعرض أكبر كم بيانات بدقة ووضوح.
+3. **أنماط المستندات والتنقل الاحترافية (من ERPNext Desk):**
+   - **Awesome Bar (`Ctrl+K`):** بحث وانتقال وإنشاء سريع من أي شاشة.
+   - **Document Object View:** شريط **`Connections`** أعلى المستند يربطه مباشرة بالقيد المحاسبي وحركة المخزن والدفعات + **`Activity Timeline`** في أسفله مستمد من `audit_logs`.
+   - **Dry-Run Ledger & Stock Preview:** زر «معاينة القيد وحركة المخزن» يشغّل `executeRegisteredAction(..., { dryRun: true })` ليعرض أثر القيد المحاسبي والمخزني للمستخدم **قبل** الترحيل الفعلي.
+4. **عزل واجهات الـ Plugins (`Live UI Slots + ErrorBoundary`):** كل Plugin يسجّل شاشاته وكروته عبر `PluginRegistry.uiSlots` وتُلف كل فتحة داخل `React ErrorBoundary` مستقل بحيث لا يؤثر عطل أي Plugin على شاشة الكاشير.

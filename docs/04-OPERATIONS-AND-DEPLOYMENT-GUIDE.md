@@ -45,7 +45,7 @@ flowchart TB
 
 | الجهاز | المواصفات المطلوبة | طريقة الربط مع `NexCore` |
 | :--- | :--- | :--- |
-| **جهاز الفرع الرئيسي (`Windows Desktop`)** | أي كمبيوتر أو لابتوب Windows 10/11 (رام 4GB+، SSD) أو جهاز POS بشاشة لمس. | تطبيق **`Electron`** يفتح بدبل كليك (مثبّت Windows أو Portable `.exe`) ويشغّل واجهة الـ 12 شاشة + السيرفر المحلي + `SQLite WAL` تلقائياً بدون شاشة أوامر ([ADR-014](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-014-desktop-electron-and-thermal-printer.md)). |
+| **جهاز الفرع الرئيسي (`Windows Desktop`)** | أي كمبيوتر أو لابتوب Windows 10/11 (رام 4GB+، SSD) أو جهاز POS بشاشة لمس. | تطبيق **`Electron`** يفتح بدبل كليك (مثبّت Windows أو Portable `.exe`) ويشغّل واجهة **NexCore Espresso-Fiori** (وضع `Cozy` للتاتش و`Compact` للإدارة + `Ctrl+K` + Dark Mode) + السيرفر المحلي + `SQLite WAL` تلقائياً بدون شاشة أوامر ([ADR-014](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-014-desktop-electron-and-thermal-printer.md)، [ADR-016](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-016-espresso-fiori-design-system-and-ux.md)). |
 | **قارئ الباركود (`Barcode Scanner`)** | أي قارئ باركود عادي USB أو Bluetooth (وضع Keyboard Wedge الافتراضي). | شغال مباشرة في واجهة الكاشير والـ Desktop بدون تعريفات معقدة — مجرد تمرير الباركود يضيف الصنف والمقاس واللون فوراً. |
 | **طابعة الريسيت الحرارية (`Thermal Printer`)** | طابعة حرارية `80mm` أو `58mm` تدعم `ESC/POS` (شبكة `LAN TCP 9100` أو `USB`). | مدعومة بناقلين إنتاجيين في `ThermalPrintWorker` (`TCP 9100` + `USB/Windows Print Spooler`) مع منع الطباعة المكررة لو الكهرباء قطعت. |
 | **أجهزة إضافية داخل الفرع (اختياري)** | تابلت أو موبايل للمخزن أو كاشير إضافي أو شاشة مطبخ (`KDS`). | تفتح عنوان جهاز الفرع على نفس شبكة الواي فاي المحلية بدون تثبيت برامج إضافية. |
