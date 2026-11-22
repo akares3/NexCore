@@ -1,0 +1,32 @@
+flowchart TD
+  UIKit["@nexcore/ui (packages/ui: Espresso-Fiori Light/Dark WCAG AA, Cozy 44px / Compact 32px, Router, AwesomeBar Ctrl+K, DataTable, Modal/Drawer)"]
+
+  UIKit --> WebShell["apps/web-shell/client (12 RTL Screens + PluginErrorBoundary + POS F2/F4 Hold-Park/F9/Esc)"]
+  UIKit --> OwnerPWA["apps/owner-pwa (NexPulse Snapshot: Espresso-Fiori Tokens + prefers-color-scheme: dark)"]
+  UIKit --> DesktopUI["apps/desktop/src/ui/index.html (Offline Electron Cashier: Cozy 44px + window.nexcoreBridge)"]
+
+  subgraph Presentation["100% Offline Presentation Shells (Zero CDN / @fontsource/cairo)"]
+    WebShell
+    OwnerPWA
+    DesktopUI
+  end
+
+  WebShell -->|"HttpOnly Cookie (nexcore_sid)"| DocContextAPI["GET /api/documents/:docType/:docId/context (Read-Only RBAC Gate)"]
+  WebShell -->|"HttpOnly Cookie (nexcore_sid)"| CustomersAPI["GET /api/customers (Batch O(1) Credit Balance + NexCRM Smart Filters)"]
+  WebShell -->|"PIN-Protected Mutations"| ActionBus["POST /api/action (defineAction + Manager/Owner PIN Overrides)"]
+
+  subgraph APIGate["Web Shell Read & RBAC Security Plane (apps/web-shell/src/server.ts)"]
+    DocContextAPI -->|"401 Unauth / 403 Cashier Block on purchase & journal_entry / Redact GL on order & transfer"| ContextHydrator["Connections & Sanitized Timeline Hydrator"]
+    CustomersAPI -->|"GROUP BY customer_id (No N+1)"| CreditBatch["outstanding_balance_piasters + refunded_orders_count"]
+  end
+
+  ContextHydrator --> Kernel["Protected 61-Table SQLite Kernel (16 Triggers, 35 Accounts, 7 Roles, 66 Permissions)"]
+  CreditBatch --> Kernel
+  ActionBus --> Kernel
+
+  subgraph ProtectedTables["Kernel Tables Accessed (Read-Only Context & Protected Writes)"]
+    Kernel --> T_Audit["audit_logs + users"]
+    Kernel --> T_Orders["orders + order_payments + order_voids + customers"]
+    Kernel --> T_Purchases["purchase_invoices + suppliers + stock_movements"]
+    Kernel --> T_GL["journal_entries + journal_lines"]
+  end

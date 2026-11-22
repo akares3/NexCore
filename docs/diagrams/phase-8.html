@@ -1,0 +1,860 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexCore ERP — Phase 8 Interactive Architecture &amp; Espresso-Fiori UX Explainer</title>
+  <style>
+    :root,
+    html[data-theme="light"] {
+      --surface-canvas: #f8f8f8;
+      --surface-base: #ffffff;
+      --surface-subtle: #f3f3f3;
+      --surface-hover: #ececec;
+      --outline-subtle: #ededed;
+      --outline-strong: #d4d4d4;
+      --ink-primary: #171717;
+      --ink-on-accent: #ffffff;
+      --ink-secondary: #525252;
+      --ink-muted: #737373;
+      --ok-bg: #f0faf3;
+      --ok-fg: #146c43;
+      --warn-bg: #fdf8ed;
+      --warn-fg: #9a3412;
+      --danger-bg: #fff5f5;
+      --danger-fg: #b91c1c;
+      --info-bg: #f1f8fe;
+      --info-fg: #0369a1;
+      --shadow: 0 6px 20px rgba(23, 23, 23, 0.06);
+    }
+
+    html[data-theme="dark"] {
+      --surface-canvas: #101419;
+      --surface-base: #171c22;
+      --surface-subtle: #1f262e;
+      --surface-hover: #27303a;
+      --outline-subtle: #2b3440;
+      --outline-strong: #3e4a59;
+      --ink-primary: #f3f4f6;
+      --ink-on-accent: #101419;
+      --ink-secondary: #c7cdd6;
+      --ink-muted: #9aa4b2;
+      --ok-bg: #0f2e1f;
+      --ok-fg: #6ee7b7;
+      --warn-bg: #2e220d;
+      --warn-fg: #fcd34d;
+      --danger-bg: #331518;
+      --danger-fg: #fda4af;
+      --info-bg: #112638;
+      --info-fg: #7dd3fc;
+      --shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 1.5rem;
+      font-family: "Cairo", system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+      background: var(--surface-canvas);
+      color: var(--ink-primary);
+      line-height: 1.65;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .container {
+      max-width: 1240px;
+      margin: 0 auto;
+    }
+
+    header.topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 1.25rem 1.5rem;
+      background: var(--surface-base);
+      border: 1px solid var(--outline-subtle);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      margin-bottom: 1.25rem;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 1.32rem;
+      letter-spacing: -0.01em;
+    }
+
+    .brand p {
+      margin: 0.25rem 0 0;
+      color: var(--ink-secondary);
+      font-size: 0.9rem;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+      align-items: center;
+    }
+
+    .btn {
+      appearance: none;
+      min-height: 40px;
+      border: 1px solid var(--outline-strong);
+      background: var(--surface-subtle);
+      color: var(--ink-primary);
+      padding: 0.45rem 0.95rem;
+      border-radius: 8px;
+      font-family: inherit;
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn:hover {
+      background: var(--surface-hover);
+      border-color: var(--ink-primary);
+    }
+
+    .btn:focus-visible {
+      outline: 2px solid var(--ink-primary);
+      outline-offset: 2px;
+    }
+
+    .btn.primary {
+      background: var(--ink-primary);
+      color: var(--ink-on-accent);
+      border-color: var(--ink-primary);
+    }
+
+    .btn.primary:hover {
+      opacity: 0.92;
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      margin-top: 0.65rem;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      padding: 0.2rem 0.65rem;
+      border-radius: 9999px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      border: 1px solid var(--outline-subtle);
+      background: var(--info-bg);
+      color: var(--info-fg);
+    }
+
+    .badge.ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .badge.warn { background: var(--warn-bg); color: var(--warn-fg); }
+    .badge.danger { background: var(--danger-bg); color: var(--danger-fg); }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 1.25rem;
+    }
+
+    .tab-btn {
+      appearance: none;
+      min-height: 40px;
+      padding: 0.45rem 1rem;
+      border-radius: 8px;
+      border: 1px solid var(--outline-strong);
+      background: var(--surface-base);
+      color: var(--ink-secondary);
+      font-family: inherit;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .tab-btn:hover {
+      background: var(--surface-hover);
+      color: var(--ink-primary);
+    }
+
+    .tab-btn.active {
+      background: var(--ink-primary);
+      color: var(--ink-on-accent);
+      border-color: var(--ink-primary);
+    }
+
+    .tab-panel {
+      display: none;
+    }
+
+    .tab-panel.active {
+      display: block;
+    }
+
+    .grid-main {
+      display: grid;
+      grid-template-columns: minmax(0, 1.45fr) minmax(320px, 1fr);
+      gap: 1.25rem;
+      margin-bottom: 1.25rem;
+    }
+
+    @media (max-width: 980px) {
+      .grid-main { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--surface-base);
+      border: 1px solid var(--outline-subtle);
+      border-radius: 12px;
+      padding: 1.25rem;
+      box-shadow: var(--shadow);
+    }
+
+    .card h2 {
+      margin: 0 0 0.75rem;
+      font-size: 1.06rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .hint {
+      font-size: 0.8rem;
+      color: var(--ink-muted);
+      font-weight: 500;
+    }
+
+    .svg-wrap {
+      width: 100%;
+      overflow-x: auto;
+      direction: ltr;
+    }
+
+    svg {
+      width: 100%;
+      min-width: 650px;
+      height: auto;
+      display: block;
+    }
+
+    .node-group {
+      cursor: pointer;
+      outline: none;
+    }
+
+    .node-group rect.node-box {
+      transition: stroke-width 0.15s ease, filter 0.15s ease;
+    }
+
+    .node-group:hover rect.node-box,
+    .node-group:focus-visible rect.node-box {
+      filter: brightness(1.06);
+      stroke-width: 3;
+    }
+
+    .node-group.active rect.node-box {
+      stroke-width: 3.5;
+      filter: drop-shadow(0 0 8px rgba(3, 105, 161, 0.35));
+    }
+
+    .detail-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+    }
+
+    .detail-header {
+      padding-bottom: 0.75rem;
+      border-bottom: 1px solid var(--outline-subtle);
+    }
+
+    .detail-tag {
+      display: inline-block;
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 0.2rem 0.55rem;
+      border-radius: 6px;
+      background: var(--info-bg);
+      color: var(--info-fg);
+      margin-bottom: 0.4rem;
+    }
+
+    .detail-title {
+      margin: 0;
+      font-size: 1.08rem;
+    }
+
+    .detail-sub {
+      margin: 0.25rem 0 0;
+      font-size: 0.84rem;
+      color: var(--ink-muted);
+      direction: ltr;
+      text-align: right;
+    }
+
+    .detail-section {
+      background: var(--surface-subtle);
+      border: 1px solid var(--outline-subtle);
+      border-radius: 10px;
+      padding: 0.85rem 1rem;
+    }
+
+    .detail-section h3 {
+      margin: 0 0 0.4rem;
+      font-size: 0.9rem;
+      color: var(--ink-primary);
+    }
+
+    .detail-section p {
+      margin: 0;
+      font-size: 0.89rem;
+      color: var(--ink-secondary);
+    }
+
+    .detail-section ul {
+      margin: 0.3rem 0 0;
+      padding-right: 1.2rem;
+      font-size: 0.85rem;
+      color: var(--ink-secondary);
+    }
+
+    .detail-section li + li {
+      margin-top: 0.25rem;
+    }
+
+    .ltr-code {
+      direction: ltr;
+      unicode-bidi: isolate;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.8rem;
+      background: var(--surface-hover);
+      color: var(--ink-primary);
+      padding: 0.1rem 0.35rem;
+      border-radius: 4px;
+      border: 1px solid var(--outline-subtle);
+    }
+
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 1rem;
+    }
+
+    .info-card {
+      background: var(--surface-base);
+      border: 1px solid var(--outline-subtle);
+      border-radius: 12px;
+      padding: 1.05rem;
+      box-shadow: var(--shadow);
+    }
+
+    .info-card header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.5rem;
+    }
+
+    .info-card h3 {
+      margin: 0;
+      font-size: 0.98rem;
+    }
+
+    .info-card p {
+      margin: 0;
+      font-size: 0.88rem;
+      color: var(--ink-secondary);
+    }
+
+    .density-demo {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      margin-top: 0.75rem;
+    }
+
+    .density-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 0.9rem;
+      border-radius: 8px;
+      border: 1px solid var(--outline-strong);
+      background: var(--surface-subtle);
+      font-size: 0.84rem;
+      font-weight: 600;
+    }
+
+    .density-pill.cozy { min-height: 44px; }
+    .density-pill.compact { min-height: 32px; }
+
+    table.gate-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+    }
+
+    table.gate-table th,
+    table.gate-table td {
+      text-align: right;
+      padding: 0.7rem 0.75rem;
+      border-bottom: 1px solid var(--outline-subtle);
+      vertical-align: top;
+    }
+
+    table.gate-table th {
+      background: var(--surface-subtle);
+      color: var(--ink-secondary);
+      font-weight: 700;
+    }
+
+    @media print {
+      body {
+        background: #ffffff !important;
+        color: #171717 !important;
+        padding: 0.4in;
+      }
+      .controls, .tabs { display: none !important; }
+      .tab-panel { display: block !important; margin-bottom: 1.25rem; }
+      .card, header.topbar, .detail-section, .info-card {
+        box-shadow: none !important;
+        border-color: #d4d4d4 !important;
+        background: #ffffff !important;
+        color: #171717 !important;
+        break-inside: avoid;
+      }
+      .grid-main { grid-template-columns: 1fr; }
+      .hint, .detail-sub, .info-card p, .detail-section p { color: #525252 !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="brand">
+        <h1>NexCore ERP — معمارية المرحلة 8 (`@nexcore/ui` Espresso-Fiori &amp; `NexCRM`)</h1>
+        <p>Phase 8 Architecture: Shared Offline Design System, Document Context RBAC &amp; Lightweight NexCRM (100% Offline)</p>
+        <div class="badge-row">
+          <span class="badge ok">P8-T01 .. P8-T06 Gate</span>
+          <span class="badge">WCAG 2.2 AA Light / Dark</span>
+          <span class="badge warn">Cozy 44px / Compact 32px</span>
+          <span class="badge">Zero CDN &bull; Protected 61-Table Kernel</span>
+        </div>
+      </div>
+      <div class="controls">
+        <button type="button" class="btn primary" id="themeToggle" aria-label="تبديل الوضع الليلي والنهاري">الوضع الليلي / Dark</button>
+        <button type="button" class="btn" id="printBtn" aria-label="طباعة أو حفظ PDF">طباعة / PDF</button>
+      </div>
+    </header>
+
+    <nav class="tabs" aria-label="أقسام الشرح التفاعلي">
+      <button type="button" class="tab-btn active" data-tab="arch">1. المخطط المعماري التفاعلي</button>
+      <button type="button" class="tab-btn" data-tab="founder">2. دليل المؤسس (من القشرة)</button>
+      <button type="button" class="tab-btn" data-tab="tests">3. مصفوفة اختبارات القبول (P8-T01..T06)</button>
+    </nav>
+
+    <!-- TAB 1: Interactive Architecture -->
+    <section class="tab-panel active" id="tab-arch" aria-label="Interactive Architecture Diagram">
+      <div class="grid-main">
+        <section class="card">
+          <h2>
+            <span>تدفق التصميم والصلاحيات إلى النواة المحمية (اضغط على أي طبقة)</span>
+            <span class="hint">Interactive SVG — Zero External CDN</span>
+          </h2>
+          <div class="svg-wrap">
+            <svg viewBox="0 0 780 610" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="NexCore Phase 8 Layered Architecture">
+              <defs>
+                <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#525252" />
+                </marker>
+              </defs>
+
+              <!-- Layer 1: @nexcore/ui -->
+              <g class="node-group active" data-node="uikit" tabindex="0" role="button" aria-label="Shared Package @nexcore/ui">
+                <rect class="node-box" x="30" y="16" width="720" height="92" rx="12" fill="#f3f3f3" stroke="#171717" stroke-width="2" />
+                <text x="390" y="42" text-anchor="middle" fill="#171717" font-size="14" font-weight="700">1. @nexcore/ui (packages/ui — Zero SQL / Zero CDN)</text>
+                <text x="390" y="64" text-anchor="middle" fill="#525252" font-size="11.5">Espresso-Fiori Light (#f8f8f8/#171717) &amp; Dark (#101419/#f3f4f6) WCAG 2.2 AA &bull; Cozy (44px) / Compact (32px)</text>
+                <text x="390" y="84" text-anchor="middle" fill="#525252" font-size="11">History Router + Breadcrumbs &bull; DataTable + FilterBar &bull; AwesomeBar (Ctrl+K) &bull; ConnectionsBar &bull; ActivityTimeline &bull; Focus-Trap Modal/Drawer</text>
+              </g>
+
+              <line x1="200" y1="108" x2="200" y2="136" stroke="#525252" stroke-width="2" marker-end="url(#arrow)" />
+              <line x1="390" y1="108" x2="390" y2="136" stroke="#525252" stroke-width="2" marker-end="url(#arrow)" />
+              <line x1="580" y1="108" x2="580" y2="136" stroke="#525252" stroke-width="2" marker-end="url(#arrow)" />
+
+              <!-- Layer 2: 3 Presentation Shells -->
+              <g class="node-group" data-node="shells" tabindex="0" role="button" aria-label="Three Offline Presentation Shells">
+                <rect class="node-box" x="30" y="138" width="720" height="104" rx="12" fill="#f1f8fe" stroke="#0369a1" stroke-width="2" />
+                <text x="390" y="163" text-anchor="middle" fill="#0369a1" font-size="14" font-weight="700">2. Unified Offline Presentation Shells (3 Apps Sharing Espresso-Fiori Tokens)</text>
+                <text x="390" y="185" text-anchor="middle" fill="#171717" font-size="11.5">apps/web-shell/client: 12 RTL Screens + @fontsource/cairo + POS F2/F4 Hold-Park/F9/Esc + NexCRM Smart Filters + PluginErrorBoundary</text>
+                <text x="390" y="205" text-anchor="middle" fill="#525252" font-size="11">apps/owner-pwa (NexPulse Snapshot): Light/Dark prefers-color-scheme + 44px Touch + Exact Piaster Parity</text>
+                <text x="390" y="224" text-anchor="middle" fill="#525252" font-size="11">apps/desktop/src/ui/index.html: Offline Electron Cashier Cozy 44px + window.nexcoreBridge Preserved</text>
+              </g>
+
+              <line x1="250" y1="242" x2="250" y2="272" stroke="#525252" stroke-width="2" marker-end="url(#arrow)" />
+              <line x1="530" y1="242" x2="530" y2="272" stroke="#525252" stroke-width="2" marker-end="url(#arrow)" />
+
+              <!-- Layer 3: Read-Only RBAC Gate & Customers Batch -->
+              <g class="node-group" data-node="contextapi" tabindex="0" role="button" aria-label="Document Context RBAC and Customers Batch API">
+                <rect class="node-box" x="30" y="274" width="350" height="106" rx="12" fill="#fdf8ed" stroke="#9a3412" stroke-width="2" />
+                <text x="205" y="299" text-anchor="middle" fill="#9a3412" font-size="13" font-weight="700">3a. GET /api/documents/:docType/:docId/context</text>
+                <text x="205" y="320" text-anchor="middle" fill="#171717" font-size="11">HttpOnly Session Gate (401 Unauthenticated)</text>
+                <text x="205" y="339" text-anchor="middle" fill="#525252" font-size="10.5">403 Cashier Block on purchase &amp; journal_entry</text>
+                <text x="205" y="357" text-anchor="middle" fill="#525252" font-size="10.5">Redacted GL links on order/transfer for Cashier</text>
+                <text x="205" y="373" text-anchor="middle" fill="#525252" font-size="10.5">Connections + Sanitized audit_logs Timeline</text>
+              </g>
+
+              <g class="node-group" data-node="nexcrm" tabindex="0" role="button" aria-label="Batch Customers Credit and NexCRM">
+                <rect class="node-box" x="400" y="274" width="350" height="106" rx="12" fill="#f0faf3" stroke="#146c43" stroke-width="2" />
+                <text x="575" y="299" text-anchor="middle" fill="#146c43" font-size="13" font-weight="700">3b. GET /api/customers (Batch O(1) Credit) &amp; NexCRM</text>
+                <text x="575" y="320" text-anchor="middle" fill="#171717" font-size="11">Single GROUP BY customer_id Aggregation (Zero N+1)</text>
+                <text x="575" y="339" text-anchor="middle" fill="#525252" font-size="10.5">outstanding_balance_piasters + refunded_orders_count</text>
+                <text x="575" y="357" text-anchor="middle" fill="#525252" font-size="10.5">Smart Filter Chips: all / vip / dormant (&gt;30d) / credit</text>
+                <text x="575" y="373" text-anchor="middle" fill="#525252" font-size="10.5">twenty-ui MIT Pattern &bull; Zero B2B Deals/Pipelines</text>
+              </g>
+
+              <line x1="205" y1="380" x2="205" y2="412" stroke="#525252" stroke-width="2" marker-end="url(#arrow)" />
+              <line x1="575" y1="380" x2="575" y2="412" stroke="#525252" stroke-width="2" marker-end="url(#arrow)" />
+
+              <!-- Layer 4: Protected Write & Plugin Boundary -->
+              <g class="node-group" data-node="boundaries" tabindex="0" role="button" aria-label="Protected Action Bus and Plugin Governance">
+                <rect class="node-box" x="30" y="414" width="720" height="78" rx="12" fill="#f3f3f3" stroke="#525252" stroke-width="2" />
+                <text x="390" y="440" text-anchor="middle" fill="#171717" font-size="13.5" font-weight="700">4. Protected Write &amp; Plugin Boundary (POST /api/action + PluginErrorBoundary)</text>
+                <text x="390" y="460" text-anchor="middle" fill="#525252" font-size="11">All mutations stay on defineAction &bull; Manager/Owner PIN Overrides &amp; 12% Dine-In Service Charge Intact</text>
+                <text x="390" y="479" text-anchor="middle" fill="#525252" font-size="11">Interactive Plugin Manager: requires Badges + Reverse-Dependency Lock Visibility + Zero Direct SQL</text>
+              </g>
+
+              <line x1="390" y1="492" x2="390" y2="516" stroke="#525252" stroke-width="2" marker-end="url(#arrow)" />
+
+              <!-- Layer 5: 61-Table SQLite Kernel -->
+              <g class="node-group" data-node="kernel" tabindex="0" role="button" aria-label="Protected 61-Table SQLite Kernel">
+                <rect class="node-box" x="30" y="518" width="720" height="76" rx="12" fill="#171c22" stroke="#171717" stroke-width="2" />
+                <text x="390" y="544" text-anchor="middle" fill="#f3f4f6" font-size="14" font-weight="700">5. Protected 61-Table SQLite Kernel (Phase 0..7 Untouched)</text>
+                <text x="390" y="564" text-anchor="middle" fill="#c7cdd6" font-size="11.5">audit_logs &bull; orders &bull; order_payments &bull; customers &bull; purchase_invoices &bull; stock_movements &bull; journal_entries</text>
+                <text x="390" y="582" text-anchor="middle" fill="#9aa4b2" font-size="11">16 Triggers &bull; 35 Accounts &bull; 7 Roles &bull; 66 Permissions Preserved Byte-for-Byte</text>
+              </g>
+            </svg>
+          </div>
+        </section>
+
+        <aside class="card detail-panel" id="detailPanel" aria-live="polite">
+          <div class="detail-header">
+            <span class="detail-tag" id="detailTag">Layer 1 — Shared UI Foundation</span>
+            <h2 class="detail-title" id="detailTitle">حزمة التصميم والواجهة الموحدة `@nexcore/ui`</h2>
+            <p class="detail-sub" id="detailSub">packages/ui/src/{tokens.css,theme.ts,router.ts,shortcuts.ts,components/*}</p>
+          </div>
+
+          <div class="detail-section">
+            <h3>منظور البيزنس والأمان (للمؤسس)</h3>
+            <p id="detailAr">
+              بدل ما كل شاشة يكون ليها شكل وألوان مختلفة، بنينا لغة تصميم واحدة هادئة ومريحة للعين في النهار والليل. شاشات الكاشير والمطبخ أزرارها كبيرة ومريحة للتاتش (44px)، وشاشات الحسابات والمخزون مضغوطة بوضوح عشان تعرض بيانات أكتر في نفس الشاشة، وكل ده شغال 100% أوفلاين من غير إنترنت.
+            </p>
+          </div>
+
+          <div class="detail-section">
+            <h3>Technical Architecture &amp; Controls</h3>
+            <ul id="detailList">
+              <li>Pure browser/DOM React + TypeScript package with zero <span class="ltr-code">node:sqlite</span> or backend SQL imports.</li>
+              <li>WCAG 2.2 AA Light (<span class="ltr-code">#f8f8f8/#171717</span>) &amp; Dark (<span class="ltr-code">#101419/#f3f4f6</span>) tokens verified via <span class="ltr-code">computeContrastRatio &gt;= 4.5:1</span>.</li>
+              <li>History URL router (<span class="ltr-code">parseAppUrl</span> / <span class="ltr-code">buildAppUrl</span> / <span class="ltr-code">buildBreadcrumbs</span>) + <span class="ltr-code">Ctrl+K</span> <span class="ltr-code">AwesomeBar</span>.</li>
+              <li>Focus-trapped <span class="ltr-code">Modal</span> / <span class="ltr-code">Drawer</span> (<span class="ltr-code">Escape</span> close) + <span class="ltr-code">DataTable</span>, <span class="ltr-code">FilterBar</span>, <span class="ltr-code">ConnectionsBar</span>, and <span class="ltr-code">ActivityTimeline</span>.</li>
+            </ul>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 2: Founder Guided Overview -->
+    <section class="tab-panel" id="tab-founder" aria-label="Founder Guided Overview">
+      <div class="cards-grid">
+        <article class="info-card">
+          <header>
+            <h3>1. هوية بصرية هادئة للعين (Espresso-Fiori)</h3>
+            <span class="badge ok">WCAG 2.2 AA</span>
+          </header>
+          <p>
+            تم استبدال القوائم الداكنة والأزرار الصارخة بخلفية فاتحة هادئة وأزرار فحمية واضحة، مع وضع ليلي تلقائي أو يدوي وتباين مريح للقراءة الطويلة، والألوان مخصصة فقط لحالات النجاح أو التحذير أو الخطأ.
+          </p>
+        </article>
+
+        <article class="info-card">
+          <header>
+            <h3>2. كثافة ذكية حسب طبيعة الشغل</h3>
+            <span class="badge">Cozy vs Compact</span>
+          </header>
+          <p>
+            الكاشير والمطبخ والموبايل بيشتغلوا بوضع <strong>مريح للتاتش (44px)</strong> عشان الغلطات تقل، بينما الحسابات والمخزون والمشتريات والعملاء بيشتغلوا بوضع <strong>مضغوط ومنظم (32px)</strong> لعرض تفاصيل أكتر في الشاشة.
+          </p>
+          <div class="density-demo" aria-label="مقارنة مقاس الأزرار">
+            <span class="density-pill cozy tabular-nums">Cozy POS: 44px</span>
+            <span class="density-pill compact tabular-nums">Compact Office: 32px</span>
+          </div>
+        </article>
+
+        <article class="info-card">
+          <header>
+            <h3>3. بحث Ctrl+K وروابط مستندات محمية</h3>
+            <span class="badge warn">RBAC Protected</span>
+          </header>
+          <p>
+            بضغطة <span class="ltr-code">Ctrl+K</span> تقدر تنط لأي شاشة أو صنف أو عميل أو فاتورة، وداخل أي فاتورة أو طلب شراء بتظهر الوثائق المرتبطة والخط الزمني — مع منع الكاشير تماماً من فتح قيود اليومية أو فواتير الشراء أو رؤية الروابط المحاسبية.
+          </p>
+        </article>
+
+        <article class="info-card">
+          <header>
+            <h3>4. عملاء NexCRM بدون تعقيد شركات B2B</h3>
+            <span class="badge ok">Twenty UX Clean-Room</span>
+          </header>
+          <p>
+            فلاتر جاهزة بضغطة واحدة: <strong>الكل</strong>، <strong>عملاء VIP</strong>، <strong>غائبين أكتر من 30 يوم</strong>، و<strong>لهم رصيد آجل</strong>. ومعاهم درج جانبي للخط الزمني للعميل وزر تواصل واتساب مباشر — بدون أي تعقيد مبيعات شركات.
+          </p>
+        </article>
+
+        <article class="info-card">
+          <header>
+            <h3>5. سرعة الكاشير وتعليق الفاتورة محلياً</h3>
+            <span class="badge">F2 / F4 / F9 / Esc</span>
+          </header>
+          <p>
+            اختصارات كيبورد للكاشير: <span class="ltr-code">F2</span> للباركود، <span class="ltr-code">F4</span> لتعليق السلة محلياً على نفس الجهاز لحد ما الزبون يرجع يكمل، <span class="ltr-code">F9</span> للدفع، و<span class="ltr-code">Esc</span> للإلغاء. وكل أقفال الـ <span class="ltr-code">PIN</span> وخدمة الصالة الـ 12% زي ما هي بدون أي تنازل.
+          </p>
+        </article>
+
+        <article class="info-card">
+          <header>
+            <h3>6. توحيد الثلاث تطبيقات أوفلاين 100%</h3>
+            <span class="badge ok">Zero CDN</span>
+          </header>
+          <p>
+            شاشة الويب الرئيسية (<span class="ltr-code">web-shell</span>)، وتطبيق متابعة المالك (<span class="ltr-code">NexPulse</span>)، وتطبيق الكاشير على الكمبيوتر (<span class="ltr-code">Desktop</span>) كلهم بقوا بنفس الألوان والخط العربي المحلي <span class="ltr-code">Cairo</span> من غير نقطة إنترنت.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <!-- TAB 3: Acceptance Gate Matrix -->
+    <section class="tab-panel" id="tab-tests" aria-label="Phase 8 Acceptance Test Matrix">
+      <div class="card">
+        <h2>
+          <span>سجل اختبارات القبول للمرحلة 8 (`feature_list.json` &amp; `acceptance/phase-8/run`)</span>
+          <span class="hint">Verified against JUnit XML</span>
+        </h2>
+        <div style="overflow-x: auto;">
+          <table class="gate-table">
+            <thead>
+              <tr>
+                <th>Test ID</th>
+                <th>نطاق الاختبار (Scope)</th>
+                <th>المعيار الأمني والوظيفي المتحقق منه</th>
+                <th>الحزمة / الملف</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="badge ok tabular-nums">P8-T01</span></td>
+                <td>حزمة التصميم <span class="ltr-code">@nexcore/ui</span></td>
+                <td>تباين Light/Dark WCAG 2.2 AA (&gt;= 4.5:1)، كثافة Cozy 44px vs Compact 32px، الراوتر العربي وBreadcrumbs، DataTable/FilterBar، وبحث AwesomeBar (Ctrl+K).</td>
+                <td><span class="ltr-code">packages/ui/test/ui-kit.test.ts</span></td>
+              </tr>
+              <tr>
+                <td><span class="badge ok tabular-nums">P8-T02</span></td>
+                <td>مسار سياق المستند وروابط SPA</td>
+                <td>جلسة <span class="ltr-code">HttpOnly</span> (401)، حظر الكاشير (403) عن المشتريات والقيود، حجب روابط الـ GL من الفاتورة للكاشير، سجل Connections + <span class="ltr-code">audit_logs</span> للمدير والمالك، وروابط المتصفح العميقة.</td>
+                <td><span class="ltr-code">apps/web-shell/test/phase8-context-crm.test.ts</span></td>
+              </tr>
+              <tr>
+                <td><span class="badge ok tabular-nums">P8-T03</span></td>
+                <td>الرصيد الآجل المجمّع وNexCRM</td>
+                <td>حساب <span class="ltr-code">outstanding_balance_piasters</span> في استعلام واحد بدون N+1، فلاتر <span class="ltr-code">all/vip/dormant/credit</span>، ودرج Timeline للعميل بدون أي تعقيد B2B.</td>
+                <td><span class="ltr-code">phase8-context-crm.test.ts</span> + <span class="ltr-code">phase8-client-ux.test.ts</span></td>
+              </tr>
+              <tr>
+                <td><span class="badge ok tabular-nums">P8-T04</span></td>
+                <td>اختصارات الكاشير وسهولة الوصول</td>
+                <td>اختصارات <span class="ltr-code">F2/F4/F9/Esc</span> وتعليق السلة محلياً، حبس التركيز وإغلاق <span class="ltr-code">Escape</span> في Modal/Drawer، مع بقاء أقفال Manager PIN وخدمة الـ 12%.</td>
+                <td><span class="ltr-code">apps/web-shell/test/phase8-client-ux.test.ts</span></td>
+              </tr>
+              <tr>
+                <td><span class="badge ok tabular-nums">P8-T05</span></td>
+                <td>مدير الإضافات وتوحيد الـ 3 تطبيقات</td>
+                <td>عرض اعتماديات الإضافات وقفل التعطيل العكسي داخل <span class="ltr-code">PluginErrorBoundary</span>، ومطابقة ألوان Espresso-Fiori أوفلاين في <span class="ltr-code">owner-pwa</span> و<span class="ltr-code">desktop</span>.</td>
+                <td><span class="ltr-code">phase8-context-crm.test.ts</span> + <span class="ltr-code">phase8-client-ux.test.ts</span></td>
+              </tr>
+              <tr>
+                <td><span class="badge ok tabular-nums">P8-T06</span></td>
+                <td>بناء الإنتاج الأوفلاين وعدم التراجع</td>
+                <td>تحقق من حزمة <span class="ltr-code">apps/web-shell/dist/public</span> بخطوط <span class="ltr-code">Cairo</span> المحلية وصفر روابط CDN خارجية، واجتياز اختبارات Phase 0..7 بدون أي تراجع.</td>
+                <td><span class="ltr-code">acceptance/phase-8/run</span> + <span class="ltr-code">phase8-client-ux.test.ts</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      var details = {
+        uikit: {
+          tag: "Layer 1 — Shared UI Foundation",
+          title: "حزمة التصميم والواجهة الموحدة `@nexcore/ui`",
+          sub: "packages/ui/src/{tokens.css,theme.ts,router.ts,shortcuts.ts,components/*}",
+          ar: "بدل ما كل شاشة يكون ليها شكل وألوان مختلفة، بنينا لغة تصميم واحدة هادئة ومريحة للعين في النهار والليل. شاشات الكاشير والمطبخ أزرارها كبيرة ومريحة للتاتش (44px)، وشاشات الحسابات والمخزون مضغوطة بوضوح عشان تعرض بيانات أكتر في نفس الشاشة، وكل ده شغال 100% أوفلاين من غير إنترنت.",
+          items: [
+            "Pure browser/DOM React + TypeScript package with zero node:sqlite or backend SQL imports.",
+            "WCAG 2.2 AA Light (#f8f8f8/#171717) & Dark (#101419/#f3f4f6) tokens verified via computeContrastRatio >= 4.5:1.",
+            "History URL router (parseAppUrl / buildAppUrl / buildBreadcrumbs) + Ctrl+K AwesomeBar.",
+            "Focus-trapped Modal / Drawer (Escape close) + DataTable, FilterBar, ConnectionsBar, and ActivityTimeline."
+          ]
+        },
+        shells: {
+          tag: "Layer 2 — Unified Offline Presentation Shells",
+          title: "توحيد شاشات الويب وتطبيق المالك وتطبيق الكاشير",
+          sub: "apps/web-shell/client/* + apps/owner-pwa/src/index.ts + apps/desktop/src/ui/index.html",
+          ar: "كل الواجهات الثلاث (إدارة المحل والويب، وتطبيق متابعة المالك NexPulse، وتطبيق الكاشير على الديسكتوب) بتشتغل بنفس الهوية البصرية وخط Cairo المحلي. في الكاشير اختصارات F2/F4/F9/Esc بتسرّع البيع مع تعليق السلة محلياً على نفس الجهاز من غير ما تغير قاعدة البيانات أو تضعف أقفال الـ PIN.",
+          items: [
+            "apps/web-shell/client bundles @nexcore/ui + local @fontsource/cairo .woff2 fonts into dist/public (zero CDN).",
+            "PosPage & KdsPage default to Cozy (44px) density with F2 barcode, F4 local Hold-Park cart, F9 checkout, Esc clear.",
+            "SettingsPage upgrades the Plugins tab with requires badges, reverse-dependency lock visibility, and PluginErrorBoundary isolation.",
+            "apps/owner-pwa & apps/desktop/src/ui/index.html share Espresso-Fiori Light/Dark tokens while preserving all IDs and parity metrics."
+          ]
+        },
+        contextapi: {
+          tag: "Layer 3a — Document Context RBAC API",
+          title: "بوابة قراءة روابط المستندات والخط الزمني المحمية",
+          sub: "GET /api/documents/:docType/:docId/context in apps/web-shell/src/server.ts",
+          ar: "لما المدير يفتح فاتورة بيع أو شراء، بيشوف فوراً الوردية والعميل وحركة المخزن والقيد المحاسبي وسجل التعديلات. ولو كاشير حاول يفتح فاتورة شراء أو قيد يومية بيتمنع فوراً (403)، وحتى في فواتير البيع بنخفي عنه روابط القيود المحاسبية.",
+          items: [
+            "Read-only endpoint gated behind HttpOnly cookie session (401 UNAUTHENTICATED if missing).",
+            "Strict RBAC: cashier receives 403 RBAC_DENIED on purchase and journal_entry; journal_entry links redacted on order/transfer.",
+            "Unknown docType returns 400 INVALID_DOC_TYPE; missing document returns 404 DOCUMENT_NOT_FOUND.",
+            "Hydrates connections and newest-first sanitized audit_logs timeline (excluding phone_search_hmac and pin_code_hash)."
+          ]
+        },
+        nexcrm: {
+          tag: "Layer 3b — Batch Credit & Lightweight NexCRM",
+          title: "رصيد العملاء الآجل في استعلام واحد وفلاتر NexCRM",
+          sub: "GET /api/customers + apps/web-shell/client/src/pages/CustomersPage.tsx",
+          ar: "شاشة العملاء بقت بتعرض الرصيد الآجل لكل عميل بسرعة في استعلام مجمّع واحد، مع فلاتر جاهزة بضغطة واحدة للعملاء الـ VIP أو الغائبين أكتر من 30 يوم أو اللي عليهم آجل، ودرج جانبي فيه تاريخ العميل وزر واتساب — من غير أي تعقيد B2B.",
+          items: [
+            "Single GROUP BY customer_id SQL query computes outstanding_balance_piasters + refunded_orders_count (zero N+1).",
+            "Keeps packages/plugin-harness listCustomerSummaries and DB schema untouched.",
+            "Smart Filter Chips (all / vip / dormant > 30d / credit > 0) + Customer Timeline Drawer inspired by twenty-ui (MIT).",
+            "Strict clean-room separation: zero AGPLv3 code copied and zero B2B Deals/Pipelines/Kanban/IMAP bloat."
+          ]
+        },
+        boundaries: {
+          tag: "Layer 4 — Protected Writes & Plugin Isolation",
+          title: "مسار الكتابة المحمي وعزل الإضافات",
+          sub: "POST /api/action + PluginErrorBoundary + scripts/lint-plugin-boundaries.mjs",
+          ar: "كل العمليات اللي بتعدل رصيد أو مخزن أو أسعار لسه ماشية في مسارها المحمي الوحيد (defineAction) وبأقفال PIN المدير والمالك، وكل إضافة شغالة جوه صندوق معزول عشان لو حصل فيها أي عطل ما توقفش البيع.",
+          items: [
+            "Zero direct INSERT/UPDATE/DELETE statements in Phase 8 Web Shell routes (verified by lint-plugin-boundaries.mjs).",
+            "Manager/Owner Argon2id PIN overrides and 12% dine-in service charge remain fully enforced.",
+            "getActivePluginDependents surfaces reverse-dependency disable locks matching NexCorePluginHarness.",
+            "PluginErrorBoundary isolates plugin rendering faults from core POS and accounting screens."
+          ]
+        },
+        kernel: {
+          tag: "Layer 5 — Protected 61-Table SQLite Kernel",
+          title: "النواة المالية والمخزنية المحمية (Phase 0..7)",
+          sub: "packages/database/* + packages/core/* + acceptance/phase-8/run",
+          ar: "قلب النظام اللي اتبنى واتختم في المراحل من 0 إلى 7 ما لمسناهوش خالص: نفس الـ 61 جدول والـ 16 Trigger اللي بيحموا الحسابات والمخزون ونفس الـ 35 حساب و7 أدوار و66 صلاحية.",
+          items: [
+            "Zero schema migrations or changes to the 61 tables, 16 triggers, 35 accounts, 7 roles, and 66 permissions.",
+            "verify-signoff --phase 7 + pnpm verify + lint-forbidden.sh + lint-plugin-boundaries.mjs enforced in acceptance/phase-8/run.",
+            "Manifest verification maps P8-T01..P8-T06 directly to JUnit XML test cases.",
+            "Signed Phase 7 baseline (phase-7-accepted) preserved with zero regression."
+          ]
+        }
+      };
+
+      var tagEl = document.getElementById("detailTag");
+      var titleEl = document.getElementById("detailTitle");
+      var subEl = document.getElementById("detailSub");
+      var arEl = document.getElementById("detailAr");
+      var listEl = document.getElementById("detailList");
+      var groups = Array.prototype.slice.call(document.querySelectorAll(".node-group"));
+
+      function selectNode(key) {
+        var d = details[key];
+        if (!d) return;
+        tagEl.textContent = d.tag;
+        titleEl.textContent = d.title;
+        subEl.textContent = d.sub;
+        arEl.textContent = d.ar;
+        while (listEl.firstChild) {
+          listEl.removeChild(listEl.firstChild);
+        }
+        for (var i = 0; i < d.items.length; i += 1) {
+          var li = document.createElement("li");
+          li.textContent = d.items[i];
+          listEl.appendChild(li);
+        }
+        groups.forEach(function (g) {
+          if (g.getAttribute("data-node") === key) {
+            g.classList.add("active");
+          } else {
+            g.classList.remove("active");
+          }
+        });
+      }
+
+      groups.forEach(function (g) {
+        g.addEventListener("click", function () {
+          selectNode(g.getAttribute("data-node"));
+        });
+        g.addEventListener("keydown", function (ev) {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            selectNode(g.getAttribute("data-node"));
+          }
+        });
+      });
+
+      var tabBtns = Array.prototype.slice.call(document.querySelectorAll(".tab-btn"));
+      var tabPanels = Array.prototype.slice.call(document.querySelectorAll(".tab-panel"));
+      tabBtns.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var target = btn.getAttribute("data-tab");
+          tabBtns.forEach(function (b) {
+            b.classList.toggle("active", b === btn);
+          });
+          tabPanels.forEach(function (p) {
+            p.classList.toggle("active", p.id === "tab-" + target);
+          });
+        });
+      });
+
+      var themeBtn = document.getElementById("themeToggle");
+      themeBtn.addEventListener("click", function () {
+        var html = document.documentElement;
+        var next = html.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        html.setAttribute("data-theme", next);
+        themeBtn.textContent = next === "dark" ? "الوضع النهاري / Light" : "الوضع الليلي / Dark";
+      });
+
+      document.getElementById("printBtn").addEventListener("click", function () {
+        window.print();
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -172,6 +172,35 @@
           "description": "Offline React/Vite RTL bundle serving, live PluginErrorBoundary & ui_slots plugin integration, Retail <-> Cafe preset switching, and PIN-approved + rejected NexPilot proposals"
         }
       ]
+    },
+    "8": {
+      "name": "Phase 8 — Espresso-Fiori Unified Design System (@nexcore/ui), Document Context API & Lightweight NexCRM UX",
+      "tests": [
+        {
+          "test_id": "P8-T01",
+          "description": "@nexcore/ui Espresso-Fiori Light/Dark WCAG 2.2 AA contrast tokens, Cozy (44px) vs Compact (32px) density rules, RTL URL router & breadcrumb builder, DataTable/FilterBar, and AwesomeBar (Ctrl+K) fuzzy search"
+        },
+        {
+          "test_id": "P8-T02",
+          "description": "Web-Shell GET /api/documents/:docType/:docId/context HttpOnly auth & strict RBAC (401 unauthenticated, 403 cashier block on purchase/journal_entry, redacted ledger links on order, full Connections + audit_logs timeline for owner/manager) and SPA deep-link serving"
+        },
+        {
+          "test_id": "P8-T03",
+          "description": "Batch GET /api/customers outstanding_balance_piasters enrichment (zero N+1), NexCRM smart filter chips (all/vip/dormant/credit), and Customer Timeline Drawer without B2B CRM bloat"
+        },
+        {
+          "test_id": "P8-T04",
+          "description": "POS F2/F4 local Hold-Park/F9/Esc keyboard shortcuts, accessible Modal/Drawer focus-trap & Escape dismissal, and preserved Manager/Owner PIN overrides & 12% service charge"
+        },
+        {
+          "test_id": "P8-T05",
+          "description": "Interactive Plugin Manager dependency graph & reverse-dependency lock visibility inside PluginErrorBoundary, plus apps/owner-pwa & apps/desktop Espresso-Fiori offline token alignment"
+        },
+        {
+          "test_id": "P8-T06",
+          "description": "Full offline Vite production build (apps/web-shell/dist/public) zero-CDN verification & zero-regression across Phase 0..7 suites"
+        }
+      ]
     }
   }
 }
