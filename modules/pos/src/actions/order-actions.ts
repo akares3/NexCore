@@ -1743,7 +1743,7 @@ export const posOrderApplyDiscountAction = defineAction<
       }
 
       requireManagerOrOwner(ctx.db, approverId, 'pos.order.applyDiscount');
-      if (input.approved_by && !ctx.overrideByUserId) {
+      if (input.approved_by && ctx.overrideByUserId !== approverId) {
         if (!input.approver_pin) {
           throw new Error(
             'MANAGER_PIN_REQUIRED: approver_pin must be verified when exceeding discount cap or selling below cost',

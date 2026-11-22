@@ -258,7 +258,7 @@ export const posOrderOverrideItemPriceAction = defineAction<
     }
 
     // Always verify PIN when an external approver is used OR when selling below cost
-    if ((!actorIsManagerOrOwner || isBelowCost) && !ctx.overrideByUserId) {
+    if ((!actorIsManagerOrOwner || isBelowCost) && ctx.overrideByUserId !== approverId) {
       if (!input.approver_pin) {
         throw new Error(
           'MANAGER_PIN_REQUIRED: approver_pin must be verified for price override or below-cost sale',

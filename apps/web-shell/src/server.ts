@@ -260,6 +260,21 @@ function verifyManagerPinIfProvided(
   if (!overrideByUserId) {
     return { ok: true };
   }
+  const overrideUser = db
+    .prepare(
+      `SELECT u.id, r.code AS role_code
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE u.id = ? AND u.is_active = 1`,
+    )
+    .get(overrideByUserId) as { id: string; role_code: string } | undefined;
+  if (!overrideUser || (overrideUser.role_code !== 'owner' && overrideUser.role_code !== 'manager')) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'OVERRIDE_ROLE_FORBIDDEN: يتطلب صلاحية مدير أو مالك للاعتماد',
+    };
+  }
   if (!managerPin) {
     return { ok: false, status: 403, error: 'MANAGER_PIN_REQUIRED' };
   }
@@ -1099,6 +1114,54 @@ export async function startWebShellServer(
         if (!pinCheck.ok) {
           sendJson(res, pinCheck.status, { ok: false, error: pinCheck.error });
           return;
+        }
+
+        // Prevent forging payload approver fields without verified Manager/Owner PIN matching that approver
+        const payloadApproverValues = (
+          ['approved_by_user_id', 'approved_by', 'approver_user_id'] as const
+        )
+          .map((key) =>
+            typeof rawPayload[key] === 'string' && rawPayload[key].trim().length > 0
+              ? rawPayload[key].trim()
+              : undefined,
+          )
+          .filter((v): v is string => v !== undefined);
+        const uniquePayloadApprovers = Array.from(new Set(payloadApproverValues));
+        if (uniquePayloadApprovers.length > 1) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'APPROVER_MISMATCH: تعارض في هوية المستخدم المعتمد',
+          });
+          return;
+        }
+        const payloadApproverId = uniquePayloadApprovers[0];
+        if (payloadApproverId) {
+          if (overrideByUserId) {
+            if (overrideByUserId !== payloadApproverId) {
+              sendJson(res, 403, {
+                ok: false,
+                error: 'APPROVER_MISMATCH: المستخدم المعتمد غير مطابق لمستخدم رقم الموافقة',
+              });
+              return;
+            }
+          } else {
+            const sessionIsSelfManagerOrOwner =
+              (session.roleCode === 'owner' || session.roleCode === 'manager') &&
+              payloadApproverId === session.userId;
+            const actionVerifiesInlineApproverPin =
+              (actionName === 'pos.order.overrideItemPrice' ||
+                actionName === 'pos.order.applyDiscount') &&
+              typeof rawPayload['approver_pin'] === 'string' &&
+              rawPayload['approver_pin'].trim().length > 0;
+            if (!sessionIsSelfManagerOrOwner && !actionVerifiesInlineApproverPin) {
+              sendJson(res, 403, {
+                ok: false,
+                error:
+                  'MANAGER_PIN_REQUIRED: يتطلب التحقق من رقم موافقة المدير أو المالك لتعيين المعتمد',
+              });
+              return;
+            }
+          }
         }
 
         const result = executeRegisteredAction(actionName, rawPayload, {

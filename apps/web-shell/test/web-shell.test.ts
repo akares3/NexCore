@@ -868,6 +868,63 @@ describe('Phase 7 Web Shell Security, Financial Atomicity & UI Hardening (P7-T04
         });
         expect(hugeRes.status).toBe(413);
 
+        // 6b. P0 Security Regression: block cashier self-override PIN, approver mismatch, and forged approved_by_user_id on /api/action
+        const selfOverrideRes = await authedFetch(`${server.url}/api/action`, cashierAuth.cookie, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'pos.order.overrideItemPrice',
+            override_by_user_id: 'user_cashier_1',
+            manager_pin: '1234',
+            payload: {
+              order_id: 'ord_dummy',
+              order_item_id: 'oi_dummy',
+              new_unit_price_piasters: 1,
+              allow_below_cost: true,
+              approved_by: 'user_owner_default',
+            },
+          }),
+        });
+        expect(selfOverrideRes.status).toBe(403);
+        const selfOverrideJson = (await selfOverrideRes.json()) as { error?: string };
+        expect(selfOverrideJson.error).toContain('OVERRIDE_ROLE_FORBIDDEN');
+
+        const mismatchOverrideRes = await authedFetch(`${server.url}/api/action`, cashierAuth.cookie, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'pos.order.applyDiscount',
+            override_by_user_id: 'user_manager_1',
+            manager_pin: '9988',
+            payload: {
+              order_id: 'ord_dummy',
+              discount_type: 'percentage',
+              value: 10000,
+              reason: 'forged owner attribution',
+              approved_by: 'user_owner_default',
+            },
+          }),
+        });
+        expect(mismatchOverrideRes.status).toBe(403);
+        const mismatchJson = (await mismatchOverrideRes.json()) as { error?: string };
+        expect(mismatchJson.error).toContain('APPROVER_MISMATCH');
+
+        const forgedApproverRes = await authedFetch(`${server.url}/api/action`, cashierAuth.cookie, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'pos.order.voidOrder',
+            payload: {
+              order_id: 'ord_dummy',
+              reason: 'forged void without pin',
+              approved_by_user_id: 'user_owner_default',
+            },
+          }),
+        });
+        expect(forgedApproverRes.status).toBe(403);
+        const forgedApproverJson = (await forgedApproverRes.json()) as { error?: string };
+        expect(forgedApproverJson.error).toContain('MANAGER_PIN_REQUIRED');
+
         // 7. Logout invalidates session cookie
         await authedFetch(`${server.url}/api/auth/logout`, cashierAuth.cookie, { method: 'POST' });
         expect((await authedFetch(`${server.url}/api/auth/me`, cashierAuth.cookie)).status).toBe(401);
