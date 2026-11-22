@@ -31,7 +31,13 @@ async function main(): Promise<void> {
   const portRaw = Number.parseInt(process.env['NEXCORE_PORT'] ?? '4170', 10);
   const port = Number.isInteger(portRaw) && portRaw > 0 ? portRaw : 4170;
 
-  const running = await startWebShellServer({ db, host, port });
+  const running = await startWebShellServer({
+    db,
+    dbPath,
+    backupDir: path.resolve(path.dirname(dbPath), 'backups'),
+    host,
+    port,
+  });
   const lanIps = getLanIpv4Addresses();
 
   console.log('');
@@ -46,7 +52,11 @@ async function main(): Promise<void> {
 
   const shutdown = (): void => {
     void running.close().finally(() => {
-      db.close();
+      try {
+        running.getDb().close();
+      } catch {
+        // ignore if already closed
+      }
       process.exit(0);
     });
   };

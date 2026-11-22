@@ -13,6 +13,95 @@ export interface CairoDemoSeedResult {
   items_count: number;
 }
 
+export interface FreshSeedOptions {
+  organizationName?: string;
+  branchName?: string;
+  ownerPin?: string;
+}
+
+function seedDefaultExpenseCategories(db: DatabaseSync): void {
+  const categories: Array<{ id: string; name: string; account_id: string }> = [
+    { id: 'expcat_rent', name: 'إيجار ومرافق', account_id: 'acc_6010' },
+    { id: 'expcat_shipping', name: 'شحن ونثريات فرع', account_id: 'acc_6010' },
+    { id: 'expcat_maint', name: 'صيانة وتشغيل', account_id: 'acc_6010' },
+  ];
+
+  for (const cat of categories) {
+    const exists = db
+      .prepare('SELECT id FROM expense_categories WHERE id = ? OR name = ?')
+      .get(cat.id, cat.name) as { id: string } | undefined;
+    if (!exists) {
+      executeRegisteredAction(
+        'accounting.expenseCategory.create',
+        { id: cat.id, name: cat.name, account_id: cat.account_id },
+        {
+          db,
+          actorType: 'user',
+          actorId: 'user_owner_default',
+          deviceId: 'device_srv_br1',
+          idempotencyKey: `seed-expcat:${cat.id}`,
+        },
+      );
+    }
+  }
+}
+
+/**
+ * Initializes a clean Day-1 blank company (0 demo items, 0 suppliers, 0 orders) ready for real onboarding.
+ */
+export function seedFreshCompanyDatabase(
+  db: DatabaseSync,
+  options?: FreshSeedOptions,
+): CairoDemoSeedResult {
+  const versionRow = db.prepare('PRAGMA user_version;').get() as
+    | { user_version: number }
+    | undefined;
+  if ((versionRow?.user_version ?? 0) < 2) {
+    applySchemaAndSeeds(db);
+  }
+
+  const orgName = options?.organizationName?.trim() || 'شركتي الجديدة — NexCore';
+  const branchName = options?.branchName?.trim() || 'الفرع الرئيسي';
+  const ownerPinHash = hashPinOrPassword(options?.ownerPin?.trim() || '0000');
+  const nowIso = new Date().toISOString();
+
+  db.prepare('UPDATE organizations SET name = ? WHERE id = ?').run(orgName, 'org_default');
+  db.prepare('UPDATE branches SET name = ?, code = ? WHERE id = ?').run(
+    branchName,
+    'BR-MAIN',
+    'branch_br1',
+  );
+  db.prepare('UPDATE warehouses SET name = ? WHERE id = ?').run('المخزن الرئيسي', 'wh_br1_main');
+  db.prepare(
+    "UPDATE users SET name = 'مدير النظام — المالك', pin_code_hash = ?, pin_failed_attempts = 0, pin_locked_until = NULL WHERE id = 'user_owner_default'",
+  ).run(ownerPinHash);
+
+  seedDefaultExpenseCategories(db);
+
+  const harness = new NexCorePluginHarness();
+  harness.applyVerticalPreset(db, 'branch_br1', 'retail', {
+    actorId: 'user_owner_default',
+    deviceId: 'device_srv_br1',
+    idempotencyKeyPrefix: 'fresh_init_retail',
+  });
+
+  db.prepare(
+    `INSERT OR REPLACE INTO settings (key, branch_id, value_json, updated_at)
+     VALUES ('app:data_mode', 'GLOBAL', ?, ?)`,
+  ).run(JSON.stringify({ mode: 'fresh' }), nowIso);
+
+  const branchCounts = db
+    .prepare('SELECT COUNT(*) AS cnt FROM branches WHERE is_active = 1')
+    .get() as unknown as { cnt: number };
+
+  return {
+    already_seeded: false,
+    organization_name: orgName,
+    branches_count: Number(branchCounts.cnt),
+    items_count: 0,
+  };
+}
+
 /**
  * Idempotently initializes the database schema/seeds and populates the Cairo Multi-Branch Retail + Optional F&B Demo.
  */
@@ -149,6 +238,26 @@ export function seedCairoDemoDatabase(db: DatabaseSync): CairoDemoSeedResult {
        ('item_caf_cak', 'CAF-CAK', '6220002000032', 'تشيز كيك لوتس', 'cat_cafe', 'ready_item', 'piece', 'piece', 1, 5500000, 14500, 4, 'kitchen', 1, 0, 1, '2026-01-01T00:00:00Z')`,
   ).run();
 
+  const swatches: Record<string, string> = {
+    item_tee_blk_l: '#1E293B',
+    item_tee_blk_m: '#0F172A',
+    item_tee_wht_l: '#E2E8F0',
+    item_hdy_gry_xl: '#64748B',
+    item_hdy_blk_l: '#334155',
+    item_shu_wht_42: '#0EA5E9',
+    item_shu_wht_43: '#0284C7',
+    item_acc_cap_01: '#D97706',
+    item_caf_lat: '#B45309',
+    item_caf_esp: '#78350F',
+    item_caf_cak: '#E11D48',
+  };
+  for (const [itemId, color] of Object.entries(swatches)) {
+    db.prepare(
+      `INSERT OR REPLACE INTO settings (key, branch_id, value_json, updated_at)
+       VALUES (?, 'GLOBAL', ?, ?)`,
+    ).run(`item_swatch:${itemId}`, JSON.stringify({ color }), nowIso);
+  }
+
   // Opening GL capital + cash drawer float
   executeRegisteredAction(
     'accounting.openingBalance.set',
@@ -184,6 +293,45 @@ export function seedCairoDemoDatabase(db: DatabaseSync): CairoDemoSeedResult {
     },
   );
 
+  seedDefaultExpenseCategories(db);
+
+  // Seed 2 real suppliers
+  executeRegisteredAction(
+    'inventory.supplier.create',
+    {
+      id: 'sup_nile_textiles',
+      name: 'شركة النيل للنسيج والملابس',
+      phone: '01022223333',
+      tax_id: '301-445-812',
+      payment_terms: 'آجل 30 يوم',
+    },
+    {
+      db,
+      actorType: 'user',
+      actorId: 'user_owner_default',
+      deviceId: 'device_srv_br1',
+      idempotencyKey: 'demo-sup-nile',
+    },
+  );
+
+  executeRegisteredAction(
+    'inventory.supplier.create',
+    {
+      id: 'sup_cairo_roastery',
+      name: 'كايرو روستري للبن والخامات',
+      phone: '01133334444',
+      tax_id: '412-901-225',
+      payment_terms: 'نقدي / أسبوعي',
+    },
+    {
+      db,
+      actorType: 'user',
+      actorId: 'user_owner_default',
+      deviceId: 'device_srv_br1',
+      idempotencyKey: 'demo-sup-roastery',
+    },
+  );
+
   const stockSeeds: Array<[string, string, number, number]> = [
     ['wh_central', 'item_tee_blk_l', 45, 20000000],
     ['wh_br1_main', 'item_tee_blk_l', 12, 20000000],
@@ -213,7 +361,7 @@ export function seedCairoDemoDatabase(db: DatabaseSync): CairoDemoSeedResult {
     ['wh_br1_main', 'item_shu_wht_43', 5, 78000000],
     ['wh_nasr', 'item_shu_wht_43', 3, 78000000], // Low stock
 
-    ['wh_central', 'item_acc_cap_01', 40, 11000000],
+    ['wh_central', 'item_acc_cap_01', 35, 11000000],
     ['wh_br1_main', 'item_acc_cap_01', 15, 11000000],
     ['wh_nasr', 'item_acc_cap_01', 10, 11000000],
 
@@ -240,6 +388,86 @@ export function seedCairoDemoDatabase(db: DatabaseSync): CairoDemoSeedResult {
       },
     );
   }
+
+  // Record 1 real posted supplier purchase invoice (+5 caps in wh_central = 40 total) with GL + VAT Input
+  const purchaseRes = executeRegisteredAction(
+    'inventory.stock.recordPurchase',
+    {
+      id: 'pinv_demo_001',
+      branch_id: 'branch_br1',
+      warehouse_id: 'wh_central',
+      supplier_id: 'sup_nile_textiles',
+      invoice_number: 'INV-2026-001',
+      invoice_date: new Date().toISOString().slice(0, 10),
+      created_by: 'user_owner_default',
+      lines: [
+        {
+          item_id: 'item_acc_cap_01',
+          purchase_qty: 5,
+          quantity_base_units: 5,
+          unit_cost_milli_piasters: 11000000,
+          line_net_piasters: 55000,
+          line_vat_piasters: 7700,
+        },
+      ],
+    },
+    {
+      db,
+      actorType: 'user',
+      actorId: 'user_owner_default',
+      deviceId: 'device_srv_br1',
+      idempotencyKey: 'demo-purch-001',
+    },
+  ).data as {
+    purchase_invoice_id: string;
+    subtotal_piasters: number;
+    vat_input_receivable_piasters: number;
+    total_piasters: number;
+  };
+
+  const purchaseJe = executeRegisteredAction(
+    'accounting.journal.post',
+    {
+      branch_id: 'branch_br1',
+      description: 'فاتورة مشتريات INV-2026-001 — شركة النيل للنسيج والملابس',
+      reference_type: 'purchase_invoice',
+      reference_id: purchaseRes.purchase_invoice_id,
+      lines: [
+        {
+          system_role: 'inventory_asset',
+          debit_piasters: purchaseRes.subtotal_piasters,
+          credit_piasters: 0,
+          memo: 'إضافة مخزون كاب كتان بيج (INV-2026-001)',
+        },
+        {
+          system_role: 'vat_input_receivable',
+          debit_piasters: purchaseRes.vat_input_receivable_piasters,
+          credit_piasters: 0,
+          memo: 'ضريبة مدخلات 14% على المشتريات',
+        },
+        {
+          system_role: 'supplier_payable',
+          subledger_entity_type: 'supplier',
+          subledger_entity_id: 'sup_nile_textiles',
+          debit_piasters: 0,
+          credit_piasters: purchaseRes.total_piasters,
+          memo: 'مستحق لشركة النيل للنسيج والملابس',
+        },
+      ],
+    },
+    {
+      db,
+      actorType: 'user',
+      actorId: 'user_owner_default',
+      deviceId: 'device_srv_br1',
+      idempotencyKey: 'demo-purch-je-001',
+    },
+  ).data as { journal_entry_id: string };
+
+  db.prepare('UPDATE purchase_invoices SET journal_entry_id = ? WHERE id = ?').run(
+    purchaseJe.journal_entry_id,
+    purchaseRes.purchase_invoice_id,
+  );
 
   // Seed sample retail customers for NexCRM lookup
   executeRegisteredAction(
@@ -304,6 +532,11 @@ export function seedCairoDemoDatabase(db: DatabaseSync): CairoDemoSeedResult {
     `INSERT OR REPLACE INTO settings (key, branch_id, value_json, updated_at)
      VALUES ('demo:cairo_studio_seeded_v1', 'GLOBAL', ?, ?)`,
   ).run(JSON.stringify({ seeded_at: nowIso }), nowIso);
+
+  db.prepare(
+    `INSERT OR REPLACE INTO settings (key, branch_id, value_json, updated_at)
+     VALUES ('app:data_mode', 'GLOBAL', ?, ?)`,
+  ).run(JSON.stringify({ mode: 'demo' }), nowIso);
 
   const finalItems = db
     .prepare('SELECT COUNT(*) AS cnt FROM items WHERE is_active = 1')

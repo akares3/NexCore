@@ -1,0 +1,544 @@
+export type NavRoute =
+  | 'dashboard'
+  | 'pos'
+  | 'orders'
+  | 'shifts'
+  | 'kds'
+  | 'catalog'
+  | 'stock'
+  | 'purchases'
+  | 'customers'
+  | 'accounting'
+  | 'settings';
+
+export type VerticalPreset = 'retail' | 'fnb' | 'hybrid';
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  branch_id: string | null;
+  role_id?: string;
+  role_code: string;
+  role_name: string;
+  max_order_discount_bps: number;
+}
+
+export interface BranchRecord {
+  id: string;
+  code: string;
+  name: string;
+  address: string | null;
+  phone: string | null;
+  is_local_server: number;
+  drawer_expense_max_piasters: number;
+  cashier_max_shift_discount_piasters: number;
+  tax_policy_id: string;
+}
+
+export interface WarehouseRecord {
+  id: string;
+  branch_id: string;
+  name: string;
+  branch_name: string;
+  is_default_prep_warehouse: number;
+}
+
+export interface DeviceRecord {
+  id: string;
+  branch_id: string;
+  code: string;
+  name: string;
+  device_type: string;
+}
+
+export interface CategoryRecord {
+  id: string;
+  name: string;
+  sort_order: number;
+}
+
+export interface StockMatrixWarehouseCell {
+  warehouse_id: string;
+  warehouse_name: string;
+  branch_id: string;
+  branch_name: string;
+  on_hand_base_units: number;
+  in_transit_in_base_units: number;
+  is_low_stock: boolean;
+}
+
+export interface StockMatrixItem {
+  item_id: string;
+  sku: string;
+  barcode: string | null;
+  name: string;
+  category_id: string;
+  base_unit: string;
+  sale_price_piasters: number;
+  avg_cost_milli_piasters: number;
+  reorder_level_base_units: number;
+  total_on_hand_base_units: number;
+  total_in_transit_base_units: number;
+  is_low_stock: boolean;
+  by_warehouse: StockMatrixWarehouseCell[];
+}
+
+export interface ItemMetadataRecord {
+  item_type: 'raw_ingredient' | 'recipe_item' | 'ready_item';
+  prep_station: 'bar' | 'kitchen' | 'none';
+  vat_applicable: number;
+  auto_86_on_zero_stock: number;
+  is_available: boolean;
+  availability_reason: string | null;
+}
+
+export interface TransferLine {
+  item_id: string;
+  dispatched_quantity_base_units: number;
+  received_quantity_base_units: number;
+  shortage_quantity_base_units: number;
+  unit_cost_milli_piasters: number;
+}
+
+export interface StockTransferRecord {
+  transfer_id: string;
+  from_warehouse_id: string;
+  from_branch_id: string;
+  to_warehouse_id: string;
+  to_branch_id: string;
+  status: 'in_transit' | 'received' | 'received_with_variance';
+  items: TransferLine[];
+  notes: string | null;
+  receive_notes: string | null;
+  dispatched_by: string | null;
+  dispatched_at: string;
+  received_by: string | null;
+  received_at: string | null;
+}
+
+export interface PluginRuntimeStatus {
+  manifest: {
+    id: string;
+    brand_name: string;
+    title_ar: string;
+    description_ar: string;
+    version: string;
+    vertical: string;
+    requires: string[];
+  };
+  branch_id: string;
+  is_enabled: boolean;
+  config: Record<string, unknown>;
+  updated_at: string | null;
+}
+
+export interface ProposalRecord {
+  proposal_id: string;
+  branch_id: string;
+  action_name: string;
+  payload: Record<string, unknown>;
+  proposed_by_agent_id: string;
+  summary_ar: string;
+  status: 'pending_approval' | 'executed' | 'rejected' | 'failed';
+  created_at: string;
+  reviewed_by_user_id: string | null;
+  reviewed_at: string | null;
+  rejection_reason: string | null;
+  executed_audit_id: string | null;
+}
+
+export interface DiningTableRecord {
+  id: string;
+  branch_id: string;
+  table_code: string;
+  section_name: string;
+  capacity: number;
+  status: 'available' | 'occupied';
+  current_order_id: string | null;
+}
+
+export interface OpenShiftRecord {
+  id: string;
+  branch_id: string;
+  device_id: string;
+  cashier_user_id: string;
+  cashier_name: string;
+  tax_policy_id: string;
+  status: string;
+  opened_at: string;
+  opening_float_piasters: number;
+}
+
+export interface RoleRecord {
+  id: string;
+  code: string;
+  name: string;
+  max_order_discount_bps: number;
+}
+
+export interface ExpenseCategoryRecord {
+  id: string;
+  name: string;
+  account_id: string;
+  account_code: string;
+  account_name: string;
+}
+
+export interface AccountRecord {
+  id: string;
+  code: string;
+  name: string;
+  account_type: string;
+  system_role: string | null;
+}
+
+export interface SupplierSummaryRecord {
+  id: string;
+  name: string;
+  phone: string | null;
+  tax_id: string | null;
+  payment_terms: string | null;
+  total_invoiced_piasters?: number;
+  total_paid_piasters?: number;
+}
+
+export interface SetupProgress {
+  branches_count: number;
+  warehouses_count: number;
+  suppliers_count: number;
+  items_count: number;
+  purchases_count: number;
+  orders_count: number;
+  customers_count: number;
+  has_open_shift: boolean;
+}
+
+export interface BootstrapData {
+  organization: { id: string; name: string; default_currency: string };
+  data_mode: 'demo' | 'fresh';
+  active_branch_id: string;
+  branches: BranchRecord[];
+  warehouses: WarehouseRecord[];
+  devices: DeviceRecord[];
+  categories: CategoryRecord[];
+  stock_matrix: {
+    warehouses: Array<{
+      warehouse_id: string;
+      warehouse_name: string;
+      branch_id: string;
+      branch_name: string;
+    }>;
+    items: StockMatrixItem[];
+    low_stock_item_count: number;
+    in_transit_transfers_count: number;
+  };
+  item_metadata: Record<string, ItemMetadataRecord>;
+  item_swatches: Record<string, string>;
+  open_shift: OpenShiftRecord | null;
+  tables: DiningTableRecord[];
+  users: AuthUser[];
+  roles: RoleRecord[];
+  suppliers: SupplierSummaryRecord[];
+  expense_categories: ExpenseCategoryRecord[];
+  accounts: AccountRecord[];
+  plugins: PluginRuntimeStatus[];
+  ui_slots: Array<{ slot_id: string; route?: string; label_ar: string; brand_name: string }>;
+  active_preset: VerticalPreset;
+  transfers: StockTransferRecord[];
+  proposals: ProposalRecord[];
+  setup_progress: SetupProgress;
+}
+
+export interface OrderItemLine {
+  id: string;
+  item_id: string;
+  item_name: string;
+  sku: string;
+  quantity: number;
+  unit_price_piasters: number;
+  line_total_piasters: number;
+  voided_at: string | null;
+}
+
+export interface OrderPaymentLine {
+  id: string;
+  payment_method: string;
+  payment_kind: 'sale' | 'tip' | 'refund';
+  amount_piasters: number;
+  cash_tendered_piasters: number | null;
+  change_piasters: number | null;
+  reference_number: string | null;
+  created_at: string;
+}
+
+export interface OrderVoidLine {
+  id: string;
+  void_type: string;
+  restock: number | null;
+  amount_piasters: number;
+  reason: string;
+  journal_entry_id: string | null;
+  created_at: string;
+}
+
+export interface OrderRecord {
+  id: string;
+  branch_id: string;
+  shift_id: string;
+  order_number: string;
+  order_type: string;
+  status: string;
+  customer_id: string | null;
+  customer_name: string | null;
+  customer_phone: string | null;
+  cashier_name: string | null;
+  subtotal_piasters: number;
+  discount_piasters: number;
+  service_charge_piasters: number;
+  tax_piasters: number;
+  total_piasters: number;
+  rounding_piasters: number;
+  paid_piasters: number;
+  amount_due_piasters: number;
+  created_at: string;
+  completed_at: string | null;
+  items: OrderItemLine[];
+  payments: OrderPaymentLine[];
+  voids: OrderVoidLine[];
+}
+
+export interface ShiftRecord {
+  id: string;
+  branch_id: string;
+  device_id: string;
+  cashier_user_id: string;
+  cashier_name: string;
+  status: 'open' | 'pending_manager_approval' | 'closed';
+  opened_at: string;
+  closed_at: string | null;
+  opening_float_piasters: number;
+  counted_cash_piasters: number | null;
+  counted_card_piasters: number | null;
+  counted_wallet_piasters: number | null;
+  counted_instapay_piasters: number | null;
+  expected_cash_piasters: number | null;
+  expected_card_piasters: number | null;
+  expected_wallet_piasters: number | null;
+  expected_instapay_piasters: number | null;
+  variance_cash_piasters: number | null;
+  variance_card_piasters: number | null;
+  variance_wallet_piasters: number | null;
+  variance_instapay_piasters: number | null;
+  discrepancy_resolution: string | null;
+  orders_count: number;
+  sales_total_piasters: number | null;
+}
+
+export interface PurchaseInvoiceLine {
+  id: string;
+  item_id: string;
+  item_name: string;
+  sku: string;
+  purchase_qty: number;
+  quantity_base_units: number;
+  unit_cost_milli_piasters: number;
+  line_net_piasters: number;
+  line_vat_piasters: number;
+  line_total_piasters: number;
+}
+
+export interface PurchaseInvoiceRecord {
+  id: string;
+  branch_id: string;
+  warehouse_id: string;
+  warehouse_name: string;
+  supplier_id: string;
+  supplier_name: string;
+  invoice_number: string;
+  invoice_date: string;
+  subtotal_piasters: number;
+  vat_piasters: number;
+  total_piasters: number;
+  paid_amount_piasters: number;
+  status: 'posted' | 'partially_paid' | 'paid' | 'reversed';
+  journal_entry_id: string | null;
+  created_at: string;
+  lines: PurchaseInvoiceLine[];
+}
+
+export interface CustomerDirectoryRecord {
+  id: string;
+  name: string;
+  phone_display: string;
+  phone_last4: string;
+  address: string | null;
+  email: string | null;
+  tax_id: string | null;
+  created_at: string;
+  orders_count: number;
+  total_spent_piasters: number;
+  last_order_at: string | null;
+  loyalty_points: number;
+  is_vip: boolean;
+  whatsapp_url: string;
+}
+
+export interface CustomerOrderSummary {
+  id: string;
+  order_number: string;
+  order_type: string;
+  status: string;
+  total_piasters: number;
+  discount_piasters: number;
+  tax_piasters: number;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface AccountBalanceLine {
+  account_id: string;
+  code: string;
+  name: string;
+  account_type: string;
+  system_role: string | null;
+  total_debit_piasters: number;
+  total_credit_piasters: number;
+  net_balance_piasters: number;
+  debit_balance_piasters: number;
+  credit_balance_piasters: number;
+}
+
+export interface AccountingOverviewData {
+  branch_id: string;
+  from_date: string;
+  to_date: string;
+  year: number;
+  month: number;
+  balances: {
+    accounts: AccountBalanceLine[];
+    total_debits_piasters: number;
+    total_credits_piasters: number;
+    trial_balance_debit_piasters: number;
+    trial_balance_credit_piasters: number;
+    is_balanced: boolean;
+  };
+  pnl: {
+    total_revenue_piasters: number;
+    total_expense_piasters: number;
+    cogs_piasters: number;
+    net_profit_piasters: number;
+    days: Array<{
+      entry_date: string;
+      revenue_piasters: number;
+      expense_piasters: number;
+      net_profit_piasters: number;
+    }>;
+  };
+  vat: {
+    net_vat_output_piasters: number;
+    net_vat_input_piasters: number;
+    net_vat_payable_piasters: number;
+    taxable_revenue_piasters: number;
+    journal_entry_count: number;
+  };
+  expenses: Array<{
+    id: string;
+    category_id: string;
+    category_name: string;
+    amount_piasters: number;
+    paid_from_account_role: string;
+    notes: string | null;
+    journal_entry_id: string | null;
+    created_at: string;
+    created_by_name: string | null;
+    approved_by_name: string | null;
+  }>;
+  periods: Array<{
+    id: string;
+    year: number;
+    month: number;
+    status: 'open' | 'closed';
+    closed_at: string | null;
+  }>;
+  journal_entries: Array<{
+    id: string;
+    entry_number: string;
+    entry_date: string;
+    description: string;
+    reference_type: string;
+    reference_id: string;
+    created_at: string;
+    lines: Array<{
+      id: string;
+      account_id: string;
+      account_code: string;
+      account_name: string;
+      debit_piasters: number;
+      credit_piasters: number;
+      memo: string | null;
+    }>;
+  }>;
+  payment_breakdown: Array<{
+    payment_method: string;
+    total_piasters: number;
+  }>;
+}
+
+export interface BackupLogRecord {
+  id: string;
+  branch_id: string;
+  backup_type: string;
+  file_path: string;
+  key_fingerprint: string;
+  sha256_checksum: string;
+  encryption_verified: number;
+  verified_restore: number;
+  created_at: string;
+}
+
+export interface OwnerSummaryData {
+  branch_id: string;
+  summary: {
+    completed_orders_count: number;
+    total_sales_piasters: number;
+    cash_sales_piasters: number;
+    card_sales_piasters: number;
+    wallet_sales_piasters: number;
+    instapay_sales_piasters: number;
+    total_tax_piasters: number;
+    total_discount_piasters: number;
+    expected_cash_total_piasters: number;
+  };
+  parity: { ok: boolean; mismatches: Array<{ field: string; local: number; cloud: number }> };
+  stock_parity: { ok: boolean; mismatches: unknown[] };
+  outbox_counts: { pending: number; failed: number; synced: number };
+}
+
+export interface KdsTicketView {
+  ticket_id: string;
+  order_id: string;
+  order_number: string;
+  round_number: number;
+  order_type: string;
+  table_code: string | null;
+  station: 'bar' | 'kitchen';
+  status: string;
+  items: Array<{
+    ticket_item_id: string;
+    order_item_id: string;
+    status: 'queued' | 'firing' | 'ready' | 'served' | 'voided';
+    fired_at: string;
+    ready_at: string | null;
+  }>;
+}
+
+export interface CartItem {
+  item_id: string;
+  sku: string;
+  name: string;
+  unit_price_piasters: number;
+  default_price_piasters: number;
+  avg_cost_milli_piasters: number;
+  quantity: number;
+  swatch?: string;
+}
