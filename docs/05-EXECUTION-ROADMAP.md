@@ -4,39 +4,19 @@
 
 ---
 
-## ✅ المراحل المنجزة والمختومة رسمياً (`phase-0-accepted` … `phase-6-accepted`)
+## ✅ المراحل المنجزة والمختومة رسمياً (`phase-0-accepted` … `phase-7-accepted`)
 
 - **Phases 0–6:** قاعدة البيانات الـ **61 جدول + 16 SQLite Triggers**، أمان `Argon2id` والـ **7 أدوار و66 صلاحية**، النسخ الاحتياطي المشفر `AES-256-GCM`، المخازن والمشتريات والريسبي بالملي-قرش، المحاسبة الـ 35 حساب وضريبة الـ 5 خطوات وتصدير `XLSX/CSV`، محرك الـ POS والـ KDS وعهدة الـ COD والتقفيل الأعمى (`P95 ~ 21ms`)، `LAN Hub + PrintWorker`، ومحرك السحابة `sync_outbox` + `Owner Mobile PWA` بـ **0 قرش فرق**. *(محفوظة بتاجاتها بدون تعديل).*
+- **Phase 7 (`phase-7-accepted` على الكوميت `8c0cb83` عبر `antigravity-reviewer`):** إغلاق حوكمة `Antigravity Swarm` + `OpenSpec` + `Understand-Anything`، جلسات `HttpOnly` محمية وRBAC صارم و`Blind Close` و`Owner-PIN Reset` ومنع تزوير `override_by_user_id`/`approved_by`، إصلاح خصم الوصفات وإضافات الأسعار وذرّية المشتريات وقيد عجز التحويل وبقاء وضع `Day-1 Blank Company`، وترقية `Everything-is-a-Plugin` (`deepseek-harness`) + `React ErrorBoundary` ([phase-7-plan.md](./phases/phase-7-plan.md) · [phase-7-review.md](./reviews/phase-7-review.md) · [ADR-018](./adr/ADR-018-phase7-harness-security-and-webshell.md)).
 
 ---
 
-## 🎯 Phase 7 — إغلاق ما بعد المرحلة 6 + الأمان + التطابق المالي + `Everything-is-a-Plugin` *(قيد التنفيذ الآن)*
-
-> راجع المواصفة التفصيلية الكاملة في [phase-7-plan.md](file:///d:/Brave%20Downloads/NexCore/docs/phases/phase-7-plan.md).
-
-1. **تنظيف الريبو ودستور `Antigravity Swarm`:** حذف النسخ المكررة في الجذر و`Sage/`، تحديث `AGENTS.md` (بما فيها قاعدة المخاطبة للأساس غير البرمجي) و`scripts/sign-phase.mjs`، وإنشاء `docs/PROCESS.md` و`THIRD_PARTY_NOTICES.md`.
-2. **تأمين الجلسات والخصوصية في `apps/web-shell` (`P0`):**
-   - جلسات حقيقية (`HttpOnly Session Cookie`) + `/api/auth/me` و`logout` على شبكة الواي فاي المحلية `0.0.0.0`.
-   - منع الثقة في `body.actor_id` وإزالة افتراضي `user_owner_default` بالكامل، وفرض RBAC صارم على المحاسبة والمشتريات والنسخ الاحتياطي.
-   - حماية التقفيل الأعمى (`Blind Close`) بإخفاء المتوقع والعجز عن الكاشير في `/api/shifts`.
-   - حماية `POST /api/system/reset` بـ Owner Session + `Argon2id PIN` بدون auto-login + حماية القفل التدريجي 5/10/15 للـ PIN، وحد حجم للـ JSON، وفحص/تدقيق لرفض مقترحات `NexPilot` مع زر الرفض بالإعدادات.
-3. **إصلاح الأخطاء الحسابية والذرّية (`P1` — بمطابقة `ERPNext Stock-vs-GL`):**
-   - إصلاح الضرب المضاعف للإضافات في `overrideItemPrice`، وإصلاح حماية البيع تحت التكلفة لأصناف الوصفات (`line_food_cost_milli_piasters`) ومقارنة صافي السعر قبل الضريبة.
-   - تحويل إنشاء وتعديل الأصناف والمخازن والتصنيفات والفروع والمشتريات والسداد لـ `defineAction` ذرّية مسجّلة في `audit_logs` (صفر SQL مباشر في `server.ts`، ومع قيد GL في نفس المعاملة!).
-   - ترحيل قيد عجز النقل (`DR inventory_waste_adjustment / CR inventory_asset`) في نفس معاملة `transfer.confirmReceive` ورفض الأصناف المجهولة.
-   - الحفاظ على وضع البدء من الصفر **`Day-1 Blank Company`** عند إعادة تشغيل السيرفر، توحيد شروط الـ `VIP` في `NexCRM` مع HMAC داتابيزي، تصحيح 12% خدمة الصالة في `PosPage`، وتحديث مفتاح مزامنة الأصناف في `stock-sync.ts`.
-4. **ترقية `Everything-is-a-Plugin` (`deepseek-harness`) + بوابة `phase-7-accepted`:**
-   - `NexCorePluginRuntime` (`ctx.provide/get`, `inject`, `ctx.effect()`, `emit/waterfall/bail`, `CapabilitySeams`) + فحص الاعتماديات العكسية + `scripts/lint-plugin-boundaries.mjs` متعدد السطور + `React ErrorBoundary` للـ UI Slots.
-   - تسجيل `P7-T01`..`P7-T06` في `feature_list.json` + `ADR-018` + `docs/diagrams/phase-7.{mmd,html}` + `acceptance/phase-7/run` ← مراجعة مستقلة (`Fresh Neon Reviewer`) ← `docs/reviews/phase-7-review.md` ← تاج **`phase-7-accepted`**.
-
----
-
-## 🎨 Phase 8 — حزمة التصميم والواجهة الموحّدة `packages/ui` (`NexCore Espresso-Fiori` — [ADR-016](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-016-espresso-fiori-design-system-and-ux.md))
+## 🎨 Phase 8 — حزمة التصميم والواجهة الموحّدة `packages/ui` (`NexCore Espresso-Fiori` + `NexCRM Twenty UX` — *(المرحلة النشطة القادمة)*)
 
 *بناء الواجهة الموحدة مرة واحدة لكل التطبيقات قبل إضافة شاشات `NexPilot` و`ERPNext Layer A` و`NexPulse`:*
-- **حزمة `packages/ui` مشتركة:** توكنات `Frappe Espresso` الفاتحة الهادئة (`#f8f8f8` / `#ffffff` / `#171717` / ألوان حالات باستيل فقط) + وضع ليلي تلقائي `[data-theme="dark"]` (`SAP Horizon WCAG 2.2 AA`) + خط `Cairo` للعربي مع `tabular-nums`.
+- **حزمة `packages/ui` مشتركة ([ADR-016](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-016-espresso-fiori-design-system-and-ux.md)):** توكنات `Frappe Espresso` الفاتحة الهادئة (`#f8f8f8` / `#ffffff` / `#171717` / ألوان حالات باستيل فقط) + وضع ليلي تلقائي `[data-theme="dark"]` (`SAP Horizon WCAG 2.2 AA`) + خط `Cairo` للعربي مع `tabular-nums`.
 - **تبديل الكثافة (`SAP Fiori Density`):** `Cozy 44px` للتاتش (`NexCash` و`NexKitchen` و`NexPulse`) و`Compact 32px` للإدارة والمحاسبة والمخازن.
-- **بيئة ERP احترافية:** `URL Routing + Breadcrumbs` + شريط البحث الشامل **`Awesome Bar (Ctrl+K)`** + جدول **`DataTable + FilterBar`** موحد + نمط المستند (`Connections Pill Bar` + `Activity Timeline` من `audit_logs`) + شاشة **مدير الـ Plugins التفاعلي** (`deepseek-harness`) مع ربط حي لـ `uiSlots` و`ErrorBoundary` + إغلاق Modals بـ `Escape` + اختصارات الكاشير (`F2/F4/F9`) ← بوابة **`phase-8-accepted`**.
+- **بيئة ERP احترافية و`NexCRM` خفيف (بإلهام `Twenty` النظيف بدون تعقيد B2B):** `URL Routing + Breadcrumbs` + شريط البحث الشامل **`Awesome Bar (Ctrl+K)`** + جدول **`DataTable + FilterBar`** موحد + نمط المستند (`Connections Pill Bar` + `Activity Timeline` من `audit_logs`) + **فلاتر ذكية لعملاء `NexCRM` وكارت جانبي بخط زمني للطلبات والولاء والواتساب** + شاشة **مدير الـ Plugins التفاعلي** (`deepseek-harness`) + إغلاق Modals بـ `Escape` + اختصارات الكاشير (`F2/F4/F9`) ← بوابة **`phase-8-accepted`**.
 
 ---
 

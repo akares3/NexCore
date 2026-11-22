@@ -2,7 +2,8 @@
 
 > **الشركة:** **NexSolutions**  
 > **المنصة الأساسية:** **NexCore** — نظام ERP + POS + CRM معياري (`Modular`, `Offline-First`, `Agent-Native`) مبني خصيصاً للسوق المصري (محلات التجزئة والبراندات متعددة الفروع + المطاعم والكافيهات).  
-> **الحالة الموثّقة:** النواة المعتمدة والموقّعة (`phase-0-accepted` → `phase-6-accepted` — **61 جدول**، **16 قفل حماية `Triggers`**، **35 حساب محاسبي**، **7 أدوار**، **66 صلاحية**) + أعمال ما بعد المرحلة 6 (Harness + تحويلات الفروع + NexCRM + واجهة `React + Tailwind` الـ 12 شاشة + وضع `Day-1 Blank Company`) قيد التثبيت والمراجعة المستقلة وإقفال البوابة الرسمية في **Phase 7**.
+> **الحالة الموثّقة:** النواة والمرحلة السابعة موقّعة ومختومة رسمياً (**`phase-0-accepted` → `phase-7-accepted`** على الكوميت `8c0cb83` — **61 جدول**، **16 قفل حماية `Triggers`**، **35 حساب محاسبي**، **7 أدوار**، **66 صلاحية**، جلسات `HttpOnly` محمية، تطابق مالي ومخزني، ومحرك `Everything-is-a-Plugin`)، والخطوة التالية هي **Phase 8 (`packages/ui` Espresso-Fiori)**.  
+> **لأي محادثة AI جديدة أو للمؤسس:** ابدأ من [PROJECT_STATUS.md](../PROJECT_STATUS.md) أو افتح [خريطة الفهم التفاعلية (`nexcore-map.html`)](./nexcore-map.html).
 
 ---
 
@@ -10,13 +11,15 @@
 
 | الملف | الوظيفة والجمهور المستهدف |
 | :--- | :--- |
-| [[PROCESS\|دستور العمل داخل Antigravity Swarm (PROCESS)]] | **نظام التشغيل والتطوير الصارم (`Neon` + `Hydrogen` فقط):** فصل التخطيط والبناء والمراجعة المستقلة بـ 0 مجاملة، التوقيع المشفّر عبر Antigravity، وقائمة الـ 11 مستودع المرجعية في `D:\Brave Downloads\Gits`. |
+| [PROJECT_STATUS.md](../PROJECT_STATUS.md) | **نقطة الدخول الفورية لأي شات جديد:** يلخّص آخر ختم (`phase-7-accepted`)، ما يعمل اليوم، وخريطة المجلدات بما فيها `openspec/`. |
+| [خريطة فهم NexCore للمؤسس (`nexcore-map.html`)](./nexcore-map.html) | **لوحة تفاعلية أوفلاين 100% لغير المبرمجين (`Understand-Anything`):** تشرح وحدات السيستم ومسارات الفلوس والأمان + جولة 6 خطوات + خريطة المراحل `0 → 12`. |
+| [[PROCESS\|دستور العمل داخل Antigravity Swarm + OpenSpec (PROCESS)]] | **نظام التشغيل والتطوير الصارم (`Neon` + `Hydrogen` + `OpenSpec`):** فصل التخطيط والبناء والمراجعة المستقلة بـ 0 مجاملة، التوقيع المشفّر عبر Antigravity، وقائمة الـ 13 مستودع المرجعية في `D:\Brave Downloads\Gits`. |
 | [[01-EXECUTIVE-PITCH\|01 — العرض التجاري (Executive Pitch)]] | **ابعته أو اعرضه على الشركاء والتجار (`Vendors`):** المشكلة والحل، الفرق بين ERP وPOS وCRM ببساطة، ميزة **NexPilot** بربط أدوات الذكاء الاصطناعي بضغطة زر، الباقات المقترحة، وإجابات أصعب أسئلة التجار. |
-| [[02-PRODUCT-CATALOG-AND-CONTROLS\|02 — كتالوج القدرات ومصفوفة الرقابة]] | **الحالة الفعلية المصدّقة vs خريطة `Phase 7 → Phase 12` بأمانة 100%:** كيف تسمّع كل الموديولات في بعض أوتوماتيك + مصفوفة منع السرقة والتلاعب في الكاشير والمخازن وأمان الـ AI Agents. |
+| [[02-PRODUCT-CATALOG-AND-CONTROLS\|02 — كتالوج القدرات ومصفوفة الرقابة]] | **الحالة الفعلية المصدّقة (`Phase 0–7`) vs خريطة `Phase 8 → Phase 12` بأمانة 100%:** كيف تسمّع كل الموديولات في بعض أوتوماتيك + مصفوفة منع السرقة والتلاعب في الكاشير والمخازن وأمان الـ AI Agents. |
 | [[03-HARNESS-AND-PLUGIN-ARCHITECTURE\|03 — معمارية النواة وEverything-is-a-Plugin وNexPilot]] | **كيف نبني نظاماً مرناً بدون كسر:** فصل النواة المالية عن الـ Plugins + محرك `deepseek-harness` (`Context`, `inject`, `effect()`, `CapabilitySeams`) + معمارية **NexPilot** (`t3code` + `codegraph` + `ponytail`) بـ `Strict PIN Gate`. |
 | [[04-OPERATIONS-AND-DEPLOYMENT-GUIDE\|04 — دليل التشغيل والتركيب عند العملاء]] | **التشغيل الفعلي في محلات القاهرة (`Hybrid Offline-First`):** تطبيق Windows دبل كليك (`Electron`) + الطابعة الحرارية `80mm/58mm` + موبايل المالك على `/pulse` + السحابة المعزولة `Supabase` + النسخ الاحتياطي والاسترجاع `AES-256-GCM`. |
-| [[05-EXECUTION-ROADMAP\|05 — خريطة المراحل الرسمية (`Phase 7 → Phase 12`)]] | **مسار «صفر إعادة شغل» المرجعي على مسطرة `ERPNext`:** إقفال `Phase 7` ← تأسيس `packages/ui` (`Espresso-Fiori`) في `Phase 8` ← `NexPilot` في `Phase 9` ← تقارير وقدرات `ERPNext Layer A` + `NexPulse` في `Phase 10` ← `Electron + Printer + Supabase` في `Phase 11` ← `v2.6` والنموذج الأوفلاين في `Phase 12`. |
-| [[06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX\|06 — مصفوفة المقارنة والدمج مع ERPNext و SAP و Odoo]] | **مرجع التحليل المعماري رقم 1:** كل قرار معماري أو مالي يُقارن بـ **`D:\Brave Downloads\Gits\erpnext`** — ما ندمجه بأسلوب Clean-Room TypeScript بدون لمس الـ 61 جدول، ما نؤجله لـ `Phase 12 (v2.6)`، وما نرفضه لمنع التضخم (`Anti-Bloat`). |
+| [[05-EXECUTION-ROADMAP\|05 — خريطة المراحل الرسمية (`Phase 0 → Phase 12`)]] | **مسار «صفر إعادة شغل» المرجعي على مسطرة `ERPNext`:** `Phase 0–7` مختومة رسمياً ← `packages/ui` (`Espresso-Fiori` + `Twenty` UX لـ `NexCRM`) في `Phase 8` ← `NexPilot` في `Phase 9` ← `ERPNext Layer A` + `NexPulse` في `Phase 10` ← `Electron + Printer + Supabase` في `Phase 11` ← `v2.6` والنموذج الأوفلاين في `Phase 12`. |
+| [[06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX\|06 — مصفوفة المقارنة والدمج مع ERPNext و Twenty و SAP و Odoo]] | **مرجع التحليل المعماري رقم 1:** كل قرار معماري أو مالي يُقارن بـ **`D:\Brave Downloads\Gits\erpnext`** (ومرجع **`twenty`** البسيط لـ `NexCRM`) — ما ندمجه بأسلوب Clean-Room TypeScript بدون لمس الـ 61 جدول، ما نؤجله لـ `Phase 12 (v2.6)`، وما نرفضه لمنع التضخم (`Anti-Bloat`). |
 | [عرض تقديمي تفاعلي قابل للطباعة PDF (`pitch-deck.html`)](./pitch-deck.html) | **ملف HTML أوفلاين 100%:** افتحه على اللابتوب أو الموبايل واعمل `Ctrl+P → Save as PDF` لإرساله للشركاء والتجار فوراً. |
 
 ---
@@ -27,14 +30,14 @@
 
 | المنتج / الـ Plugin | الوظيفة الأساسية | الحالة الفعلية اليوم |
 | :--- | :--- | :--- |
-| **NexCore** | النواة المركزية: الأمان (66 صلاحية)، سجل الرقابة (`Audit Log`)، النسخ الاحتياطي المشفّر (`AES-256-GCM`)، المزامنة السحابية، ونظام الـ `Plugin Harness`. | ✅ **النواة `0–6` موقّعة**؛ ترقية `Everything-is-a-Plugin` (`deepseek-harness`) + `lint-plugin-boundaries.mjs` و`Verify & Restore` في `Phase 7 → 10` |
-| **NexCash** | نقطة البيع والكاشير (`POS`): باركود، ألوان/مقاسات، فئات العملة المصرية (`200/100/50/20`)، قفل الأسعار، حدود الخصم، التقفيل الأعمى (`Blind Close`)، والطباعة الحرارية. | ✅ **المحرك مبني**؛ إصلاحات الأمان والحسابات في **`Phase 7`**، إعادة التصميم بـ `Espresso-Fiori` في **`Phase 8`**، والطابعة الإنتاجية في **`Phase 11`** |
-| **NexStock** | المخازن وتعدد الفروع والمشتريات: «كام قطعة وفي أنهي فرع؟»، الموردين، المشتريات بضريبة المدخلات، الجرد، تحويلات بخطوتين (إرسال ← استلام)، وتنبيهات النواقص. | ✅ **مبني**؛ إتمام ذرّية المشتريات وقيد عجز التحويل (`Stock-vs-GL Parity`) في **`Phase 7`** |
-| **NexBooks** | المحاسبة والضرائب والتقارير: شجرة الـ 35 حساب، القيود التلقائية، ضريبة `VAT`، المصروفات، تقفيل الشهر، وتصدير **Excel (`XLSX`) و`CSV` حقيقي** أوفلاين. | ✅ **مبني ومتختبر**؛ إضافة تقارير `ERPNext` (`Balance Sheet`, `GL Detail`, `AR/AP Aging`, `Gross Profit`, `Ledger Preview`) في **`Phase 10`** |
-| **NexCRM** | إدارة العملاء والولاء البسيطة: بحث بآخر 4 أرقام موبايل، سجل المشتريات، تصنيف `VIP`، نقاط ولاء، ورابط `WhatsApp`. | ✅ **مبني**؛ توحيد القواعد والـ HMAC الداتابيزي في **`Phase 7`** |
+| **NexCore** | النواة المركزية: الأمان (66 صلاحية)، سجل الرقابة (`Audit Log`)، النسخ الاحتياطي المشفّر (`AES-256-GCM`)، المزامنة السحابية، ونظام الـ `Plugin Harness`. | ✅ **موقّعة حتى `phase-7-accepted`** (`Everything-is-a-Plugin`, `lint-plugin-boundaries.mjs`, جلسات `HttpOnly`، و`Verify & Restore` في `Phase 10`) |
+| **NexCash** | نقطة البيع والكاشير (`POS`): باركود، ألوان/مقاسات، فئات العملة المصرية (`200/100/50/20`)، قفل الأسعار، حدود الخصم، التقفيل الأعمى (`Blind Close`)، والطباعة الحرارية. | ✅ **موقّعة في `Phase 7`** (أمان الـ PIN، الوصفات، الإضافات، و12% خدمة صالة)؛ إعادة التصميم بـ `Espresso-Fiori` في **`Phase 8`**، والطابعة الإنتاجية في **`Phase 11`** |
+| **NexStock** | المخازن وتعدد الفروع والمشتريات: «كام قطعة وفي أنهي فرع؟»، الموردين، المشتريات بضريبة المدخلات، الجرد، تحويلات بخطوتين (إرسال ← استلام)، وتنبيهات النواقص. | ✅ **موقّعة في `Phase 7`** (ذرّية المشتريات والسداد مع GL، وقيد عجز التحويل `Stock-vs-GL Parity`) |
+| **NexBooks** | المحاسبة والضرائب والتقارير: شجرة الـ 35 حساب، القيود التلقائية، ضريبة `VAT`، المصروفات، تقفيل الشهر، وتصدير **Excel (`XLSX`) و`CSV` حقيقي** أوفلاين. | ✅ **مبنية وموقّعة**؛ إضافة تقارير `ERPNext` (`Balance Sheet`, `GL Detail`, `AR/AP Aging`, `Gross Profit`, `Ledger Preview`) في **`Phase 10`** |
+| **NexCRM** | إدارة العملاء والولاء البسيطة: بحث بآخر 4 أرقام موبايل، سجل المشتريات، تصنيف `VIP`، نقاط ولاء، ورابط `WhatsApp`. | ✅ **موقّعة في `Phase 7`** (توحيد شروط `VIP` والـ HMAC)؛ فلاتر ذكية وكارت `Timeline` بسيط (بإلهام `Twenty` بدون تعقيد B2B) في **`Phase 8`** |
 | **NexKitchen** | موديول اختياري للمطاعم والكافيهات: شاشة المطبخ والبار (`KDS`)، الطاولات، الريسبي بدقة الملي-قرش، إعادة التحضير (`Refire`)، وعهدة الطيارين (`COD`). | ✅ **مبني في النواة**؛ فتح واجهة الوصفات وخريطة الطاولات وعهدة الطيارين في **`Phase 10`** |
 | **NexPulse** | لوحة المالك على الموبايل (`Owner Mobile PWA`): متابعة المبيعات والورديات والضريبة وأرصدة مخازن كل الفروع بمطابقة **0 قرش فرق** + اعتماد مقترحات `NexPilot`. | 🟡 **المحرك الأوفلاين مبني**؛ الأيقونات والربط الحي `/pulse` بهوية `packages/ui` في **`Phase 10`** |
-| **NexPilot** | مساعد الذكاء الاصطناعي المحلي الآمن (`t3code` + `codegraph` + `ponytail`): اكتشاف وتشغيل CLI Agents الجهاز + سيرفر MCP قياسي (`JSON-RPC 2.0`) + `Skills` بضغطة زر + `Strict PIN Gate`. | 🟡 **`Dry-Run Gate` ومقترحات التصفح مبنيين**؛ المحرك الكامل في **`Phase 9`** وفتحة النموذج الأوفلاين (`minimind`) في **`Phase 12`** |
+| **NexPilot** | مساعد الذكاء الاصطناعي المحلي الآمن (`t3code` + `codegraph` + `ponytail`): اكتشاف وتشغيل CLI Agents الجهاز + سيرفر MCP قياسي (`JSON-RPC 2.0`) + `Skills` بضغطة زر + `Strict PIN Gate`. | 🟡 **بوابة `Dry-Run + PIN Gate` موقّعة (`Phase 7`)**؛ المحرك الكامل في **`Phase 9`** وفتحة النموذج الأوفلاين (`minimind`) في **`Phase 12`** |
 
 ---
 
@@ -47,8 +50,9 @@
     - [ADR-015 — محرك NexPilot (`t3code` + `codegraph` + `ponytail`) + MCP `JSON-RPC 2.0` + `Skills` (`Phase 9`)](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-015-nexpilot-agent-harness-mcp-and-skills.md)
     - [ADR-016 — نظام التصميم الموحّد `packages/ui` (`NexCore Espresso-Fiori` — `Phase 8`)](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-016-espresso-fiori-design-system-and-ux.md)
     - [ADR-017 — التوسع المستوحى من `ERPNext` (`Layer A` في `Phase 10` + `v2.6 Layer B` في `Phase 12`)](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-017-erpnext-inspired-erp-core-expansion.md)
-    - `ADR-018` *(يُنشأ ضمن إقفال `Phase 7`)* — تأمين الجلسات والذرّية ومعمارية `Everything-is-a-Plugin` (`deepseek-harness`).
-- **خطط المراحل والتقارير المستقلة:** [docs/phases/](file:///d:/Brave%20Downloads/NexCore/docs/phases) و [docs/reviews/](file:///d:/Brave%20Downloads/NexCore/docs/reviews)
-- **الخرائط المعمارية الأوفلاين:** [docs/diagrams/](file:///d:/Brave%20Downloads/NexCore/docs/diagrams) (`phase-0` حتى `phase-N` بصيغتي `.mmd` و`.html`).
+    - [ADR-018 — تأمين الجلسات والذرّية ومعمارية `Everything-is-a-Plugin` (`Phase 7` — موقّعة)](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-018-phase7-harness-security-and-webshell.md)
+- **المواصفات الحية (`OpenSpec`):** [openspec/specs/](file:///d:/Brave%20Downloads/NexCore/openspec/specs) و[openspec/config.yaml](file:///d:/Brave%20Downloads/NexCore/openspec/config.yaml).
+- **خطط المراحل وتقارير المراجع المستقل:** [docs/phases/](file:///d:/Brave%20Downloads/NexCore/docs/phases) و [docs/reviews/phase-7-review.md](file:///d:/Brave%20Downloads/NexCore/docs/reviews/phase-7-review.md).
+- **الخرائط المعمارية الأوفلاين:** [docs/diagrams/](file:///d:/Brave%20Downloads/NexCore/docs/diagrams) (من ضمنها [phase-7.html](file:///d:/Brave%20Downloads/NexCore/docs/diagrams/phase-7.html)) و[docs/nexcore-map.html](file:///d:/Brave%20Downloads/NexCore/docs/nexcore-map.html).
 - **الخطة التأسيسية المعتمدة (`v2.5`):** [nexcore_master_plan_v2.5.md](file:///d:/Brave%20Downloads/NexCore/nexcore_master_plan_v2.5.md).
-- **تاجات القبول الرسمية:** `phase-0-accepted` ← `phase-6-accepted` (وقريباً `phase-7-accepted` عبر مراجع Antigravity المستقل).
+- **تاجات القبول الرسمية:** **`phase-0-accepted` ← `phase-7-accepted`** (تم التوقيع الرسمي عبر `antigravity-reviewer`).

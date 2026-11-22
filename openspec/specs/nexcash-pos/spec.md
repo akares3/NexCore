@@ -1,0 +1,32 @@
+# NexCash (POS) & NexKitchen (F&B) Specification
+
+## Purpose
+Define point-of-sale checkout, Egyptian pricing/VAT/service-charge accuracy, anti-theft controls (price lock, discount caps, same-method refunds, Blind Shift Close), and F&B kitchen workflows (`NexKitchen`).
+
+## Requirements
+
+### Requirement: Retail Price Lock & Ex-VAT Below-Cost Guard
+Cashiers SHALL NOT override an item's unit price or sell below cost without verified Manager/Owner PIN approval matching `approverId`. `overrideItemPrice` SHALL avoid double-multiplying `modifiers_total_piasters` when `quantity > 1` and SHALL compare ex-VAT net unit price against `unitCostPiasters`.
+
+#### Scenario: Cashier overrides price of multi-quantity item with modifiers
+- **WHEN** a cashier with valid Manager/Owner PIN overrides unit price on a line with `quantity > 1` and existing modifiers
+- **THEN** `line_total` SHALL equal `new_unit_price_piasters * quantity + modifiers_total_piasters`
+
+### Requirement: Recipe Below-Cost Discount Protection & Dine-In Service Charge
+`pos.order.applyDiscount` SHALL evaluate `order_items.line_food_cost_milli_piasters` on F&B recipe items (comparing discounted ex-VAT subtotal against total order cost) before permitting a discount without Manager/Owner PIN. Dine-in orders SHALL calculate the `12%` service charge accurately in backend and POS UI estimates.
+
+#### Scenario: Below-cost discount on F&B recipe item without Manager PIN
+- **WHEN** a cashier tries to apply a discount that drops a recipe order's net subtotal below its `line_food_cost_milli_piasters` cost
+- **THEN** the kernel SHALL reject the discount with `BELOW_COST_SALE_BLOCKED` unless a verified Manager/Owner PIN is provided
+
+### Requirement: Blind Shift Close & Same-Method Refunds
+Open shifts and any shift list read by a `cashier` SHALL mask expected tender totals (`expected_*`), variances (`variance_*`), and `sales_total_piasters`. Order refunds SHALL be forced by `trg_refund_same_payment_method` to use the original payment method.
+
+#### Scenario: Cashier views shift register before closing
+- **WHEN** a cashier requests `GET /api/shifts`
+- **THEN** expected cash/card/wallet totals and variance fields SHALL be masked (`null`) until blind count submission by authorized supervisors
+
+### Requirement: Unified Espresso-Fiori Touch UX & Extended F&B Screens *(Planned — Phase 8 & 10)*
+- **`Phase 8`:** POS & KDS screens adopt `packages/ui` `Cozy` (`44px`) touch density, light Espresso-Fiori palette + Dark Mode, and `F2`/`F4`/`F9`/`Esc` shortcuts.
+- **`Phase 10`:** Expose backend Recipe/BOM UI, Floor Plan tables (split/merge), Courier COD custody & Aggregator settlement, `Hold/Park Cart`, and aged-shift warning.
+- **`Phase 11`:** Dual-transport production thermal printing (`TCP 9100` + `USB Windows Print Spooler`).

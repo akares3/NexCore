@@ -1,13 +1,13 @@
 # كتالوج القدرات، التكامل التلقائي، ومصفوفة التحكم والرقابة
 
-> **مبدأ الشفافية الكاملة:** الوثيقة دي بتوضح بالظبط (1) إزاي كل الموديولات بتسمّع في بعض أوتوماتيك بدون أي فجوات، (2) إيه اللي **موقّع رسمياً اليوم (`Phase 0–6`)** vs **أعمال `Phase 7` قيد الإقفال** vs **خريطة `Phase 8 → Phase 12` المرجعية على مسطرة `ERPNext`**.
+> **مبدأ الشفافية الكاملة:** الوثيقة دي بتوضح بالظبط (1) إزاي كل الموديولات بتسمّع في بعض أوتوماتيك بدون أي فجوات، (2) إيه اللي **موقّع رسمياً اليوم (`Phase 0–7`)** vs **خريطة `Phase 8 → Phase 12` المرجعية على مسطرة `ERPNext`**.
 
 ---
 
 ## 1. إزاي كل الموديولات بتسمّع في بعض أوتوماتيك؟ (`End-to-End Flow`)
 
 أهم سؤال عند أي صاحب بيزنس: **«هل اللي يتباع في الكاشير بيسمّع في المخزن بتاعه وفي الحسابات وفي ملف العميل أوتوماتيك؟»**  
-**الإجابة: نعم — في نفس اللحظة وداخل معاملة قاعدة بيانات واحدة (`Atomic SQLite Transaction`)؛ يعني يا إما الكل يتسجل صح سوا، يا إما العملية كلها تترفض من غير ما تسيب نص حركة معلّقة!** *(معيار مستوفى بالكامل في `Phase 7` للمشتريات وعجز التحويلات أسوةً بنموذج `Stock-vs-GL Parity` في `ERPNext`)*
+**الإجابة: نعم — في نفس اللحظة وداخل معاملة قاعدة بيانات واحدة (`Atomic SQLite Transaction`)؛ يعني يا إما الكل يتسجل صح سوا، يا إما العملية كلها تترفض من غير ما تسيب نص حركة معلّقة!** *(معيار مستوفى وموقّع بالكامل في `phase-7-accepted` للمشتريات وعجز التحويلات أسوةً بنموذج `Stock-vs-GL Parity` في `ERPNext`)*
 
 ```mermaid
 flowchart LR
@@ -27,9 +27,9 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | **بيعة كاشير (`payAndComplete`)** ✅ | خصم فوري `sale_deduction` من مخزن الفرع (`ready_item` بالقطعة أو خامات `recipe_item` بدقة الملي-قرش). | قيد مبيعات (إيراد + ضريبة + خصم + تقريب + وسيلة الدفع) + قيد تكلفة (`COGS` مدين / `inventory_asset` دائن). | تحديث متوقع الدرج/الكارت/المحفظة/إنستاباي + معاينة/طباعة الريسيت + تحديث سجل العميل ونقاطه في `NexCRM` + تحديث لوحة المالك. |
 | **مرتجع عميل (`refund`)** ✅ | لو `restock = 1`: يرجّع القطعة للمخزن (`sale_reversal`). لو `restock = 0`: يسجّلها هالك (`waste_expense`). | يعكس الإيراد والضريبة والتكلفة أوتوماتيك. | ممنوع الرد إلا بنفس وسيلة الدفع الأصلية (`trg_refund_same_payment_method`) + تحديث الوردية والعميل. |
-| **فاتورة شراء مورد والسداد** 🔄 *(`Phase 7`: ذرّية كاملة)* | يزوّد رصيد المخزن ويعيد حساب متوسط التكلفة (`avg_cost_milli_piasters`). | قيد شراء ذرّي في نفس المعاملة (`inventory_asset` + `vat_input_receivable` مقابل `supplier_payable`) + قيد سداد المورد بدون تكرار. | يظهر فوراً في شاشة المشتريات ورصيد الفرع وتقرير ضريبة المدخلات. |
+| **فاتورة شراء مورد والسداد** ✅ *(`Phase 7` موقّع)* | يزوّد رصيد المخزن ويعيد حساب متوسط التكلفة (`avg_cost_milli_piasters`). | قيد شراء ذرّي في نفس المعاملة (`inventory_asset` + `vat_input_receivable` مقابل `supplier_payable`) + قيد سداد المورد بدون تكرار. | يظهر فوراً في شاشة المشتريات ورصيد الفرع وتقرير ضريبة المدخلات. |
 | **جرد مخزن (`stock.reconcile`)** ⚠️ | يضبط الكمية الفعلية ويسجل فرق الجرد وحفظ لقطة تقييم (`stock_valuations`). | يتم إثبات أثر فرق الجرد في سجل حركات المخزون وتقييمه (`Phase 10`: شاشة تسوية وقيد مباشر + تقرير `Stock vs GL Parity`). | يظهر في تقارير الجرد والمخزون للمالك. |
-| **تحويل بين الفروع (`stock.transfer`)** 🔄 *(`Phase 7`: قيد العجز)* | خطوة 1: خروج `transfer_out` من المخزن المرسِل (`in_transit`). خطوة 2: استلام `transfer_in` في الفرع المستقبِل. | عند وجود عجز أثناء النقل، يُسجّل في **نفس المعاملة** قيد هالك (`DR inventory_waste_adjustment / CR inventory_asset`) لتطابق المخزن مع الحسابات بـ `0` فرق. | يحدّث مصفوفة أرصدة الفروع لحظياً في `NexStock` و`NexPulse`. |
+| **تحويل بين الفروع (`stock.transfer`)** ✅ *(`Phase 7` موقّع)* | خطوة 1: خروج `transfer_out` من المخزن المرسِل (`in_transit`). خطوة 2: استلام `transfer_in` في الفرع المستقبِل. | عند وجود عجز أثناء النقل، يُسجّل في **نفس المعاملة** قيد هالك (`DR inventory_waste_adjustment / CR inventory_asset`) لتطابق المخزن مع الحسابات بـ `0` فرق. | يحدّث مصفوفة أرصدة الفروع لحظياً في `NexStock` و`NexPulse`. |
 
 ### ملحوظة هندسية مهمة للمقاسات والألوان في التجزئة (`SKU-per-Variant`):
 في محلات الملابس والأحذية والمستحضرات، التاجر محتاج يعرف رصيد **تيشيرت أسود مقاس L** منفصل عن **تيشيرت أسود مقاس M**.
@@ -38,21 +38,15 @@ flowchart LR
 
 ---
 
-## 2. حالة الجاهزية الصادقة: الموقّع رسمياً vs `Phase 7` قيد الإغلاق vs `Phase 8 → 12`
+## 2. حالة الجاهزية الصادقة: الموقّع رسمياً (`Phase 0–7`) vs المخطط (`Phase 8 → 12`)
 
-### ✅ موقّع ومختوم رسمياً (`phase-0-accepted` … `phase-6-accepted`)
+### ✅ موقّع ومختوم رسمياً (`phase-0-accepted` … `phase-7-accepted`)
 - **قاعدة البيانات والحماية:** 61 جدول SQLite (WAL + `PRAGMA foreign_keys = ON`) + **16 Trigger** تمنع التعديل أو الحذف في القيود المحاسبية وحركات المخزون والسياسات الضريبية.
-- **الأمان والصلاحيات:** تشفير `Argon2id` لأرقام الـ PIN، قفل تدريجي بعد المحاولات الخاطئة (`5 / 10 / 15`)، **7 أدوار** و**66 صلاحية**، وسجل رقابة (`audit_logs`) غير قابل للمسح.
-- **النسخ الاحتياطي المشفر (`AES-256-GCM`) والمحرك المحاسبي والمخزني والـ POS وLAN/Desktop والـ Cloud Sync:** كل محركات النواة من المرحلة 0 حتى 6 مختومة بتاج `phase-6-accepted` ومحفوظة بدون تعديل.
-
-### 🔄 قيد الإقفال والتوقيع الرسمي الآن (`Phase 7 — Hardening, Parity & Everything-is-a-Plugin`)
-- إقفال كل ملاحظات المراجعة المستقلة وتأمين كل شاشات الـ 12 (`apps/web-shell`):
-  - **جلسات `HttpOnly` صارمة + RBAC حقيقي** على شبكة الواي فاي المحلية `0.0.0.0` (عزل `Blind Close` وحماية `/api/system/reset` بـ Owner PIN وإزالة الافتراضي `user_owner_default`).
-  - **إصلاحات الدقة المالية:** تعديل سعر أصناف بإضافات، حماية البيع تحت التكلفة لأصناف الوصفات وصافي السعر قبل الضريبة، ذرّية المشتريات والسداد، قيد عجز التحويل بين الفروع، والحفاظ على بيانات البدء من الصفر `Day-1 Blank Company` عند إعادة تشغيل السيرفر.
-  - **معمارية `Everything-is-a-Plugin` (`deepseek-harness`) + حارس حدود النواة `scripts/lint-plugin-boundaries.mjs` متعدد السطور + `React ErrorBoundary`** ← توقيع المراجع المستقل وتاج **`phase-7-accepted`**.
+- **الأمان والصلاحيات:** تشفير `Argon2id` لأرقام الـ PIN، قفل تدريجي بعد المحاولات الخاطئة (`5 / 10 / 15`)، **7 أدوار** و**66 صلاحية**، جلسات **`HttpOnly` صارمة + RBAC حقيقي** على `0.0.0.0` (عزل `Blind Close`، حماية `/api/system/reset` بـ Owner PIN، إزالة `user_owner_default`، ومنع تخطي/تزوير `override_by_user_id` و`approved_by`)، وسجل رقابة (`audit_logs`) غير قابل للمسح.
+- **المالية والمخزون والإضافات (`Phase 7` المختومة بتقرير [phase-7-review.md](./reviews/phase-7-review.md)):** تعديل سعر أصناف بإضافات بدون ضرب مضاعف، حماية البيع تحت التكلفة لأصناف الوصفات وصافي السعر قبل الضريبة، ذرّية المشتريات والسداد مع قيد الـ GL، قيد عجز التحويل بين الفروع، حفظ وضع `Day-1 Blank Company` بعد الريستارت، ومعمارية `Everything-is-a-Plugin` (`deepseek-harness`) + `lint-plugin-boundaries.mjs` + `React ErrorBoundary`.
 
 ### 🔜 المراحل القادمة بالترتيب (`Phase 8 → Phase 12` — مسار «صفر إعادة شغل»)
-- **`Phase 8` — حزمة التصميم الموحدة `packages/ui` (`NexCore Espresso-Fiori` — [ADR-016](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-016-espresso-fiori-design-system-and-ux.md)):** إعادة بناء الواجهة مرة واحدة بتوكنات موحّدة (وضع نهاري هادئ + وضع ليلي تلقائي `WCAG 2.2 AA`)، تبديل كثافة `Cozy 44px` للّمس / `Compact 32px` للإدارة، `URL Routing + Breadcrumbs`، شريط البحث الشامل **`Ctrl+K Awesome Bar`**، جدول `DataTable + FilterBar`، شاشة مستند بـ **`Connections`** و**`Activity Timeline`**، ومدير الـ Plugins التفاعلي.
+- **`Phase 8` — حزمة التصميم الموحدة `packages/ui` (`NexCore Espresso-Fiori` — [ADR-016](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-016-espresso-fiori-design-system-and-ux.md)):** إعادة بناء الواجهة مرة واحدة بتوكنات موحّدة (وضع نهاري هادئ + وضع ليلي تلقائي `WCAG 2.2 AA`)، تبديل كثافة `Cozy 44px` للّمس / `Compact 32px` للإدارة، `URL Routing + Breadcrumbs`، **`Ctrl+K Awesome Bar`**، جدول `DataTable + FilterBar`، **`Connections` + `Activity Timeline`**، مدير الـ Plugins التفاعلي، وفلاتر ذكية + كارت زمني خفيف لـ `NexCRM` بإلهام `Twenty` (بدون تعقيد B2B).
 - **`Phase 9` — `NexPilot` المتكامل ([ADR-015](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-015-nexpilot-agent-harness-mcp-and-skills.md)):** تكامل كود **`t3code`** (تشغيل CLI Agents باشتراكات العميل وفك Windows shims و`ACP/MCP`) + **`codegraph`** (`StdioTransport JSON-RPC 2.0` والربط بضغطة زر مع 15+ أداة) + **`ponytail`** (حزمة `nexcore-erp` Skills) + **Strict Universal PIN Gate** و**Branch-Scoped Tokens** داخل واجهة `Espresso-Fiori`.
 - **`Phase 10` — قدرات وتقارير `ERPNext Layer A` + `NexPulse /pulse` + `Verify & Restore` ([ADR-017](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-017-erpnext-inspired-erp-core-expansion.md)):** إظهار الوصفات والـ Modifiers، خريطة الطاولات + Split/Merge، عهدة الطيارين وتسوية Aggregators، القيود اليدوية والأرصدة الافتتاحية و`Audit Log Viewer`، تقارير `Balance Sheet / GL Detail / AR-AP Aging / Gross Profit / Stock-vs-GL Parity`، **`Ledger Preview`** قبل الحفظ، `Hold Cart`، لوحة الموبايل `/pulse` باعتماد المقترحات بـ PIN، وفحص واسترجاع النسخ الاحتياطية.
 - **`Phase 11` — التغليف للإنتاج ([ADR-014](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-014-desktop-electron-and-thermal-printer.md)):** تطبيق Windows **`Electron`** بدبل كليك (بنمط `t3code`) + ناقلا الطباعة الحرارية `80mm/58mm` (`TCP 9100` و`USB Windows Spooler`) + حزمة **`Supabase`** الإنتاجية (`fail-fast` + `schema.sql`).

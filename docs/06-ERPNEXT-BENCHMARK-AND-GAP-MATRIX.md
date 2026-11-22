@@ -1,8 +1,8 @@
-# مصفوفة المقارنة والتحليل المعماري مع ERPNext و SAP Design System و Odoo
+# مصفوفة المقارنة والتحليل المعماري مع ERPNext و Twenty و SAP Design System و Odoo
 
-> **الغرض من الوثيقة:** توثيق نتائج الفحص المعماري والكودي المباشر لمستودع **ERPNext** المحلي (`D:\Brave Downloads\Gits\erpnext` — **21 موديول**، **500+ DocType**، **190+ تقرير**، ومكتبة **Frappe UI / Espresso**) وبوابة **SAP Design System (Fiori / Horizon)** وموديولات **Odoo Restaurant/ERP**، ومقارنتها بنظام **NexCore** الحالي (**61 جدول**، **16 Trigger**، **81 Action**، **12 شاشة**) لتحديد ما ندمجه الآن، وما نؤجله لـ `v2.6`، وما نرفضه للحفاظ على خفة وسرعة النظام.
+> **الغرض من الوثيقة:** توثيق نتائج الفحص المعماري لمستودع **ERPNext** (`D:\Brave Downloads\Gits\erpnext`)، ومستودع **Twenty CRM** (`D:\Brave Downloads\Gits\twenty` — مرجع UX خفيف للعملاء بدون نسخ AGPLv3)، وبوابة **SAP Design System (Fiori / Horizon)** وموديولات **Odoo Restaurant/ERP**، ومقارنتها بنظام **NexCore** (**61 جدول**، **16 Trigger**، **81+ Action**، موقّع حتى **`phase-7-accepted`**) لتحديد ما ندمجه الآن، وما نؤجله لـ `v2.6`، وما نرفضه للحفاظ على خفة وسرعة النظام.
 >
-> *(ملاحظة تقنية: أداة `REA` في `D:\Brave Downloads\Gits\REA` مخصصة للهندسة العكسية للملفات التنفيذية المغلقة `Binaries/ASAR/APK` وتتطلب `Node >= 24.22.1`، وبما أن كود **ERPNext** مفتوح المصدر وموجود بالكامل على القرص، تم استخراج وتحليل كافة تعريفات `DocType JSON`، الـ `Controllers`، التقارير، وكود الـ `POS/UI` مباشرة من المصدر بدقة 100%.)*
+> *(ملاحظة تقنية: كل قرارات المقارنة استُخرجت مباشرة من الكود المفتوح المصدر بقاعدة Clean-Room 100% بدون أي نسخ مباشر من رخص GPLv3 أو AGPLv3.)*
 
 ---
 
@@ -31,7 +31,8 @@
 | **الروابط الحقيقية ومسار التصفح (`URL Routing + Breadcrumbs`)** | ERPNext / SAP Fiori | تنقل بـ `useState` يضيع مع الـ Refresh | Routing حقيقي + Breadcrumbs + إمكانية فتح رابط أي فاتورة أو قيد مباشرة | **Phase 8 (`packages/ui`)** |
 | **شاشة المستند (`Connections Pill Bar` + `Activity Timeline`)** | ERPNext Form View (`links[]` + Timeline) | عرض بسيط بدون روابط سريعة بين المستندات | شريط `Connections` يربط الفاتورة بحركة المخزن والقيد والسداد + `Activity Timeline` من `audit_logs` | **Phase 8 (`packages/ui`)** |
 | **جدول بيانات موحد (`List Report + Filter Bar + Sort`)** | SAP Fiori List Report + ERPNext List View | جداول بسيطة بدون فرز أو فلاتر مركبة | مكون `DataTable` + `FilterBar` موحد لكل شاشات القوائم | **Phase 8 (`packages/ui`)** |
-| **حقن الـ Plugins الفعلي + `ErrorBoundary` لكل Slot** | معمارية `docs/03` + `deepseek-harness` | المسارات مكتوبة بشكل ثابت بدون `ErrorBoundary` | `PluginErrorBoundary` وربط `ui_slots` في **`Phase 7`** ← ثم واجهة مدير الـ Plugins الكاملة في **`Phase 8`** | **Phase 7 → Phase 8** |
+| **تجربة عملاء سريعة (`Smart Filters + Customer Timeline Drawer`)** | **Twenty CRM** (`D:\Brave Downloads\Gits\twenty` — Clean-Room UI) | جدول عملاء بسيط وبحث مبدئي | فلاتر سريعة (`VIP` / غايبين / آجل) + كارت جانبي للطلبات والنقاط والواتساب (مع رفض تعقيد B2B Deals/Pipelines) | **Phase 8 (`packages/ui`)** |
+| **حقن الـ Plugins الفعلي + `ErrorBoundary` لكل Slot** | معمارية `docs/03` + `deepseek-harness` | المسارات مكتوبة بشكل ثابت بدون `ErrorBoundary` | `PluginErrorBoundary` وربط `ui_slots` أُنجزا في **`Phase 7` (موقّع)** ← واجهة مدير الـ Plugins الكاملة في **`Phase 8`** | **Phase 7 ✅ → Phase 8** |
 
 ---
 
@@ -39,7 +40,7 @@
 
 | الميزة المستخرجة                                                                                                                                                                                               | المرجع في كود ERPNext / Odoo                                                                 | وضع NexCore اليوم                                             | قرار الدمج والتوقيت                                                    |
 | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------- | :------------------------------------------------------------ | :--------------------------------------------------------------------- |
-| **ذرّية المخزن مع الحسابات (`Stock-vs-GL Parity`) وقفل الجلسات (`HttpOnly Session Auth`)** | `erpnext/controllers/stock_controller.py` + `frappe/auth.py` | فجوات أمان وذرّية مرصودة | **Phase 7 *(أولوية فورية)*** *(0 تعديل في السكيما)* |
+| **ذرّية المخزن مع الحسابات (`Stock-vs-GL Parity`) وقفل الجلسات (`HttpOnly Session Auth`)** | `erpnext/controllers/stock_controller.py` + `frappe/auth.py` | فجوات أمان وذرّية مرصودة | **Phase 7 ✅ *(موقّع رسمياً — `phase-7-accepted`)*** *(0 تعديل في السكيما)* |
 | **واجهات القدرات الجاهزة في الباك-إند** (الوصفات والـ Modifiers، خريطة الطاولات + Split/Merge، عهدة الطيارين + تسوية Aggregators، القيود اليدوية + تحويل الخزنة + الأرصدة الافتتاحية، `Audit Log Viewer`)      | Odoo Restaurant Floor Plan + ERPNext BOM & Journal UI                                        | الـ Actions والجدول مبنيين في الباك-إند لكن مختفيين من الـ UI | **Phase 10 (`Layer A`)** *(0 تعديل في السكيما)* |
 | **معاينة القيد المحاسبي وحركة المخزن قبل الحفظ (`Ledger Preview`)**                                                                                                                                            | `erpnext/public/js/utils/ledger_preview.js` + `stock_controller.py`                          | محرك `dryRun: true` موجود لكن غير ظاهر كمعاينة في الشاشات     | **Phase 10 (`Layer A`)** *(0 تعديل في السكيما)* |
 | **التقارير المالية والمخزنية الأساسية** (`Balance Sheet`، `General Ledger Detail`، `AR/AP Aging`، `Gross Profit by Item`، `Stock Ledger`، `Stock vs GL Parity`، `POS Register`)                                | `erpnext/accounts/report/*` + `erpnext/stock/report/*`                                       | عندنا `Trial Balance` + `P&L` + `VAT` فقط                     | **Phase 10 (`Layer A`)** *(استعلامات قراءة فقط على الـ 61 جدول)* |

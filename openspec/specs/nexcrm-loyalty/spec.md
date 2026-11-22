@@ -1,0 +1,25 @@
+# NexCRM Customer Directory, Loyalty & Lightweight UX Specification
+
+## Purpose
+Define simple, fast Retail & F&B customer management, phone-privacy HMAC search, unified loyalty/VIP calculation, WhatsApp quick outreach, and lightweight `Twenty`-inspired UX improvements without B2B CRM bloat.
+
+## Requirements
+
+### Requirement: Phone-Privacy Search & Unified VIP Thresholds
+`NexCRM` (`packages/plugin-harness/src/plugins/nexcrm-plugin.ts`) SHALL index customer lookup via DB-scoped HMAC keys (`security:phone_hmac_key` stored in `settings`), support last-4 phone digit / name search in `GET /api/customers` using single-query batch summaries (`listCustomerSummaries`, zero N+1), compute `1` loyalty point per `10 EGP` (`1,000` piasters), and classify VIP uniformly at `>= 200,000` piasters lifetime spend (`2,000 EGP`) OR `>= 5` completed orders.
+
+#### Scenario: Customer reaches 2,000 EGP spend or 5 orders
+- **WHEN** a customer's completed orders total reaches `200,000` piasters or `5` orders
+- **THEN** `is_vip` SHALL evaluate `true` identically across `crm.customer.lookup`, `crm.customer.getProfile`, and `GET /api/customers`
+
+### Requirement: Lightweight `Twenty`-Inspired Customer Filters & Timeline Drawer *(Planned — Phase 8)*
+Inspired strictly as clean-room UI ergonomics from `D:\Brave Downloads\Gits\twenty` (`AGPLv3` core uncopied; MIT UI patterns only), `Phase 8` SHALL enhance `CustomersPage` on `packages/ui` with:
+- One-click **Smart Filter Chips**: `الكل` (All), `عملاء VIP` (VIP), `غائبين > 30 يوم` (Dormant), `لهم رصيد آجل` (Credit/Due, when applicable).
+- A **Customer Timeline Side Drawer** displaying completed/refunded orders, loyalty points earned, cashier notes, and direct Arabic WhatsApp link.
+
+#### Scenario: Exclude B2B Enterprise CRM Bloat
+- **WHEN** designing `NexCRM` screens in `Phase 8` and `Phase 10`
+- **THEN** the UI SHALL NOT include multi-stage B2B sales pipelines, kanban opportunity boards, email IMAP sync, or lead-scoring workflows that slow retail/F&B operation
+
+### Requirement: Additive Loyalty Ledger & Coupons *(Planned — Phase 12 / v2.6)*
+- **`Phase 12` (`v2.6`):** Add forward-only additive tables for pricing rules, discount coupons, and point-redemption ledger entries.

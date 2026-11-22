@@ -1,0 +1,254 @@
+{
+  "schema_version": "1.0.0",
+  "project": "NexCore ERP",
+  "company": "NexSolutions",
+  "verified_baseline": {
+    "signed_phase": 7,
+    "signed_tag": "phase-7-accepted",
+    "signed_commit": "8c0cb83",
+    "next_phase": 8
+  },
+  "core_numbers": {
+    "tables": 61,
+    "sqlite_triggers": 16,
+    "gl_accounts": 35,
+    "roles": 7,
+    "permissions": 66,
+    "accepted_phases": "0..7"
+  },
+  "domains": [
+    {
+      "id": "kernel",
+      "name_ar": "النواة والأمان والحسابات",
+      "name_en": "Protected Kernel & Auth",
+      "layer": "Kernel (خط أحمر)",
+      "status": "signed",
+      "phase": "0–3, 7",
+      "summary_ar": "قلب السيستم المقفول: يحمي قاعدة البيانات والفلوس والصلاحيات والنسخ الاحتياطي المشفر، وممنوع أي إضافة تكتب فيها مباشرة.",
+      "guardrails_ar": [
+        "61 جدول SQLite + 16 قفل حماية Triggers تمنع مسح أو تعديل القيود وحركات المخزون القديمة",
+        "تشفير Argon2id لرقم PIN + قفل تلقائي بعد 5 محاولات خطأ + جلسات HttpOnly مقفولة على السيرفر",
+        "إعادة ضبط الداتا محصورة على المالك مع إدخال PIN وتخرج كل المستخدمين فوراً"
+      ],
+      "files": [
+        "packages/database",
+        "packages/core",
+        "apps/web-shell/src/session-store.ts"
+      ]
+    },
+    {
+      "id": "nexcash",
+      "name_ar": "نقطة البيع والكاشير (NexCash & KDS)",
+      "name_en": "NexCash POS & NexKitchen",
+      "layer": "Business Module",
+      "status": "signed",
+      "phase": "4, 7 (UI Upgrade P8)",
+      "summary_ar": "واجهة الكاشير والمطبخ والبار: بيع بالباركود أو الطاولات، تعدد الدفع، المرتجع، والتقفيل الأعمى للدرج.",
+      "guardrails_ar": [
+        "ممنوع الكاشير يعدّل سعر صنف أو يبيع تحت التكلفة (بما فيها خامات الوصفات) بدون PIN المدير أو المالك",
+        "التقفيل الأعمى (Blind Close): الكاشير يعد الفلوس الموجودة في الدرج بدون ما يشوف الرقم المتوقع",
+        "المرتجع مقيد بنفس وسيلة الدفع الأصلية (ممنوع رد الفيزا كاش)"
+      ],
+      "files": [
+        "modules/pos/src/actions/order-actions.ts",
+        "modules/pos/src/actions/retail-actions.ts"
+      ]
+    },
+    {
+      "id": "nexstock",
+      "name_ar": "المخازن والفروع والمشتريات (NexStock)",
+      "name_en": "NexStock Inventory & Purchasing",
+      "layer": "Business Module",
+      "status": "signed",
+      "phase": "2, 7",
+      "summary_ar": "يتابع البضاعة في كل فرع ومخزن، المشتريات من الموردين، والتحويل بين الفروع بخطوتين (إرسال ثم استلام).",
+      "guardrails_ar": [
+        "فاتورة الشراء وسداد المورد بتسمّع في المخزن وضريبة المدخلات والحسابات في لحظة واحدة لا تتجزأ",
+        "لو تحويل بضاعة بين فرعين وصل ناقص، السيستم بيسجّل قيد هالك/عجز تلقائي في الحسابات",
+        "لو الشهر المحاسبي مقفول، أي حركة شراء أو استلام بترجع كلها بدون ما تسيب نص شغل معلّق"
+      ],
+      "files": [
+        "modules/inventory/src/actions/transfer-actions.ts",
+        "modules/inventory/src/actions/phase7-catalog-purchase-actions.ts"
+      ]
+    },
+    {
+      "id": "nexbooks",
+      "name_ar": "المحاسبة والضرائب والتقارير (NexBooks)",
+      "name_en": "NexBooks GL & Reports",
+      "layer": "Business Module",
+      "status": "signed",
+      "phase": "3, 7 (Layer A P10)",
+      "summary_ar": "دفتر أستاذ آلي بـ 35 حساب بدون كسور قرش ضايعة، حساب ضريبة VAT الـ 5 خطوات، وتصدير شيتات Excel و CSV أوفلاين.",
+      "guardrails_ar": [
+        "كل حساب في الدفتر بالقرش الصحيح (وبالملي-قرش لتكلفة خامات المطاعم)",
+        "تساوي تام دائم بين المدين والدائن في كل قيد",
+        "شاشات المحاسبة والتصدير محجوبة تماماً عن الكاشير (owner / manager / accountant فقط)"
+      ],
+      "files": [
+        "modules/accounting",
+        "modules/inventory/src/actions/gl-helper.ts"
+      ]
+    },
+    {
+      "id": "nexcrm",
+      "name_ar": "إدارة العملاء والولاء (NexCRM)",
+      "name_en": "NexCRM Directory & Loyalty",
+      "layer": "Plugin",
+      "status": "signed",
+      "phase": "7 (Twenty-Style Filters P8)",
+      "summary_ar": "بحث سريع بالاسم أو آخر 4 أرقام موبايل، نقاط ولاء، تصنيف عملاء VIP موحد، وتواصل مباشر عبر WhatsApp.",
+      "guardrails_ar": [
+        "تصنيف VIP موحّد في كل النظام: إجمالي صرف 2,000 جنيه فأكثر أو 5 طلبات مكتملة فأكثر",
+        "حماية أرقام تليفونات العملاء بمفتاح HMAC خاص بكل قاعدة بيانات",
+        "تحسين Phase 8 المستوحى من Twenty: فلاتر سريعة وكارت زمني لتاريخ العميل بدون تعقيد B2B"
+      ],
+      "files": [
+        "packages/plugin-harness/src/plugins/nexcrm-plugin.ts"
+      ]
+    },
+    {
+      "id": "plugin-harness",
+      "name_ar": "عقل الإضافات (Everything-is-a-Plugin)",
+      "name_en": "Plugin Runtime & Boundary Guard",
+      "layer": "Harness Layer",
+      "status": "signed",
+      "phase": "7 (Manager UI P8)",
+      "summary_ar": "يسمح بتشغيل أو قفل أي وحدة (تجزئة أو كافيه/مطعم) بمرونة، مع حارس يمنع الإضافات من لمس الجداول الحساسة وعزل الأعطال.",
+      "guardrails_ar": [
+        "ممنوع إغلاق إضافة مهمة طالما فيه إضافة شغالة معتمدة عليها",
+        "لو حصل خطأ في واجهة إضافة خارجية، ErrorBoundary يعزلها والكاشير يفضل شغال 100%",
+        "فحص آلي يمنع أي كود إضافة من الكتابة المباشرة في جداول الفلوس والمخزون"
+      ],
+      "files": [
+        "packages/plugin-harness/src/plugin-runtime.ts",
+        "packages/plugin-harness/src/boundary-guard.ts",
+        "scripts/lint-plugin-boundaries.mjs"
+      ]
+    },
+    {
+      "id": "nexpilot",
+      "name_ar": "مساعد الذكاء الاصطناعي (NexPilot & MCP)",
+      "name_en": "NexPilot Agent Harness",
+      "layer": "AI Layer",
+      "status": "partial",
+      "phase": "7 Gate -> Phase 9 Full",
+      "summary_ar": "بوابة ذكاء اصطناعي آمنة (اليوم: مسودات بموافقة PIN؛ في المرحلة 9: كشف أدوات CLI الجهاز + سيرفر MCP + ربط بضغطة زر).",
+      "guardrails_ar": [
+        "الذكاء الاصطناعي للقراءة والتحليل فقط (role_ai_agent ممنوع من أي كتابة مباشرة)",
+        "أي تعديل يقترحه يتحفظ كمسودة Dry-Run وما يتنفذش أبداً إلا لما المالك يكتب الـ PIN بنفسه",
+        "أي رفض لمقترح بيتسجل بسبب وتاريخ في سجل التدقيق"
+      ],
+      "files": [
+        "packages/plugin-harness/src/proposal-gate.ts"
+      ]
+    },
+    {
+      "id": "nexpulse",
+      "name_ar": "موبايل المالك والمزامنة السحابية (NexPulse)",
+      "name_en": "NexPulse PWA & Cloud Sync",
+      "layer": "Cloud & Owner View",
+      "status": "signed",
+      "phase": "6 (Live /pulse P10, Supabase P11)",
+      "summary_ar": "يبعت ملخص المبيعات والضرائب وأرصدة المخازن للسحابة بدون تكرار عشان المالك يتابع كل الفروع من الموبايل.",
+      "guardrails_ar": [
+        "كل رسالة مزامنة ليها مفتاح منع تكرار SHA-256 يتغير مع كل تعديل",
+        "مطابقة إجبارية بين أرقام الفرع وتقرير المالك بـ 0 قرش فرق"
+      ],
+      "files": [
+        "packages/sync-engine",
+        "apps/owner-pwa"
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "from": "nexcash",
+      "to": "nexstock",
+      "label_ar": "خصم فوري للكمية أو خامات الوصفة عند الدفع"
+    },
+    {
+      "from": "nexcash",
+      "to": "nexbooks",
+      "label_ar": "قيد مبيعات + ضريبة VAT + تكلفة البضاعة المباعة COGS"
+    },
+    {
+      "from": "nexcash",
+      "to": "nexcrm",
+      "label_ar": "إضافة الفاتورة ونقاط الولاء وترقية VIP عند الوصول للحد"
+    },
+    {
+      "from": "nexstock",
+      "to": "nexbooks",
+      "label_ar": "قيد المشتريات وضريبة المدخلات + قيد الهالك عند عجز التحويل"
+    },
+    {
+      "from": "nexpilot",
+      "to": "kernel",
+      "label_ar": "مسودة Dry-Run فقط ← موافقة بـ PIN المالك ← تنفيذ بأثر رجعي نظيف"
+    },
+    {
+      "from": "nexbooks",
+      "to": "nexpulse",
+      "label_ar": "مزامنة بـ 0 قرش فرق عبر sync_outbox"
+    },
+    {
+      "from": "plugin-harness",
+      "to": "nexcash",
+      "label_ar": "يبدّل بين وضع التجزئة والمطاعم ويعزل أي عطل بـ ErrorBoundary"
+    }
+  ],
+  "guided_tour": [
+    {
+      "step": 1,
+      "title_ar": "شركتك الفاضية أو الديمو — البداية الآمنة",
+      "focus": "kernel",
+      "detail_ar": "تقدر تبدأ ببيانات عرض كايرو ستوديو عشان تجرب، ولما تضغط بدء شركة جديدة وتدخل الـ PIN بتاع المالك، بياناتك الحقيقية بتتحفظ وما بترجعش الداتا التجريبية فوقها حتى مع ريستارت الجهاز."
+    },
+    {
+      "step": 2,
+      "title_ar": "إدارة الفروع والمخازن والمشتريات",
+      "focus": "nexstock",
+      "detail_ar": "تعرّف الفروع والمخازن والأصناف والموردين، ولما تسجل فاتورة شراء أو تحويل بضاعة لفرع تاني، المخزون والحسابات والضريبة بيتحدثوا في لحظة واحدة أو يرجعوا سوا لو الفترة مقفولة."
+    },
+    {
+      "step": 3,
+      "title_ar": "البيع الآمن في NexCash وحماية الدرج",
+      "focus": "nexcash",
+      "detail_ar": "الكاشير يبيع سريع بالباركود أو التاتش، وممنوع يعدل سعر أو يخصم تحت التكلفة أو يرد فيزا كاش. وفي آخر الوردية بيعد الدرج 'على العمياني' (Blind Close) قبل ما المدير يراجع العجز أو الزيادة."
+    },
+    {
+      "step": 4,
+      "title_ar": "المحاسبة والضرائب بدون أخطاء تقريب",
+      "focus": "nexbooks",
+      "detail_ar": "كل جنيه محسوب بالقرش الصحيح في شجرة من 35 حساب و16 قفل قاعدة بيانات يمنعوا أي تلاعب في القيود القديمة، وتقدر تطلع تقارير Excel و CSV حقيقية أوفلاين."
+    },
+    {
+      "step": 5,
+      "title_ar": "العملاء والولاء (NexCRM)",
+      "focus": "nexcrm",
+      "detail_ar": "كل بيعة بتجمع نقاط للعميل أوتوماتيك، ولما يوصل 2,000 جنيه أو 5 طلبات ياخد لقب VIP، وتقدر تبحث عنه بآخر 4 أرقام وتبعتله WhatsApp بضغطة، وفي المرحلة 8 هنضيف فلاتر وكارت زمني بسيط مستوحى من Twenty."
+    },
+    {
+      "step": 6,
+      "title_ar": "إضافات مرنة ومساعد ذكي مقفول بالـ PIN",
+      "focus": "nexpilot",
+      "detail_ar": "السيستم بيتحول بين التجزئة والمطاعم عبر إضافات معزولة ما تكسرش الكاشير، والذكاء الاصطناعي في NexPilot يقرأ ويقترح فقط — والتنفيذ الفعلي مقفول برقمك السري دايماً."
+    }
+  ],
+  "phases": [
+    { "id": 0, "title": "الدستور وقاعدة البيانات الـ 61 جدول", "status": "signed", "tag": "phase-0-accepted" },
+    { "id": 1, "title": "الأمان (Argon2id + 66 صلاحية + باك أب مشفر)", "status": "signed", "tag": "phase-1-accepted" },
+    { "id": 2, "title": "المخازن والباركود والريسبي بالملي-قرش", "status": "signed", "tag": "phase-2-accepted" },
+    { "id": 3, "title": "المحاسبة والضرائب الـ 5 خطوات وExcel", "status": "signed", "tag": "phase-3-accepted" },
+    { "id": 4, "title": "نقطة البيع POS والمطبخ KDS والتقفيل الأعمى", "status": "signed", "tag": "phase-4-accepted" },
+    { "id": 5, "title": "سيرفر الشبكة المحلية LAN والطابعة والـ CLI", "status": "signed", "tag": "phase-5-accepted" },
+    { "id": 6, "title": "المزامنة السحابية وتطبيق الموبايل NexPulse", "status": "signed", "tag": "phase-6-accepted" },
+    { "id": 7, "title": "حوكمة Antigravity Swarm + تأمين الجلسات + التطابق المالي + Runtime الإضافات", "status": "signed", "tag": "phase-7-accepted" },
+    { "id": 8, "title": "واجهة Espresso-Fiori الموحدة + NexCRM الخفيف (Twenty UI)", "status": "next", "tag": "Next" },
+    { "id": 9, "title": "NexPilot المتكامل: مسح أدوات الجهاز + MCP + Skills بضغطة زر", "status": "planned", "tag": "Planned" },
+    { "id": 10, "title": "قدرات وتقارير ERPNext Layer A + /pulse + Verify & Restore", "status": "planned", "tag": "Planned" },
+    { "id": 11, "title": "برنامج Windows دبل كليك (Electron) + الطابعة الحرارية + Supabase", "status": "planned", "tag": "Planned" },
+    { "id": 12, "title": "ما بعد الإطلاق: v2.6 Layer B + تنقيح الداخليات + النموذج الأوفلاين", "status": "planned", "tag": "Planned" }
+  ]
+}

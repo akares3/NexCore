@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>خريطة فهم NexCore للمؤسس (أوفلاين 100%)</title>
+    <style>
+      :root {
+        --surface-canvas: #f8f8f8;
+        --surface-card: #ffffff;
+        --surface-muted: #f3f3f3;
+        --ink-primary: #171717;
+        --ink-secondary: #525252;
+        --ink-muted: #7c7c7c;
+        --border: #e5e5e5;
+        --green-bg: #f0faf3;
+        --green-ink: #14804d;
+        --amber-bg: #fdf8ed;
+        --amber-ink: #bd3e0c;
+        --blue-bg: #f1f8fe;
+        --blue-ink: #0375d3;
+        --radius: 12px;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: "Cairo", "Segoe UI", Tahoma, sans-serif;
+        background: var(--surface-canvas);
+        color: var(--ink-primary);
+        line-height: 1.65;
+      }
+      .shell {
+        max-width: 1240px;
+        margin: 0 auto;
+        padding: 24px 20px 48px;
+      }
+      .hero {
+        background: var(--surface-card);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 22px 24px;
+        margin-bottom: 18px;
+      }
+      .hero-top {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 1.45rem;
+        font-weight: 800;
+      }
+      .subtitle {
+        margin: 6px 0 0;
+        color: var(--ink-secondary);
+        font-size: 0.94rem;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 12px;
+        border-radius: 999px;
+        font-size: 0.8rem;
+        font-weight: 700;
+      }
+      .pill-green { background: var(--green-bg); color: var(--green-ink); }
+      .pill-amber { background: var(--amber-bg); color: var(--amber-ink); }
+      .pill-blue { background: var(--blue-bg); color: var(--blue-ink); }
+      .stats {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 10px;
+        margin-top: 16px;
+      }
+      .stat {
+        background: var(--surface-muted);
+        border-radius: 10px;
+        padding: 10px 14px;
+      }
+      .stat strong {
+        display: block;
+        font-size: 1.15rem;
+      }
+      .stat span {
+        font-size: 0.8rem;
+        color: var(--ink-secondary);
+      }
+      .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-bottom: 18px;
+        align-items: center;
+      }
+      .tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      button {
+        font-family: inherit;
+        cursor: pointer;
+        border: 1px solid var(--border);
+        background: var(--surface-card);
+        color: var(--ink-primary);
+        border-radius: 8px;
+        padding: 8px 14px;
+        font-size: 0.86rem;
+        font-weight: 700;
+      }
+      button.active {
+        background: var(--ink-primary);
+        color: #ffffff;
+        border-color: var(--ink-primary);
+      }
+      .search {
+        flex: 1;
+        min-width: 240px;
+        padding: 9px 14px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--surface-card);
+        font-family: inherit;
+        font-size: 0.9rem;
+      }
+      .grid-2 {
+        display: grid;
+        grid-template-columns: 1.5fr 1fr;
+        gap: 16px;
+      }
+      @media (max-width: 900px) {
+        .grid-2 { grid-template-columns: 1fr; }
+      }
+      .cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+        gap: 12px;
+      }
+      .card {
+        background: var(--surface-card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 14px 16px;
+        cursor: pointer;
+        transition: border-color 0.15s ease, transform 0.12s ease;
+      }
+      .card:hover { border-color: #a3a3a3; transform: translateY(-1px); }
+      .card.selected { border: 2px solid var(--ink-primary); }
+      .card h3 { margin: 8px 0 4px; font-size: 1rem; }
+      .card p { margin: 0; font-size: 0.85rem; color: var(--ink-secondary); }
+      .panel {
+        background: var(--surface-card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 18px;
+        position: sticky;
+        top: 16px;
+        height: fit-content;
+      }
+      .panel h2 { margin: 0 0 8px; font-size: 1.12rem; }
+      .box {
+        background: var(--surface-muted);
+        border-radius: 10px;
+        padding: 12px;
+        margin-top: 12px;
+      }
+      .box h4 { margin: 0 0 6px; font-size: 0.86rem; }
+      ul { margin: 0; padding-right: 18px; font-size: 0.86rem; }
+      li + li { margin-top: 4px; }
+      .flow-item {
+        background: var(--surface-card);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 8px 10px;
+        margin-top: 6px;
+        font-size: 0.84rem;
+      }
+      .tour-wrap {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+        gap: 12px;
+      }
+      .tour-card {
+        background: var(--surface-card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 16px;
+      }
+      .phase-row {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+        background: var(--surface-card);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 12px 16px;
+        margin-bottom: 8px;
+      }
+      .hidden { display: none; }
+      code {
+        background: #ededed;
+        padding: 1px 6px;
+        border-radius: 5px;
+        font-size: 0.78rem;
+        direction: ltr;
+        display: inline-block;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <header class="hero">
+        <div class="hero-top">
+          <div>
+            <h1>خريطة فهم NexCore ERP للمؤسس</h1>
+            <p class="subtitle">
+              شرح بسيط «من القشرة» لأجزاء النظام، إزاي الفلوس والبضاعة بتسمّع في بعض، وحماية السيستم — يعمل أوفلاين 100% بدون أي إنترنت.
+            </p>
+          </div>
+          <span class="pill pill-green">آخر ختم موقّع: phase-7-accepted</span>
+        </div>
+        <div class="stats">
+          <div class="stat"><strong>8 مراحل (0 ← 7)</strong><span>مختومة ومقبولة بالتوقيع</span></div>
+          <div class="stat"><strong>61 جدول + 16 قفل</strong><span>حماية قاعدة البيانات</span></div>
+          <div class="stat"><strong>35 حساب · 7 أدوار</strong><span>محاسبة وصلاحيات جاهزة</span></div>
+          <div class="stat"><strong>الخطوة الجاية: Phase 8</strong><span>واجهة Espresso-Fiori الموحدة</span></div>
+        </div>
+      </header>
+
+      <div class="toolbar">
+        <div class="tabs">
+          <button id="tab-domains" class="active" onclick="switchView('domains')">خريطة الوحدات والروابط</button>
+          <button id="tab-tour" onclick="switchView('tour')">جولة المؤسس (6 خطوات)</button>
+          <button id="tab-phases" onclick="switchView('phases')">رحلة التطوير (Phase 0 ← 12)</button>
+        </div>
+        <input id="searchBox" class="search" type="search" placeholder="ابحث عن أي جزء (مثال: كاشير، مخزن، عجز، VIP، PIN، الضرائب)..." oninput="renderDomains()" />
+      </div>
+
+      <section id="view-domains" class="grid-2">
+        <div id="domainCards" class="cards"></div>
+        <aside id="detailPanel" class="panel"></aside>
+      </section>
+
+      <section id="view-tour" class="tour-wrap hidden"></section>
+      <section id="view-phases" class="hidden"></section>
+    </div>
+
+    <script>
+      const GRAPH = {
+        domains: [
+          {
+            id: "kernel",
+            name_ar: "النواة والأمان والحسابات المحمية",
+            layer: "الطبقة المحمية (خط أحمر)",
+            status_label: "موقّع — Phase 0–3, 7",
+            status_class: "pill-green",
+            summary_ar: "قلب النظام المقفول: يحفظ قاعدة البيانات والصلاحيات والنسخ الاحتياطي المشفر، وممنوع أي إضافة أو ذكاء اصطناعي يكسرها.",
+            guardrails_ar: [
+              "61 جدول SQLite + 16 قفل حماية (Triggers) تمنع مسح أو تزوير الفواتير والقيود القديمة.",
+              "تشفير Argon2id لرقم الدخول PIN + قفل مؤقت بعد 5 محاولات خطأ.",
+              "جلسات دخول HttpOnly مؤمّنة، وإعادة ضبط الداتا محصورة على المالك بالـ PIN وتخرج كل الموظفين فوراً."
+            ],
+            places: ["packages/database", "packages/core", "apps/web-shell/src/session-store.ts"]
+          },
+          {
+            id: "nexcash",
+            name_ar: "الكاشير والمطبخ (NexCash & NexKitchen)",
+            layer: "وحدة تشغيل يومية",
+            status_label: "موقّع — Phase 4, 7 (تحديث شكل P8)",
+            status_class: "pill-green",
+            summary_ar: "شاشة البيع السريعة بالباركود أو الطاولات، تعدد وسائل الدفع، المرتجع، خدمة الصالة 12%، وتقفيل الدرج.",
+            guardrails_ar: [
+              "الكاشير ممنوع يعدّل سعر صنف أو يعمل خصم تحت التكلفة (حتى لأصناف الريسبي) بدون PIN المدير/المالك الفعلي.",
+              "تقفيل الدرج الأعمى (Blind Close): الكاشير يعد الفلوس الموجودة في إيده بدون ما يشوف الرقم المتوقع.",
+              "ممنوع رد فاتورة فيزا كاش — المرتجع بيترد بنفس وسيلة الدفع الأصلية غصب."
+            ],
+            places: ["modules/pos/src/actions/order-actions.ts", "modules/pos/src/actions/retail-actions.ts"]
+          },
+          {
+            id: "nexstock",
+            name_ar: "المخازن والفروع والمشتريات (NexStock)",
+            layer: "وحدة تشغيل يومية",
+            status_label: "موقّع — Phase 2, 7",
+            status_class: "pill-green",
+            summary_ar: "تتابع رصيد كل قطعة ومقاس ولون في كل فرع، المشتريات من الموردين، والتحويل بين الفروع بخطوتين.",
+            guardrails_ar: [
+              "فاتورة الشراء وسداد المورد بتسمّع في المخزن وضريبة المدخلات والحسابات في خطوة واحدة لا تتجزأ.",
+              "لو بضاعة اتبعتت لفرع ووصلت ناقصة، الفرق بيتسجل تلقائياً كـ قيد هالك/عجز قصاد المخزن.",
+              "وضع الشركة الفاضية (Day-1 Blank Company) بيفضل محفوظ بعد الريستارت وما يرجعش الديمو فوقه."
+            ],
+            places: ["modules/inventory/src/actions/transfer-actions.ts", "modules/inventory/src/actions/phase7-catalog-purchase-actions.ts"]
+          },
+          {
+            id: "nexbooks",
+            name_ar: "المحاسبة والضرائب والتقارير (NexBooks)",
+            layer: "وحدة مالية",
+            status_label: "موقّع — Phase 3, 7 (تقارير إضافية P10)",
+            status_class: "pill-green",
+            summary_ar: "تشتغل أوتوماتيك ورا كل بيعة أو شراء أو مرتجع على شجرة من 35 حساب وبدون أخطاء تقريب قروش.",
+            guardrails_ar: [
+              "الحسابات كلها بالقرش الصحيح (وبالملي-قرش لخامات المطاعم).",
+              "لو الشهر المحاسبي مقفول، أي حركة شراء أو استلام نقل فيها قيد مالي بتترفض بالكامل عشان الدفاتر تفضل سليمة.",
+              "شاشات المحاسبة وتصدير Excel و CSV محجوبة عن الكاشير تماماً."
+            ],
+            places: ["modules/accounting", "modules/inventory/src/actions/gl-helper.ts"]
+          },
+          {
+            id: "nexcrm",
+            name_ar: "العملاء والولاء (NexCRM)",
+            layer: "إضافة (Plugin)",
+            status_label: "موقّع — Phase 7 (تحسين Twenty P8)",
+            status_class: "pill-green",
+            summary_ar: "دليل عملاء سريع بالاسم أو آخر 4 أرقام موبايل، نقاط ولاء، تصنيف VIP موحد، وزرار WhatsApp.",
+            guardrails_ar: [
+              "شروط VIP واحدة في كل السيستم: إجمالي شراء 2,000 جنيه فأكثر أو 5 طلبات مكتملة فأكثر.",
+              "في المرحلة 8 هنضيف فلاتر سريعة وكارت زمني بسيط لتاريخ العميل (بأسلوب Twenty البسيط بدون تعقيد الشركات الكبيرة)."
+            ],
+            places: ["packages/plugin-harness/src/plugins/nexcrm-plugin.ts"]
+          },
+          {
+            id: "harness",
+            name_ar: "مدير الإضافات وعزل الأعطال (Plugin Harness)",
+            layer: "طبقة الأمان والمرونة",
+            status_label: "موقّع — Phase 7",
+            status_class: "pill-green",
+            summary_ar: "يخلّيك تشغّل أو تقفل وحدات النشاط (تجزئة أو مطاعم وكافيهات) ويعزل أي خطأ عشان الكاشير ما يقفش.",
+            guardrails_ar: [
+              "يمنع قفل إضافة أساسية لو فيه شاشة شغالة لسه محتاجاها.",
+              "لو إضافة وقعت أثناء العرض، ErrorBoundary بيظهر تنبيه صغير مكانها والكاشير بيفضل شغال عادي.",
+              "فحص آلي يمنع أي إضافة من الكتابة المباشرة في جداول الفلوس أو المخازن."
+            ],
+            places: ["packages/plugin-harness/src/plugin-runtime.ts", "scripts/lint-plugin-boundaries.mjs"]
+          },
+          {
+            id: "nexpilot",
+            name_ar: "مساعد الذكاء الاصطناعي (NexPilot & MCP)",
+            layer: "طبقة الذكاء",
+            status_label: "بوابة PIN جاهزة — المحرك الكامل Phase 9",
+            status_class: "pill-amber",
+            summary_ar: "بوابة تسمح لأدوات الذكاء الاصطناعي تساعدك في التحليل والاقتراحات من غير ما تقدر تعدّل أي حاجة لوحدها.",
+            guardrails_ar: [
+              "الذكاء الاصطناعي مسموح له بالقراءة والتحليل بس — أي كتابة مباشرة مرفوضة.",
+              "كل مقترح بيتحفظ كمسودة Dry-Run وما يتنفذش غير لما المالك يكتب الـ PIN بنفسه.",
+              "في المرحلة 9 هيتحول لربط بضغطة زر مع أدوات الجهاز (Claude Code / Antigravity / وغيرها) بدون ما تكتب سطر واحد."
+            ],
+            places: ["packages/plugin-harness/src/proposal-gate.ts"]
+          },
+          {
+            id: "nexpulse",
+            name_ar: "موبايل المالك والمزامنة (NexPulse)",
+            layer: "متابعة السحابة",
+            status_label: "موقّع — Phase 6 (استضافة حية P10)",
+            status_class: "pill-blue",
+            summary_ar: "ينقل ملخص المبيعات والضرائب وأرصدة الفروع بدون تكرار عشان المالك يشوف محلاته بمطابقة 0 قرش فرق.",
+            guardrails_ar: [
+              "كل حركة مزامنة ليها بصمة فريدة تمنع التكرار لو النت قطع ورجع.",
+              "تطابق تام بين دفتر الفرع وتقرير الموبايل."
+            ],
+            places: ["packages/sync-engine", "apps/owner-pwa"]
+          }
+        ],
+        flows: [
+          { from: "nexcash", to: "nexstock", label: "البيعة تخصم الكمية أو خامات الوصفة من مخزن الفرع فوراً" },
+          { from: "nexcash", to: "nexbooks", label: "البيعة تسجّل الإيراد وضريبة VAT وتكلفة البضاعة أوتوماتيك" },
+          { from: "nexcash", to: "nexcrm", label: "تضيف نقاط الولاء للعميل وترفعه لـ VIP عند الحد" },
+          { from: "nexstock", to: "nexbooks", label: "الشراء وعجز التحويل يسجّلوا قيود المخزن والموردين والهالك في نفس المعاملة" },
+          { from: "nexpilot", to: "kernel", label: "يرسل مسودة فقط — ولا ينفذ شيئاً قبل موافقة المالك بالـ PIN" },
+          { from: "nexbooks", to: "nexpulse", label: "يرسل الأرقام للسحابة وموبايل المالك بدون تكرار" },
+          { from: "harness", to: "nexcash", label: "يتحكم في إضافات النشاط ويعزل أخطاء الشاشات الجانبية" }
+        ],
+        tour: [
+          { step: 1, title: "1. البداية الآمنة: ديمو أو شركة فاضية", focus: "kernel", detail: "تقدر تبدأ ببيانات كايرو ستوديو للتجربة، ولما تختار شركة جديدة فاضية وتأكد برقم الـ PIN بتاعك، بيانات شركتك بتفضل محفوظة للأبد حتى لو السيرفر اتقفل واتفتح." },
+          { step: 2, title: "2. دخول محمي وصلاحيات مقفولة", focus: "kernel", detail: "كل موظف ليه PIN مشفّر. الكاشير ما يقدرش يدخل الحسابات أو المشتريات أو يغيّر صلاحية، وإعادة ضبط النظام محصورة على المالك بالـ PIN." },
+          { step: 3, title: "3. بيع وحماية الدرج في الكاشير", focus: "nexcash", detail: "البيع بيحسب الضريبة وخدمة الصالة صح، وممنوع الكاشير يعدّل سعر أو يعمل خصم تحت التكلفة بدون PIN المدير، وبيعدّ الدرج بالتقفيل الأعمى." },
+          { step: 4, title: "4. مخازن ومشتريات مربوطة بالحسابات", focus: "nexstock", detail: "كل فاتورة شراء أو تحويل بين فروع إما تنجح في المخزن والحسابات سوا أو ترجع بالكامل لو الشهر مقفول، وعجز النقل بيتسجل هالك أوتوماتيك." },
+          { step: 5, title: "5. عملاء وولاء من غير تعقيد", focus: "nexcrm", detail: "بحث بآخر 4 أرقام، حساب نقاط موحّد، وزرار واتساب — وفي المرحلة الجاية (8) هيتجمل بفلاتر سريعة وكارت زمني بسيط مستوحى من Twenty." },
+          { step: 6, title: "6. ذكاء اصطناعي بمفتاحك أنت", focus: "nexpilot", detail: "المساعد بيقرأ ويحلل ويقترح عليك حلول، لكن مفتاح التنفيذ في إيدك وحدك عن طريق رقم الـ PIN." }
+        ],
+        phases: [
+          { id: 0, title: "الأساس وقاعدة البيانات الـ 61 جدول + 16 قفل حماية", status: "signed", tag: "مختوم: phase-0-accepted" },
+          { id: 1, title: "الأمان (Argon2id + 66 صلاحية + باك أب مشفر AES-256)", status: "signed", tag: "مختوم: phase-1-accepted" },
+          { id: 2, title: "المخازن والباركود والريسبي بالملي-قرش", status: "signed", tag: "مختوم: phase-2-accepted" },
+          { id: 3, title: "المحاسبة والضرائب الـ 5 خطوات وتصدير Excel", status: "signed", tag: "مختوم: phase-3-accepted" },
+          { id: 4, title: "نقطة البيع POS والمطبخ KDS والتقفيل الأعمى", status: "signed", tag: "مختوم: phase-4-accepted" },
+          { id: 5, title: "سيرفر الشبكة المحلية LAN والطابعة والـ CLI", status: "signed", tag: "مختوم: phase-5-accepted" },
+          { id: 6, title: "المزامنة السحابية وتطبيق الموبايل NexPulse", status: "signed", tag: "مختوم: phase-6-accepted" },
+          { id: 7, title: "حوكمة Swarm + تأمين الجلسات والـ PIN + التطابق المالي + Runtime الإضافات", status: "signed", tag: "مختوم الآن: phase-7-accepted" },
+          { id: 8, title: "توحيد الشاشات بتصميم Espresso-Fiori الهادئ + فلاتر Twenty في NexCRM", status: "next", tag: "المرحلة الجاية" },
+          { id: 9, title: "NexPilot المتكامل (اكتشاف أدوات الجهاز + MCP + ربط بضغطة زر)", status: "planned", tag: "مخطط" },
+          { id: 10, title: "تقارير وقدرات ERPNext Layer A + موبايل /pulse + استرجاع الباك أب", status: "planned", tag: "مخطط" },
+          { id: 11, title: "برنامج Windows دبل كليك (Electron) + الطابعة الحرارية + Supabase", status: "planned", tag: "مخطط" },
+          { id: 12, title: "ما بعد الإطلاق: v2.6 Layer B + تنقيح الداخليات + النموذج الأوفلاين", status: "planned", tag: "مخطط" }
+        ]
+      };
+
+      let selectedId = "kernel";
+
+      function switchView(view) {
+        for (const v of ["domains", "tour", "phases"]) {
+          document.getElementById("view-" + v).classList.toggle("hidden", v !== view);
+          document.getElementById("tab-" + v).classList.toggle("active", v === view);
+        }
+        document.getElementById("searchBox").style.display = view === "domains" ? "block" : "none";
+      }
+
+      function renderDetail(id) {
+        selectedId = id;
+        const d = GRAPH.domains.find((x) => x.id === id) || GRAPH.domains[0];
+        const outgoing = GRAPH.flows.filter((f) => f.from === d.id);
+        const incoming = GRAPH.flows.filter((f) => f.to === d.id);
+        const nameOf = (targetId) => (GRAPH.domains.find((x) => x.id === targetId) || { name_ar: targetId }).name_ar;
+
+        document.getElementById("detailPanel").innerHTML = `
+          <span class="pill ${d.status_class}">${d.status_label}</span>
+          <h2 style="margin-top:8px">${d.name_ar}</h2>
+          <p style="margin:0;color:var(--ink-secondary);font-size:0.9rem">${d.summary_ar}</p>
+
+          <div class="box">
+            <h4>أهم الضمانات وحماية البيزنس</h4>
+            <ul>${d.guardrails_ar.map((g) => `<li>${g}</li>`).join("")}</ul>
+          </div>
+
+          <div class="box">
+            <h4>بيسمّع فين وبياخد من مين؟</h4>
+            ${outgoing.length === 0 && incoming.length === 0 ? "<p style='margin:0;font-size:0.84rem'>وحدة مركزية مستقبلة</p>" : ""}
+            ${outgoing.map((f) => `<div class="flow-item"><strong>يبعت إلى ${nameOf(f.to)}:</strong> ${f.label}</div>`).join("")}
+            ${incoming.map((f) => `<div class="flow-item"><strong>يستقبل من ${nameOf(f.from)}:</strong> ${f.label}</div>`).join("")}
+          </div>
+
+          <div class="box">
+            <h4>مكانه في الفولدر</h4>
+            <div style="display:flex;flex-wrap:wrap;gap:6px">${d.places.map((p) => `<code>${p}</code>`).join("")}</div>
+          </div>
+        `;
+      }
+
+      function renderDomains() {
+        const q = (document.getElementById("searchBox").value || "").trim().toLowerCase();
+        const filtered = GRAPH.domains.filter((d) => {
+          if (!q) return true;
+          return (
+            d.name_ar.toLowerCase().includes(q) ||
+            d.summary_ar.toLowerCase().includes(q) ||
+            d.guardrails_ar.some((g) => g.toLowerCase().includes(q)) ||
+            d.places.some((p) => p.toLowerCase().includes(q))
+          );
+        });
+
+        document.getElementById("domainCards").innerHTML = filtered.length
+          ? filtered
+              .map(
+                (d) => `
+              <div class="card ${d.id === selectedId ? "selected" : ""}" onclick="selectDomain('${d.id}')">
+                <span class="pill ${d.status_class}">${d.status_label}</span>
+                <h3>${d.name_ar}</h3>
+                <p>${d.summary_ar}</p>
+              </div>`
+              )
+              .join("")
+          : "<div class='card'><h3>مفيش نتائج مطابقة للبحث</h3><p>جرب كلمة زي: كاشير أو مخزن أو PIN أو VIP.</p></div>";
+
+        if (filtered.length > 0 && !filtered.some((d) => d.id === selectedId)) {
+          selectedId = filtered[0].id;
+        }
+        renderDetail(selectedId);
+      }
+
+      function selectDomain(id) {
+        selectedId = id;
+        renderDomains();
+      }
+
+      function renderTour() {
+        document.getElementById("view-tour").innerHTML = GRAPH.tour
+          .map(
+            (t) => `
+            <div class="tour-card">
+              <span class="pill pill-blue">الخطوة ${t.step} من ${GRAPH.tour.length}</span>
+              <h3 style="margin:10px 0 6px">${t.title}</h3>
+              <p style="margin:0 0 12px;color:var(--ink-secondary);font-size:0.88rem">${t.detail}</p>
+              <button onclick="switchView('domains');selectDomain('${t.focus}')">اعرض هذه الوحدة في الخريطة</button>
+            </div>`
+          )
+          .join("");
+      }
+
+      function renderPhases() {
+        document.getElementById("view-phases").innerHTML = GRAPH.phases
+          .map((p) => {
+            const cls = p.status === "signed" ? "pill-green" : p.status === "next" ? "pill-amber" : "pill-blue";
+            return `
+              <div class="phase-row">
+                <div><strong>Phase ${p.id}:</strong> ${p.title}</div>
+                <span class="pill ${cls}">${p.tag}</span>
+              </div>`;
+          })
+          .join("");
+      }
+
+      renderDomains();
+      renderTour();
+      renderPhases();
+    </script>
+  </body>
+</html>
