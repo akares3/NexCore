@@ -5,16 +5,111 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>NexCore ERP — نقطة البيع و KDS (أوفلاين)</title>
   <style>
-    :root { --bg: #0f172a; --card: #1e293b; --border: #334155; --accent: #38bdf8; --text: #f1f5f9; }
-    body { font-family: system-ui, -apple-system, sans-serif; margin: 1.5rem; background: var(--bg); color: var(--text); }
-    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; border-bottom: 1px solid var(--border); padding-bottom: 0.75rem; }
+    :root {
+      --surface-canvas: #f8f8f8;
+      --surface-base: #ffffff;
+      --surface-subtle: #f3f3f3;
+      --surface-hover: #ececec;
+      --outline-subtle: #ededed;
+      --outline-strong: #d4d4d4;
+      --ink-primary: #171717;
+      --ink-on-accent: #ffffff;
+      --ink-secondary: #525252;
+      --ink-muted: #737373;
+      --control-height: 44px;
+      --elevation-sm: 0 1px 2px rgba(23, 23, 23, 0.05);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --surface-canvas: #101419;
+        --surface-base: #171c22;
+        --surface-subtle: #1f262e;
+        --surface-hover: #27303a;
+        --outline-subtle: #2b3440;
+        --outline-strong: #3e4a59;
+        --ink-primary: #f3f4f6;
+        --ink-on-accent: #101419;
+        --ink-secondary: #c7cdd6;
+        --ink-muted: #9aa4b2;
+        --elevation-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'Cairo', 'Segoe UI', Tahoma, Arial, system-ui, -apple-system, sans-serif;
+      margin: 1.5rem;
+      background: var(--surface-canvas);
+      color: var(--ink-primary);
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      margin-bottom: 1.25rem;
+      border-bottom: 1px solid var(--outline-subtle);
+      padding-bottom: 0.75rem;
+    }
+    h1 { font-size: 1.25rem; margin: 0; color: var(--ink-primary); }
+    #connection-status {
+      font-size: 0.85rem;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 9999px;
+      background: var(--surface-subtle);
+      color: var(--ink-secondary);
+      border: 1px solid var(--outline-subtle);
+    }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
-    .panel { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; }
-    h2 { font-size: 1rem; color: var(--accent); margin: 0 0 0.75rem; }
-    label { display: block; font-size: 0.85rem; margin-top: 0.5rem; color: #cbd5e1; }
-    input, select, button { width: 100%; box-sizing: border-box; margin-top: 0.25rem; padding: 0.5rem; border-radius: 6px; border: 1px solid var(--border); background: #020617; color: var(--text); }
-    button { background: #0284c7; border-color: #0369a1; font-weight: 600; cursor: pointer; margin-top: 0.75rem; }
-    pre { background: #020617; border-radius: 8px; padding: 0.75rem; font-size: 0.8rem; max-height: 220px; overflow: auto; }
+    .panel {
+      background: var(--surface-base);
+      border: 1px solid var(--outline-subtle);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: var(--elevation-sm);
+    }
+    h2 { font-size: 1rem; color: var(--ink-primary); margin: 0 0 0.75rem; }
+    label { display: block; font-size: 0.85rem; margin-top: 0.6rem; color: var(--ink-secondary); }
+    input, select, button {
+      width: 100%;
+      min-height: var(--control-height, 44px);
+      box-sizing: border-box;
+      margin-top: 0.3rem;
+      padding: 0 0.75rem;
+      border-radius: 8px;
+      border: 1px solid var(--outline-strong);
+      background: var(--surface-subtle);
+      color: var(--ink-primary);
+      font-family: inherit;
+      font-size: 0.9rem;
+    }
+    input[type="number"] { font-variant-numeric: tabular-nums; }
+    button {
+      background: var(--ink-primary);
+      border-color: var(--ink-primary);
+      color: var(--ink-on-accent);
+      font-weight: 600;
+      cursor: pointer;
+      margin-top: 0.75rem;
+    }
+    button:hover { opacity: 0.92; }
+    button:focus-visible, input:focus-visible, select:focus-visible {
+      outline: 2px solid var(--ink-primary);
+      outline-offset: 2px;
+    }
+    pre {
+      background: var(--surface-subtle);
+      border: 1px solid var(--outline-subtle);
+      color: var(--ink-primary);
+      border-radius: 8px;
+      padding: 0.75rem;
+      font-size: 0.8rem;
+      font-variant-numeric: tabular-nums;
+      max-height: 220px;
+      overflow: auto;
+    }
   </style>
 </head>
 <body>
