@@ -28,16 +28,26 @@ function toRepoRelative(targetPath) {
  * Phase sign-offs are bound to immutable git history, not to a file that
  * later phases legitimately extend (feature_list.json grows every phase).
  */
-function hashFileAtCommit(commit, filePath) {
+function matchesFileAtCommit(commit, filePath, recordedSha) {
   const relative = toRepoRelative(filePath);
   const blob = execFileSync('git', ['show', `${commit}:${relative}`], {
     maxBuffer: 64 * 1024 * 1024,
   });
-  return sha256(blob);
+  if (sha256(blob) === recordedSha) {
+    return true;
+  }
+  // Windows checkout line-ending tolerance (core.autocrlf CRLF on disk when signed)
+  const text = blob.toString('utf8');
+  const crlfBuf = Buffer.from(text.replace(/\r?\n/g, '\r\n'), 'utf8');
+  if (sha256(crlfBuf) === recordedSha) {
+    return true;
+  }
+  return false;
 }
 
 function readReviewerSecret() {
-  const fromEnv = process.env['OPENCODE_REVIEWER_SECRET'];
+  const fromEnv =
+    process.env['ANTIGRAVITY_REVIEWER_SECRET'] ?? process.env['OPENCODE_REVIEWER_SECRET'];
   if (fromEnv && fromEnv.trim() !== '') {
     return fromEnv.trim();
   }
@@ -61,13 +71,13 @@ function verifyArtifactDigest(label, recordedSha, livePath, signedCommit) {
     return 'live';
   }
   if (signedCommit) {
-    let atCommitSha = null;
+    let matched = false;
     try {
-      atCommitSha = hashFileAtCommit(signedCommit, livePath);
+      matched = matchesFileAtCommit(signedCommit, livePath, recordedSha);
     } catch {
-      atCommitSha = null;
+      matched = false;
     }
-    if (atCommitSha === recordedSha) {
+    if (matched) {
       return 'signed-commit';
     }
   }
