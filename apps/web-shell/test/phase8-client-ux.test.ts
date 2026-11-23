@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { createElement, type ComponentType } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -37,18 +37,17 @@ const WEB_SHELL_DIR = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(WEB_SHELL_DIR, '../..');
 
 async function loadPageComponent<P extends object>(
-  relativeTsxPath: string,
+  pageName: string,
   exportName: string,
 ): Promise<ComponentType<P>> {
-  const fullPath = path.resolve(WEB_SHELL_DIR, relativeTsxPath);
-  const mod: unknown = await import(pathToFileURL(fullPath).href);
+  const mod: unknown = await import(`../client/src/pages/${pageName}.tsx`);
   if (typeof mod === 'object' && mod !== null && exportName in mod) {
     const fn = (mod as Record<string, ComponentType<P>>)[exportName];
     if (typeof fn === 'function') {
       return fn;
     }
   }
-  throw new Error(`Expected exported React component "${exportName}" in ${relativeTsxPath}`);
+  throw new Error(`Expected exported React component "${exportName}" in ${pageName}`);
 }
 
 function makeUserFixture(roleCode = 'owner'): AuthUser {
@@ -355,7 +354,7 @@ describe('Phase 8 Client Espresso-Fiori UX, NexCRM, POS Shortcuts, Plugin Manage
       user: AuthUser;
       onRefresh: () => Promise<void>;
       notify: (kind: 'success' | 'error' | 'info', text: string) => void;
-    }>('client/src/pages/CustomersPage.tsx', 'CustomersPage');
+    }>('CustomersPage', 'CustomersPage');
 
     const html = renderToStaticMarkup(
       createElement(CustomersPage, {
@@ -449,7 +448,7 @@ describe('Phase 8 Client Espresso-Fiori UX, NexCRM, POS Shortcuts, Plugin Manage
       onRefresh: () => Promise<void>;
       onNavigate: (route: 'catalog') => void;
       notify: (kind: 'success' | 'error' | 'info', text: string) => void;
-    }>('client/src/pages/PosPage.tsx', 'PosPage');
+    }>('PosPage', 'PosPage');
 
     const posHtml = renderToStaticMarkup(
       createElement(PosPage, {
@@ -490,7 +489,7 @@ describe('Phase 8 Client Espresso-Fiori UX, NexCRM, POS Shortcuts, Plugin Manage
       onRefresh: () => Promise<void>;
       onResetComplete: (nextBootstrap: BootstrapData | null, message: string) => void;
       notify: (kind: 'success' | 'error' | 'info', text: string) => void;
-    }>('client/src/pages/SettingsPage.tsx', 'SettingsPage');
+    }>('SettingsPage', 'SettingsPage');
 
     const settingsHtml = renderToStaticMarkup(
       createElement(SettingsPage, {
@@ -564,11 +563,19 @@ describe('Phase 8 Client Espresso-Fiori UX, NexCRM, POS Shortcuts, Plugin Manage
     expect(jsFiles.length).toBeGreaterThanOrEqual(1);
     expect(woff2Fonts.length).toBeGreaterThanOrEqual(1);
 
+    const tokensCss = fs.readFileSync(
+      path.join(REPO_ROOT, 'packages/ui/src/tokens.css'),
+      'utf8',
+    );
+    expect(tokensCss).toContain('[data-theme="dark"]');
+    expect(tokensCss).toContain('[data-density="cozy"]');
+    expect(tokensCss).toContain('[data-density="compact"]');
+
     for (const cssFile of cssFiles) {
       const cssContent = fs.readFileSync(path.join(assetsDir, cssFile), 'utf8');
       expect(cssContent).not.toMatch(/https:\/\/fonts\.|cdn\.|jsdelivr|unpkg/i);
       expect(cssContent).toContain('--surface-canvas');
-      expect(cssContent).toContain('[data-theme="dark"]');
+      expect(cssContent).toMatch(/\[data-theme=["']?dark["']?\]/);
     }
 
     for (const jsFile of jsFiles) {
