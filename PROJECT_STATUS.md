@@ -1,40 +1,41 @@
 # NexCore ERP — الحالة الحية ونقطة الانطلاق الفورية (`PROJECT_STATUS`)
 
 > **أي AI Agent يفتح هذا المشروع من محادثة فاضية: اقرأ هذا الملف أولاً.**  
-> تاريخ التحديث: `2026-11-22` · المطور: **NexSolutions** · المالك/المؤسس: **غير مبرمج (يُخاطَب بالعربية المصرية البسيطة "من القشرة" وفق [AGENTS.md](./AGENTS.md))**
+> تاريخ التحديث: `2026-11-23` · المطور: **NexSolutions** · المالك/المؤسس: **غير مبرمج (يُخاطَب بالعربية المصرية البسيطة "من القشرة" وفق [AGENTS.md](./AGENTS.md))**
 
 ---
 
 ## 1. أين نقف الآن بالضبط؟ (`Current Verified Snapshot`)
 
-- **آخر مرحلة موقّعة ومختومة رسمياً:** **`phase-7-accepted`** (التاجات المختومة والمتسلسلة: `phase-0-accepted` → `phase-7-accepted`).
-- **آخر كوميت ممهور للمرحلة 7:** `8c0cb83` (تقرير المراجع المستقل + توقيع `antigravity-reviewer` على `signoff.json`).
-- **المرحلة الحالية النشطة التالية:** **`Phase 8` — حزمة التصميم والواجهة الموحدة `packages/ui` (`NexCore Espresso-Fiori`) + تحديث `NexCRM` الخفيف (`Twenty` Smart Filters & Timeline)**، تليها `Phase 9 → Phase 12`.
-- **قاعدة الحماية المطلقة:** المراحل المختومة **`Phase 0 → Phase 7`** محمية ولا يجوز تعديل كودها أو توقيعاتها؛ أي توسعة مستقبلية للجداول في `Phase 12` (`v2.6`) تكون بترقيات إضافية أمامية فقط (`Forward-Only Additive Migrations`) بدون المساس بـ **61 جدول** و**16 Trigger**.
+- **آخر مرحلة موقّعة ومختومة رسمياً:** **`phase-8-accepted`** (التاجات المختومة والمتسلسلة: `phase-0-accepted` → `phase-8-accepted`).
+- **آخر كوميت ممهور للمرحلة 8:** `88c6dfa` (تقرير المراجع المستقل + توقيع `antigravity-reviewer` على `signoff.json`).
+- **المرحلة الحالية النشطة التالية:** **`Phase 9` — محرك الذكاء الاصطناعي السيادي `NexPilot` (`t3code` CLI + `codegraph` MCP + `ponytail` Skills + Universal PIN Gate)**، تليها `Phase 10 → Phase 12`.
+- **قاعدة الحماية المطلقة:** المراحل المختومة **`Phase 0 → Phase 8`** محمية ولا يجوز تعديل كودها أو توقيعاتها؛ أي توسعة مستقبلية للجداول في `Phase 12` (`v2.6`) تكون بترقيات إضافية أمامية فقط (`Forward-Only Additive Migrations`) بدون المساس بـ **61 جدول** و**16 Trigger**.
 
 ---
 
-## 2. ماذا يعمل فعلياً في السيستم اليوم؟ (`Verified Capabilities through Phase 7`)
+## 2. ماذا يعمل فعلياً في السيستم اليوم؟ (`Verified Capabilities through Phase 8`)
 
 | الوحدة / المنتج | الحالة اليوم | ما تم إغلاقه وتثبيته بالفعل |
 | :--- | :---: | :--- |
 | **NexCore Kernel** (`packages/database`, `packages/core`) | ✅ موقّع (`Phase 0–3, 7`) | **61 جدول SQLite (WAL)** + **16 Trigger** تمنع مسح أو تعديل القيود والحركات + **35 حساب محاسبي** + **7 أدوار / 66 صلاحية** + `Argon2id` PIN + قفل تدريجي `5/10/15` + نسخ احتياطي مشفّر `AES-256-GCM` + `defineAction`. |
+| **Espresso-Fiori UI Kit** (`packages/ui`) | ✅ موقّع (`Phase 8`) | نظام تصميم موحد بهوية **Espresso-Fiori** (فاتح هادئ + وضع ليلي تلقائي WCAG 2.2 AA + خط عربي Cairo أوفلاين + تبديل كثافة Cozy للمس و Compact للإدارة) + جدول `DataTable` و `FilterBar` موحد + شريط بحث شامل `AwesomeBar` (Ctrl+K) + شجرة مستندات وخط زمني `ConnectionsBar` & `ActivityTimeline` + اختصارات كاشير `F2/F4/F9/Esc` مع ركن السلات محلياً. |
 | **NexBooks** (`modules/accounting`) | ✅ موقّع (`Phase 3, 7`) | قيود مزدوجة تلقائية بالقرش (`piasters`)، ضريبة `VAT` الـ 5 خطوات، مصروفات بحد للدرج، تقفيل شهر، وتصدير **`XLSX` و`CSV`** أوفلاين بالكامل. |
 | **NexStock** (`modules/inventory`) | ✅ موقّع (`Phase 2, 7`) | تعدد فروع ومخازن، باركود ومقاسات وألوان (`SKU-per-Variant`)، وصفات بالملي-قرش، مشتريات وسداد ذرّي مع ضريبة المدخلات في نفس معاملة الـ GL، وتحويلات بين الفروع بخطوتين مع قيد هالك تلقائي عند العجز. |
-| **NexCash & NexKitchen** (`modules/pos`) | ✅ موقّع (`Phase 4, 7`) | كاشير سريع، تعدد دفع (كاش/كارت/محفظة/إنستاباي/طيار COD)، مرتجع بنفس وسيلة الدفع الأصلية، **تقفيل أعمى (`Blind Close`)**، حماية تعديل السعر والبيع تحت التكلفة للوصفات والتجزئة بـ **PIN المدير/المالك الفعلي**، وخدمة صالة `12%` + `KDS`. |
-| **NexCRM** (`packages/plugin-harness`) | ✅ موقّع (`Phase 7`) | بحث سريع بالاسم أو بآخر 4 أرقام موبايل (HMAC مخصص لكل داتابيز)، تصنيف `VIP` موحّد (`>= 2,000` جنيه أو `>= 5` طلبات)، نقاط ولاء، ورابط `WhatsApp`. *(التحسين القادم في `Phase 8`: فلاتر ذكية وخط زمني بسيط مستوحى من `Twenty`).* |
-| **Plugin Runtime & Harness** (`packages/plugin-harness`) | ✅ موقّع (`Phase 7`) | محرك **`Everything-is-a-Plugin`** (`deepseek-harness` MIT): تفعيل وتعطيل الإضافات، `effect()` للتنظيف التلقائي، `CapabilitySeams`، حارس حدود SQL الآلي `lint-plugin-boundaries.mjs`، و`React ErrorBoundary` للشاشات. |
-| **Web Shell & Security** (`apps/web-shell`) | ✅ موقّع (`Phase 7`) | 12 شاشة عربية RTL أوفلاين (`React + Vite`) على شبكة المحل `0.0.0.0` بجلسات **`HttpOnly`**، عزل تام من تزوير `actor_id` أو `approved_by`، حفظ وضع **الشركة الفاضية (`Day-1 Blank Company`)** بعد الريستارت، و`Owner-PIN Reset`. |
-| **NexPulse & Sync** (`packages/sync-engine`, `apps/owner-pwa`) | ✅ موقّع (`Phase 6`) | مزامنة سحابية بـ `idempotency_key` (`0` تكرار) ولوحة مالك بمطابقة **`0 قرش فرق`**. *(الاستضافة الحية `/pulse` وأيقونات PWA في `Phase 10`).* |
+| **NexCash & NexKitchen** (`modules/pos`) | ✅ موقّع (`Phase 4, 7, 8`) | كاشير سريع بالكيبورد واللمس، تعدد دفع (كاش/كارت/محفظة/إنستاباي/طيار COD)، مرتجع بنفس وسيلة الدفع الأصلية، **تقفيل أعمى (`Blind Close`)**، حماية تعديل السعر والبيع تحت التكلفة للوصفات والتجزئة بـ **PIN المدير/المالك الفعلي**، خدمة صالة `12%` + `KDS`. |
+| **NexCRM** (`packages/plugin-harness`, `apps/web-shell`) | ✅ موقّع (`Phase 7, 8`) | بحث سريع بالاسم أو بآخر 4 أرقام موبايل (HMAC مخصص لكل داتابيز)، تصنيف `VIP` موحّد (`>= 2,000` جنيه أو `>= 5` طلبات)، نقاط ولاء، فلاتر سريعة بنقرة واحدة (الكل / VIP / غايبين > 30 يوم / آجل)، حساب مديونية مجمع في استعلام واحد، ودرج جانبي بخط زمني لمشتريات العميل ونقاطه ورابط واتساب فوري. |
+| **Plugin Runtime & Harness** (`packages/plugin-harness`) | ✅ موقّع (`Phase 7, 8`) | محرك **`Everything-is-a-Plugin`** (`deepseek-harness` MIT): تفعيل وتعطيل الإضافات، مدير الإضافات التفاعلي بشاشة الإعدادات، قفل التبعيات العكسية، `effect()` للتنظيف التلقائي، `CapabilitySeams`، حارس حدود SQL الآلي `lint-plugin-boundaries.mjs`، و`PluginErrorBoundary` لعزل أخطاء الشاشات. |
+| **Web Shell & Security** (`apps/web-shell`) | ✅ موقّع (`Phase 7, 8`) | 12 شاشة عربية RTL أوفلاين (`React + Vite`) بتوجيه عناوين URL وروابط عميقة وBreadcrumbs، جلسات **`HttpOnly`**، عزل تام من تزوير `actor_id` أو `approved_by`، حجب قيود اليومية عن الكاشير، حفظ وضع **الشركة الفاضية (`Day-1 Blank Company`)** بعد الريستارت، و`Owner-PIN Reset`. |
+| **NexPulse & Sync** (`packages/sync-engine`, `apps/owner-pwa`) | ✅ موقّع (`Phase 6, 8`) | مزامنة سحابية بـ `idempotency_key` (`0` تكرار) ولوحة مالك بمطابقة **`0 قرش فرق`** مع مظهر Espresso-Fiori موحد. *(الاستضافة الحية `/pulse` وأيقونات PWA في `Phase 10`).* |
 | **NexPilot AI** (`packages/plugin-harness` / مستقبلاً `packages/nexpilot`) | 🟡 جسر مبدئي | بوابة مقترحات `Dry-Run + PIN Gate` (لا ينفذ AI أي كتابة من غير موافقة بالـ PIN). *(المحرك الكامل بـ `t3code` + `codegraph MCP` + `ponytail Skills` في `Phase 9`).* |
 
 ---
 
-## 3. خريطة التطوير القادمة (`Phase 8 → Phase 12` — صفر إعادة شغل)
+## 3. خريطة التطوير القادمة (`Phase 9 → Phase 12` — صفر إعادة شغل)
 
 1. **`Phase 8` — حزمة التصميم الموحدة `packages/ui` (`Espresso-Fiori`) + واجهة `NexCRM` المبسطة (`Twenty`-inspired):**
-   - هوية هادئة وموحدة للـ 3 تطبيقات + وضع ليلي تلقائي + كثافة `Cozy`/`Compact` + `Ctrl+K` Awesome Bar + `URL Routing` + شاشة مستند بـ `Connections & Timeline` + فلاتر عملاء ذكية وكارت Timeline خفيف (بدون تعقيد B2B Deals/Pipelines).
-2. **`Phase 9` — `NexPilot` المتكامل (`ADR-015`):**
+   - ✅ **تم إغلاقها وتوقيعها رسمياً (`phase-8-accepted`):** هوية هادئة وموحدة للـ 3 تطبيقات + وضع ليلي تلقائي WCAG 2.2 AA + كثافة `Cozy`/`Compact` + `Ctrl+K` Awesome Bar + `URL Routing` + شاشة مستند بـ `Connections & Timeline` + اختصارات الكاشير `F2/F4/F9/Esc` + فلاتر عملاء ذكية وكارت Timeline خفيف (بدون تعقيد B2B Deals/Pipelines).
+2. **`Phase 9` (المرحلة الحالية النشطة) — `NexPilot` المتكامل (`ADR-015`):**
    - كشف وتشغيل أدوات CLI على جهاز العميل (`t3code` MIT) + سيرفر MCP قياسي `JSON-RPC 2.0` (`codegraph` MIT) + ربط بضغطة زر مع حزمة `Skills` (`ponytail` MIT) + `Strict Universal PIN Gate`.
 3. **`Phase 10` — قدرات وتقارير `ERPNext Layer A` + `NexPulse /pulse` + `Verify & Restore` (`ADR-017`):**
    - إظهار شاشات الوصفات والطاولات وعهدة الطيارين والقيود اليدوية، `Ledger Preview` قبل الحفظ، تقارير `Balance Sheet` / `GL Detail` / `AR-AP Aging` / `Gross Profit` / `Stock-vs-GL Parity`، وتفعيل `/pulse` وفحص/استرجاع الباك أب.

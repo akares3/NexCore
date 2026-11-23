@@ -12,14 +12,19 @@ Define simple, fast Retail & F&B customer management, phone-privacy HMAC search,
 - **WHEN** a customer's completed orders total reaches `200,000` piasters or `5` orders
 - **THEN** `is_vip` SHALL evaluate `true` identically across `crm.customer.lookup`, `crm.customer.getProfile`, and `GET /api/customers`
 
-### Requirement: Lightweight `Twenty`-Inspired Customer Filters & Timeline Drawer *(Planned — Phase 8)*
-Inspired strictly as clean-room UI ergonomics from `D:\Brave Downloads\Gits\twenty` (`AGPLv3` core uncopied; MIT UI patterns only), `Phase 8` SHALL enhance `CustomersPage` on `packages/ui` with:
-- One-click **Smart Filter Chips**: `الكل` (All), `عملاء VIP` (VIP), `غائبين > 30 يوم` (Dormant), `لهم رصيد آجل` (Credit/Due, when applicable).
-- A **Customer Timeline Side Drawer** displaying completed/refunded orders, loyalty points earned, cashier notes, and direct Arabic WhatsApp link.
+### Requirement: One-Click NexCRM Smart Filter Chips, Batch Credit Balance & Timeline Drawer
+Inspired strictly as clean-room UI ergonomics from `D:\Brave Downloads\Gits\twenty` (`AGPLv3` core uncopied; MIT UI patterns only), `CustomersPage` on `packages/ui` provides:
+- One-click **Smart Filter Chips**: `الكل` (All), `عملاء VIP` (VIP), `غائبين > 30 يوم` (Dormant), `لهم رصيد آجل` (Credit balance `outstanding_balance_piasters > 0`).
+- Batch single-query calculation of `outstanding_balance_piasters` on `GET /api/customers` without N+1 overhead.
+- A **Customer Timeline Side Drawer** displaying order history, refunds, loyalty points, sanitized `audit_logs` notes, and direct Arabic WhatsApp link.
+
+#### Scenario: Filtering dormant and credit-balance customers
+- **WHEN** a manager clicks the `غائبين > 30 يوم` chip or `لهم رصيد آجل` chip on `/customers`
+- **THEN** `CustomersPage` SHALL filter to customers with `last_order_at` null or older than 30 days, or `outstanding_balance_piasters > 0` respectively, with matching count badges
 
 #### Scenario: Exclude B2B Enterprise CRM Bloat
-- **WHEN** designing `NexCRM` screens in `Phase 8` and `Phase 10`
-- **THEN** the UI SHALL NOT include multi-stage B2B sales pipelines, kanban opportunity boards, email IMAP sync, or lead-scoring workflows that slow retail/F&B operation
+- **WHEN** auditing `packages/ui` and `apps/web-shell/client/src/pages/CustomersPage.tsx`
+- **THEN** the UI SHALL NOT include multi-stage B2B sales pipelines, kanban opportunity boards, email IMAP sync, or lead-scoring workflows that slow retail/F&B operation; all code is 100% clean-room TypeScript
 
 ### Requirement: Additive Loyalty Ledger & Coupons *(Planned — Phase 12 / v2.6)*
 - **`Phase 12` (`v2.6`):** Add forward-only additive tables for pricing rules, discount coupons, and point-redemption ledger entries.

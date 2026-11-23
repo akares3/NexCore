@@ -1,8 +1,10 @@
 # Change: Phase 8 — NexCore Espresso-Fiori Unified Design System (`packages/ui`) & Lightweight `NexCRM` UX
 
-- **Target Phase:** `Phase 8` (`phase-8-accepted`)
-- **Verified Baseline:** `phase-7-accepted` (Clean signed commit `8c0cb83`)
-- **Architecture Reference:** [ADR-016](../../../docs/adr/ADR-016-espresso-fiori-design-system-and-ux.md) · [Phase 8 Plan](../../../docs/phases/phase-8-plan.md)
+- **Status:** ARCHIVED & SIGNED (`phase-8-accepted`)
+- **Signed Commit Snapshot:** `88c6dfaa70d7ec3f3011b3dd06517a66e1ce1097`
+- **Signer:** `antigravity-reviewer` (`Claude Sonnet 4.6 Thinking`, Fresh Independent Context)
+- **Verification Gate:** `acceptance/phase-8/run` (`P8-T01` .. `P8-T06` verified)
+- **Architecture Reference:** [ADR-016](../../../docs/adr/ADR-016-espresso-fiori-design-system-and-ux.md) · [ADR-019](../../../docs/adr/ADR-019-phase8-ui-package-and-nexcrm-ux.md) · [Phase 8 Plan](../../../docs/phases/phase-8-plan.md) · [Phase 8 Review](../../../docs/reviews/phase-8-review.md)
 - **Benchmarks & Clean-Room Boundaries:**
   - **`ERPNext` / Frappe `Espresso` + `SAP Fiori Horizon`:** Visual calm, semantic status pills, `Cozy`/`Compact` density switching, URL Routing + Breadcrumbs, `Ctrl+K` Awesome Bar, unified `DataTable` & `FilterBar`, and Document `Connections` + `Activity Timeline` (`D:\Brave Downloads\Gits\erpnext` GPLv3 referenced as clean-room UX/domain spec only — **zero GPLv3 code copied**).
   - **`Twenty` (`NexCRM` UX):** Lightweight smart filter chips (`الكل` / `VIP` / `غائبين > 30 يوم` / `آجل`) and Customer Timeline Side Drawer (`D:\Brave Downloads\Gits\twenty` AGPLv3 core **strictly uncopied**; clean-room TypeScript inspired by `twenty-ui` MIT UX patterns only, zero B2B Deals/Pipelines/Kanban/IMAP bloat).
