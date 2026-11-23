@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, ChefHat, Flame, RefreshCw, UtensilsCrossed } from 'lucide-react';
-import { Badge, Card, EmptyState, PageHeader } from '../components/UiPrimitives';
+import { Badge, Button, Card, EmptyState, PageHeader } from '../components/UiPrimitives';
 import { apiPost, callKernelAction } from '../lib/api';
 import { KDS_STATUS_AR, ORDER_TYPE_AR, translateErrorAr } from '../lib/format';
 import type { AuthUser, BootstrapData, KdsTicketView } from '../lib/types';
@@ -89,13 +89,9 @@ export function KdsPage(props: {
         title="إضافة المطبخ والبار (NexKitchen) غير مفعّلة في وضع التجزئة"
         description="إذا كان نشاطك يتضمن مطعماً أو كافيه أو مشروبات تحتاج تحضيراً وطاولات، يمكنك تفعيلها بضغطة واحدة دون التأثير على شاشات التجزئة."
         action={
-          <button
-            type="button"
-            onClick={() => void handleEnableHybrid()}
-            className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
-          >
+          <Button type="button" variant="primary" onClick={() => void handleEnableHybrid()}>
             تفعيل شاشة المطبخ والبار الآن (الوضع المختلط)
-          </button>
+          </Button>
         }
       />
     );
@@ -107,7 +103,7 @@ export function KdsPage(props: {
         title="شاشة المطبخ والبار والطاولات (NexKitchen)"
         subtitle="متابعة تذاكر التحضير حسب المحطة وخريطة الصالة والطاولات"
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-[var(--touch-gap)]">
             {(
               [
                 { id: 'all', label: 'الكل' },
@@ -115,57 +111,55 @@ export function KdsPage(props: {
                 { id: 'kitchen', label: 'المطبخ' },
               ] as const
             ).map((s) => (
-              <button
+              <Button
                 key={s.id}
                 type="button"
+                variant={stationFilter === s.id ? 'primary' : 'secondary'}
+                size="sm"
                 onClick={() => setStationFilter(s.id)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-bold ${
-                  stationFilter === s.id
-                    ? 'bg-slate-900 text-white'
-                    : 'border border-slate-200 bg-white text-slate-700'
-                }`}
               >
                 {s.label}
-              </button>
+              </Button>
             ))}
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => void loadTickets()}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700"
+              icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>تحديث</span>
-            </button>
+              تحديث
+            </Button>
           </div>
         }
       />
 
       {/* Dining Tables */}
-      <Card className="p-4">
-        <div className="mb-3 flex items-center gap-2 text-xs font-bold text-slate-800">
-          <UtensilsCrossed className="h-4 w-4 text-indigo-600" />
+      <Card className="p-[var(--card-pad)]">
+        <div className="mb-3 flex items-center gap-2 text-xs font-bold text-[var(--ink-primary)]">
+          <UtensilsCrossed className="h-4 w-4 text-[var(--ink-secondary)]" aria-hidden="true" />
           <span>طاولات الصالة والتراس</span>
         </div>
         {props.bootstrap.tables.length === 0 ? (
-          <p className="text-xs text-slate-400">لا توجد طاولات مسجّلة لهذا الفرع.</p>
+          <p className="text-xs text-[var(--ink-muted)]">لا توجد طاولات مسجّلة لهذا الفرع.</p>
         ) : (
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-[var(--touch-gap)] sm:grid-cols-4 lg:grid-cols-6">
             {props.bootstrap.tables.map((t) => (
               <div
                 key={t.id}
-                className={`rounded-xl border p-3 text-xs ${
+                className={`rounded-[var(--radius-card)] border p-3 text-xs ${
                   t.status === 'occupied'
-                    ? 'border-amber-300 bg-amber-50'
-                    : 'border-slate-200 bg-slate-50'
+                    ? 'border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]'
+                    : 'border-[var(--outline-subtle)] bg-[var(--surface-subtle)]'
                 }`}
               >
-                <div className="flex items-center justify-between font-bold text-slate-900">
+                <div className="flex items-center justify-between font-bold text-[var(--ink-primary)]">
                   <span>{t.table_code}</span>
                   <Badge tone={t.status === 'occupied' ? 'warning' : 'success'}>
                     {t.status === 'occupied' ? 'مشغولة' : 'متاحة'}
                   </Badge>
                 </div>
-                <div className="mt-1 text-[11px] text-slate-500">
+                <div className="mt-1 text-[11px] text-[var(--ink-secondary)]">
                   {t.section_name} · {t.capacity} كراسي
                 </div>
               </div>
@@ -185,32 +179,36 @@ export function KdsPage(props: {
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {tickets.map((t) => (
             <Card key={t.ticket_id} className="overflow-hidden">
-              <div className="flex items-center justify-between border-b border-slate-200 bg-slate-900 px-4 py-3 text-xs text-white">
+              <div className="flex items-center justify-between border-b border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-4 py-3 text-xs">
                 <div>
-                  <span className="font-extrabold tabular-nums">{t.order_number}</span>
-                  <span className="mr-2 text-slate-300">
+                  <span className="font-extrabold text-[var(--ink-primary)] tabular-nums">
+                    {t.order_number}
+                  </span>
+                  <span className="mr-2 text-[var(--ink-secondary)]">
                     {t.table_code ? `طاولة ${t.table_code}` : ORDER_TYPE_AR[t.order_type]}
                   </span>
                 </div>
                 <Badge tone="info">{KDS_STATUS_AR[t.status] ?? t.status}</Badge>
               </div>
-              <div className="divide-y divide-slate-100 p-3 text-xs">
+              <div className="divide-y divide-[var(--outline-subtle)] p-3 text-xs">
                 {t.items.map((it) => (
-                  <div key={it.ticket_item_id} className="flex items-center justify-between py-2">
+                  <div key={it.ticket_item_id} className="flex items-center justify-between gap-2 py-2.5">
                     <div>
-                      <span className="font-bold text-slate-800">بند #{it.order_item_id.slice(-4)}</span>
-                      <div className="text-[11px] text-slate-400">
+                      <span className="font-bold text-[var(--ink-primary)]">
+                        بند #{it.order_item_id.slice(-4)}
+                      </span>
+                      <div className="text-[11px] text-[var(--ink-muted)]">
                         {KDS_STATUS_AR[it.status] ?? it.status}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1.5">
                       {it.status === 'queued' ? (
                         <button
                           type="button"
                           onClick={() => void advanceTicketItem(it.ticket_item_id, 'firing')}
-                          className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-bold text-white"
+                          className="inline-flex min-h-[var(--control-height)] items-center gap-1 rounded-[var(--radius-control)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3 py-1 text-xs font-bold text-[var(--tone-warning-ink)]"
                         >
-                          <Flame className="h-3 w-3" />
+                          <Flame className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>بدء التحضير</span>
                         </button>
                       ) : null}
@@ -218,20 +216,21 @@ export function KdsPage(props: {
                         <button
                           type="button"
                           onClick={() => void advanceTicketItem(it.ticket_item_id, 'ready')}
-                          className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white"
+                          className="inline-flex min-h-[var(--control-height)] items-center gap-1 rounded-[var(--radius-control)] border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3 py-1 text-xs font-bold text-[var(--tone-success-ink)]"
                         >
-                          <CheckCircle2 className="h-3 w-3" />
+                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>جاهز</span>
                         </button>
                       ) : null}
                       {it.status === 'ready' ? (
-                        <button
+                        <Button
                           type="button"
+                          variant="primary"
+                          size="sm"
                           onClick={() => void advanceTicketItem(it.ticket_item_id, 'served')}
-                          className="rounded-md bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-white"
                         >
                           تم التسليم
-                        </button>
+                        </Button>
                       ) : null}
                     </div>
                   </div>

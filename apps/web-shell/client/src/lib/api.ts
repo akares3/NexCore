@@ -1,4 +1,12 @@
-import type { AuthUser, BootstrapData, PublicLoginInfo } from './types';
+import type { BadgeTone, TimelineEntry } from '@nexcore/ui';
+import type {
+  AuthUser,
+  BootstrapData,
+  DocumentContextResponse,
+  DocumentContextTimelineItem,
+  DocumentContextType,
+  PublicLoginInfo,
+} from './types';
 
 export interface ApiEnvelope {
   ok: boolean;
@@ -133,6 +141,42 @@ export async function resetSystemDatabase(params: {
       branch_name: params.branchName,
     },
   );
+}
+
+export async function fetchDocumentContext(
+  docType: DocumentContextType,
+  docId: string,
+): Promise<DocumentContextResponse> {
+  return apiGet<DocumentContextResponse>(
+    `/api/documents/${encodeURIComponent(docType)}/${encodeURIComponent(docId)}/context`,
+  );
+}
+
+export function mapDocumentTimelineToEntries(
+  items: readonly DocumentContextTimelineItem[],
+): TimelineEntry[] {
+  return items.map((item) => {
+    let tone: BadgeTone = 'neutral';
+    if (item.override_by_name) {
+      tone = 'warning';
+    } else if (item.kind === 'void') {
+      tone = 'danger';
+    } else if (item.kind === 'payment') {
+      tone = 'success';
+    } else if (item.kind === 'audit') {
+      tone = 'info';
+    }
+    return {
+      id: item.id,
+      type: item.kind,
+      title_ar: item.title_ar,
+      actor_name: item.actor_name,
+      timestamp: item.timestamp,
+      detail: item.detail_ar ?? null,
+      tone,
+      override_by_name: item.override_by_name ?? null,
+    };
+  });
 }
 
 export async function callKernelAction<T>(params: {

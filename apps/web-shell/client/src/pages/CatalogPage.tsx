@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   Ban,
   CheckCircle2,
@@ -6,17 +6,19 @@ import {
   FolderPlus,
   Package,
   Plus,
-  Search,
   Sparkles,
 } from 'lucide-react';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
 import {
   Badge,
-  Card,
+  Button,
+  DataTable,
   Drawer,
   EmptyState,
+  FilterBar,
   Modal,
   PageHeader,
+  type DataTableColumn,
 } from '../components/UiPrimitives';
 import { apiPost, apiPut, callKernelAction } from '../lib/api';
 import {
@@ -62,7 +64,7 @@ export function CatalogPage(props: {
   const [reorderLevel, setReorderLevel] = useState<string>('5');
   const [prepStation, setPrepStation] = useState<'none' | 'bar' | 'kitchen'>('none');
   const [vatApplicable, setVatApplicable] = useState<boolean>(true);
-  const [swatchColor, setSwatchColor] = useState<string>(SWATCH_PRESETS[1]?.hex ?? '#4F46E5');
+  const [swatchColor, setSwatchColor] = useState<string>(SWATCH_PRESETS[1]?.hex ?? '#1E293B');
   const [openingQty, setOpeningQty] = useState<string>('0');
   const [openingWarehouseId, setOpeningWarehouseId] = useState<string>(
     props.bootstrap.warehouses[0]?.id ?? '',
@@ -91,7 +93,7 @@ export function CatalogPage(props: {
     setReorderLevel('5');
     setPrepStation('none');
     setVatApplicable(true);
-    setSwatchColor('#4F46E5');
+    setSwatchColor('#1E293B');
     setOpeningQty('0');
     const branchWh = props.bootstrap.warehouses.find((w) => w.branch_id === activeBranchId);
     setOpeningWarehouseId(branchWh?.id ?? props.bootstrap.warehouses[0]?.id ?? '');
@@ -112,7 +114,7 @@ export function CatalogPage(props: {
     setReorderLevel(String(item.reorder_level_base_units));
     setPrepStation(meta?.prep_station ?? 'none');
     setVatApplicable(meta ? meta.vat_applicable === 1 : true);
-    setSwatchColor(props.bootstrap.item_swatches[item.item_id] ?? '#4F46E5');
+    setSwatchColor(props.bootstrap.item_swatches[item.item_id] ?? '#1E293B');
     setOpeningQty('0');
     setDrawerOpen(true);
   };
@@ -229,16 +231,155 @@ export function CatalogPage(props: {
   const priceNum = Number.parseFloat(salePriceEgp || '0') || 0;
   const marginPct = priceNum > 0 ? Math.round(((priceNum - costNum) / priceNum) * 100) : 0;
 
-  const filteredItems = props.bootstrap.stock_matrix.items.filter((item) => {
-    if (catFilter !== 'all' && item.category_id !== catFilter) return false;
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      item.name.toLowerCase().includes(q) ||
-      item.sku.toLowerCase().includes(q) ||
-      (item.barcode ?? '').toLowerCase().includes(q)
-    );
-  });
+  const filteredItems = useMemo(() => {
+    return props.bootstrap.stock_matrix.items.filter((item) => {
+      if (catFilter !== 'all' && item.category_id !== catFilter) return false;
+      const q = search.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.sku.toLowerCase().includes(q) ||
+        (item.barcode ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [props.bootstrap.stock_matrix.items, catFilter, search]);
+
+  const columns: DataTableColumn<StockMatrixItem>[] = [
+    {
+      key: 'name',
+      header: 'المنتج',
+      sortable: true,
+      sortValue: (i) => i.name,
+      render: (item) => {
+        const meta = props.bootstrap.item_metadata[item.item_id];
+        const swatch = props.bootstrap.item_swatches[item.item_id] ?? '#1E293B';
+        return (
+          <div className="flex items-center gap-2.5">
+            <span
+              className="h-4 w-4 shrink-0 rounded border border-[var(--outline-subtle)]"
+              style={{ backgroundColor: swatch }}
+            />
+            <div>
+              <div className="font-bold text-[var(--ink-primary)]">{item.name}</div>
+              <div className="text-[11px] text-[var(--ink-muted)]">
+                {ITEM_TYPE_AR[meta?.item_type ?? 'ready_item']} ·{' '}
+                {UNIT_AR[item.base_unit] ?? item.base_unit}
+              </div>
+            </div>
+          </div>
+        );
+      },
+    },
+    {
+      key: 'category',
+      header: 'التصنيف',
+      render: (item) => (
+        <span className="text-[var(--ink-secondary)]">
+          {props.bootstrap.categories.find((c) => c.id === item.category_id)?.name ?? 'عام'}
+        </span>
+      ),
+    },
+    {
+      key: 'sku',
+      header: 'SKU / الباركود',
+      numeric: true,
+      sortable: true,
+      sortValue: (i) => i.sku,
+      render: (item) => (
+        <div>
+          <div className="font-semibold text-[var(--ink-primary)]">{item.sku}</div>
+          <div className="text-[11px] text-[var(--ink-muted)]">
+            {item.barcode ?? 'بدون باركود'}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'avg_cost',
+      header: 'متوسط التكلفة',
+      numeric: true,
+      sortable: true,
+      sortValue: (i) => i.avg_cost_milli_piasters,
+      render: (item) => (
+        <span className="text-[var(--ink-secondary)]">
+          {formatCostMilli(item.avg_cost_milli_piasters)}
+        </span>
+      ),
+    },
+    {
+      key: 'sale_price',
+      header: 'سعر البيع',
+      numeric: true,
+      sortable: true,
+      sortValue: (i) => i.sale_price_piasters,
+      render: (item) => (
+        <span className="font-extrabold text-[var(--ink-primary)]">
+          {formatEgp(item.sale_price_piasters)}
+        </span>
+      ),
+    },
+    {
+      key: 'stock',
+      header: 'إجمالي المخزون',
+      numeric: true,
+      sortable: true,
+      sortValue: (i) => i.total_on_hand_base_units,
+      render: (item) => (
+        <Badge tone={item.is_low_stock ? 'warning' : 'success'}>
+          {item.total_on_hand_base_units} {UNIT_AR[item.base_unit] ?? item.base_unit}
+        </Badge>
+      ),
+    },
+    {
+      key: 'availability',
+      header: 'الحالة',
+      render: (item) => {
+        const meta = props.bootstrap.item_metadata[item.item_id];
+        const isAvailable = meta ? meta.is_available : true;
+        return isAvailable ? (
+          <Badge tone="success">متاح للبيع</Badge>
+        ) : (
+          <Badge tone="danger">موقوف (86)</Badge>
+        );
+      },
+    },
+    {
+      key: 'actions',
+      header: 'إجراءات',
+      render: (item) => {
+        const meta = props.bootstrap.item_metadata[item.item_id];
+        const isAvailable = meta ? meta.is_available : true;
+        return (
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => openEditDrawer(item)}
+              icon={<Edit3 className="h-3 w-3" aria-hidden="true" />}
+            >
+              تعديل
+            </Button>
+            <Button
+              type="button"
+              variant={isAvailable ? 'danger' : 'secondary'}
+              size="sm"
+              onClick={() => setItemTo86(item)}
+              icon={
+                isAvailable ? (
+                  <Ban className="h-3 w-3" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                )
+              }
+            >
+              {isAvailable ? 'إيقاف 86' : 'تفعيل'}
+            </Button>
+          </div>
+        );
+      },
+    },
+  ];
 
   return (
     <div className="space-y-5">
@@ -247,174 +388,71 @@ export function CatalogPage(props: {
         subtitle="أضف منتجاتك بتكلفة الشراء وسعر البيع والباركود، أو حدد رصيداً افتتاحياً لكل مخزن"
         actions={
           <>
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => setCatModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              icon={<FolderPlus className="h-4 w-4" aria-hidden="true" />}
             >
-              <FolderPlus className="h-4 w-4" />
-              <span>تصنيف جديد</span>
-            </button>
-            <button
+              تصنيف جديد
+            </Button>
+            <Button
               type="button"
+              variant="primary"
+              size="sm"
               onClick={openCreateDrawer}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-700"
+              icon={<Plus className="h-4 w-4" aria-hidden="true" />}
             >
-              <Plus className="h-4 w-4" />
-              <span>منتج جديد</span>
-            </button>
+              منتج جديد
+            </Button>
           </>
         }
       />
 
-      <Card className="p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-1 items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 min-w-[220px]">
-            <Search className="h-4 w-4 text-slate-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="بحث بالاسم أو SKU أو الباركود..."
-              className="w-full bg-transparent text-xs outline-none"
-            />
-          </div>
-          <select
-            value={catFilter}
-            onChange={(e) => setCatFilter(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
-          >
-            <option value="all">كل التصنيفات ({props.bootstrap.categories.length})</option>
-            {props.bootstrap.categories.map((cat) => (
-              <option key={cat.id} value={cat.id}>
-                {cat.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      </Card>
+      <FilterBar
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="بحث بالاسم أو SKU أو الباركود..."
+        activeChip={catFilter}
+        onChipChange={setCatFilter}
+        hasActiveFilters={catFilter !== 'all'}
+        onReset={() => {
+          setSearch('');
+          setCatFilter('all');
+        }}
+        chips={[
+          { id: 'all', label: 'كل التصنيفات', count: props.bootstrap.stock_matrix.items.length },
+          ...props.bootstrap.categories.map((cat) => ({
+            id: cat.id,
+            label: cat.name,
+          })),
+        ]}
+      />
 
-      {filteredItems.length === 0 ? (
-        <EmptyState
-          icon={<Package className="h-6 w-6" />}
-          title="لا توجد منتجات مسجّلة حتى الآن"
-          description="ابدأ بإضافة أول منتج في نشاطك (ملابس، إكسسوارات، أو مشروبات ومأكولات) ليظهر في الكاشير والمخزن فوراً."
-          action={
-            <button
-              type="button"
-              onClick={openCreateDrawer}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white"
-            >
-              <Plus className="h-4 w-4" />
-              <span>إضافة أول منتج</span>
-            </button>
-          }
-        />
-      ) : (
-        <Card className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-right text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                <tr>
-                  <th className="px-4 py-3 font-semibold">المنتج</th>
-                  <th className="px-4 py-3 font-semibold">التصنيف</th>
-                  <th className="px-4 py-3 font-semibold">SKU / الباركود</th>
-                  <th className="px-4 py-3 font-semibold">متوسط التكلفة</th>
-                  <th className="px-4 py-3 font-semibold">سعر البيع</th>
-                  <th className="px-4 py-3 font-semibold">إجمالي المخزون</th>
-                  <th className="px-4 py-3 font-semibold">الحالة</th>
-                  <th className="px-4 py-3 font-semibold">إجراءات</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredItems.map((item) => {
-                  const meta = props.bootstrap.item_metadata[item.item_id];
-                  const isAvailable = meta ? meta.is_available : true;
-                  const swatch = props.bootstrap.item_swatches[item.item_id] ?? '#4F46E5';
-                  const catName =
-                    props.bootstrap.categories.find((c) => c.id === item.category_id)?.name ?? 'عام';
-
-                  return (
-                    <tr key={item.item_id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-2.5">
-                          <span
-                            className="h-4 w-4 shrink-0 rounded-md border border-slate-200"
-                            style={{ backgroundColor: swatch }}
-                          />
-                          <div>
-                            <div className="font-bold text-slate-900">{item.name}</div>
-                            <div className="text-[11px] text-slate-400">
-                              {ITEM_TYPE_AR[meta?.item_type ?? 'ready_item']} ·{' '}
-                              {UNIT_AR[item.base_unit] ?? item.base_unit}
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-slate-600">{catName}</td>
-                      <td className="px-4 py-3 tabular-nums">
-                        <div className="font-semibold text-slate-800">{item.sku}</div>
-                        <div className="text-[11px] text-slate-400">{item.barcode ?? 'بدون باركود'}</div>
-                      </td>
-                      <td className="px-4 py-3 text-slate-600 tabular-nums">
-                        {formatCostMilli(item.avg_cost_milli_piasters)}
-                      </td>
-                      <td className="px-4 py-3 font-extrabold text-slate-900 tabular-nums">
-                        {formatEgp(item.sale_price_piasters)}
-                      </td>
-                      <td className="px-4 py-3 font-bold tabular-nums">
-                        <Badge tone={item.is_low_stock ? 'warning' : 'success'}>
-                          {item.total_on_hand_base_units} {UNIT_AR[item.base_unit] ?? item.base_unit}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-3">
-                        {isAvailable ? (
-                          <Badge tone="success">متاح للبيع</Badge>
-                        ) : (
-                          <Badge tone="danger">موقوف (86)</Badge>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openEditDrawer(item)}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-100"
-                          >
-                            <Edit3 className="h-3 w-3" />
-                            <span>تعديل</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setItemTo86(item)}
-                            className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 font-semibold ${
-                              isAvailable
-                                ? 'border-rose-200 text-rose-700 hover:bg-rose-50'
-                                : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
-                            }`}
-                          >
-                            {isAvailable ? (
-                              <>
-                                <Ban className="h-3 w-3" />
-                                <span>إيقاف 86</span>
-                              </>
-                            ) : (
-                              <>
-                                <CheckCircle2 className="h-3 w-3" />
-                                <span>تفعيل</span>
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      )}
+      <DataTable
+        columns={columns}
+        rows={filteredItems}
+        getRowKey={(i) => i.item_id}
+        caption="دليل المنتجات والأسعار"
+        emptyState={
+          <EmptyState
+            icon={<Package className="h-6 w-6" />}
+            title="لا توجد منتجات مسجّلة حتى الآن"
+            description="ابدأ بإضافة أول منتج في نشاطك (ملابس، إكسسوارات، أو مشروبات ومأكولات) ليظهر في الكاشير والمخزن فوراً."
+            action={
+              <Button
+                type="button"
+                variant="primary"
+                onClick={openCreateDrawer}
+                icon={<Plus className="h-4 w-4" aria-hidden="true" />}
+              >
+                إضافة أول منتج
+              </Button>
+            }
+          />
+        }
+      />
 
       {/* Slide-Over Create/Edit Item Drawer */}
       <Drawer
@@ -425,21 +463,19 @@ export function CatalogPage(props: {
         wide
         footer={
           <div className="flex justify-end gap-2 text-xs">
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(false)}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
-            >
+            <Button type="button" variant="secondary" size="sm" onClick={() => setDrawerOpen(false)}>
               إلغاء
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
               form="catalog-item-form"
+              variant="primary"
+              size="sm"
               disabled={saveBusy}
-              className="rounded-lg bg-indigo-600 px-5 py-2 font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+              loading={saveBusy}
             >
               {saveBusy ? 'جاري الحفظ...' : editingItem ? 'حفظ التعديلات' : 'إضافة المنتج'}
-            </button>
+            </Button>
           </div>
         }
       >
@@ -452,57 +488,64 @@ export function CatalogPage(props: {
         >
           <div className="grid gap-3.5 sm:grid-cols-2">
             <div className="sm:col-span-2">
-              <label className="mb-1 block font-semibold text-slate-700">اسم المنتج</label>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                اسم المنتج
+              </label>
               <input
                 type="text"
                 value={itemName}
                 onChange={(e) => setItemName(e.target.value)}
                 placeholder="مثال: تيشيرت بولو كحلي — مقاس L"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium outline-none focus:border-indigo-500"
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm font-medium text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
                 required
               />
             </div>
 
             <div>
-              <label className="mb-1 block font-semibold text-slate-700">كود الصنف (SKU)</label>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                كود الصنف (SKU)
+              </label>
               <input
                 type="text"
                 disabled={editingItem !== null}
                 value={itemSku}
                 onChange={(e) => setItemSku(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-bold tabular-nums disabled:bg-slate-100"
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-bold text-[var(--ink-primary)] tabular-nums disabled:bg-[var(--surface-subtle)]"
                 required
               />
             </div>
 
             <div>
-              <label className="mb-1 block font-semibold text-slate-700">الباركود (EAN-13)</label>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                الباركود (EAN-13)
+              </label>
               <div className="flex gap-1.5">
                 <input
                   type="text"
                   value={itemBarcode}
                   onChange={(e) => setItemBarcode(e.target.value)}
                   placeholder="اتركه فارغاً أو اضغط توليد"
-                  className="flex-1 rounded-lg border border-slate-300 px-3 py-2 tabular-nums"
+                  className="min-h-[var(--control-height)] flex-1 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)] tabular-nums"
                 />
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="sm"
                   onClick={generateBarcode}
                   title="توليد باركود تلقائي"
-                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 font-bold text-indigo-700 hover:bg-indigo-100"
+                  icon={<Sparkles className="h-3.5 w-3.5" aria-hidden="true" />}
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>توليد</span>
-                </button>
+                  توليد
+                </Button>
               </div>
             </div>
 
             <div>
-              <label className="mb-1 block font-semibold text-slate-700">التصنيف</label>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">التصنيف</label>
               <select
                 value={itemCategoryId}
                 onChange={(e) => setItemCategoryId(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold"
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
               >
                 {props.bootstrap.categories.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -513,7 +556,9 @@ export function CatalogPage(props: {
             </div>
 
             <div>
-              <label className="mb-1 block font-semibold text-slate-700">النوع والوحدة</label>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                النوع والوحدة
+              </label>
               <div className="grid grid-cols-2 gap-2">
                 <select
                   disabled={editingItem !== null}
@@ -521,7 +566,7 @@ export function CatalogPage(props: {
                   onChange={(e) =>
                     setItemType(e.target.value as 'ready_item' | 'recipe_item' | 'raw_ingredient')
                   }
-                  className="rounded-lg border border-slate-300 bg-white px-2 py-2 font-semibold disabled:bg-slate-100"
+                  className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-2 font-semibold text-[var(--ink-primary)] disabled:bg-[var(--surface-subtle)]"
                 >
                   <option value="ready_item">منتج بيع جاهز</option>
                   <option value="recipe_item">منتج بوصفة</option>
@@ -531,7 +576,7 @@ export function CatalogPage(props: {
                   disabled={editingItem !== null}
                   value={baseUnit}
                   onChange={(e) => setBaseUnit(e.target.value as 'piece' | 'gram' | 'ml')}
-                  className="rounded-lg border border-slate-300 bg-white px-2 py-2 font-semibold disabled:bg-slate-100"
+                  className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-2 font-semibold text-[var(--ink-primary)] disabled:bg-[var(--surface-subtle)]"
                 >
                   <option value="piece">قطعة</option>
                   <option value="gram">جرام</option>
@@ -542,7 +587,7 @@ export function CatalogPage(props: {
 
             {!editingItem ? (
               <div>
-                <label className="mb-1 block font-semibold text-slate-700">
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
                   التكلفة المبدئية (ج.م)
                 </label>
                 <input
@@ -551,13 +596,13 @@ export function CatalogPage(props: {
                   step="0.01"
                   value={costEgp}
                   onChange={(e) => setCostEgp(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 font-bold tabular-nums"
+                  className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-bold text-[var(--ink-primary)] tabular-nums"
                 />
               </div>
             ) : null}
 
             <div>
-              <label className="mb-1 block font-semibold text-slate-700">
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
                 سعر البيع بالفرع (ج.م)
               </label>
               <input
@@ -566,13 +611,13 @@ export function CatalogPage(props: {
                 step="0.01"
                 value={salePriceEgp}
                 onChange={(e) => setSalePriceEgp(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-bold tabular-nums"
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-bold text-[var(--ink-primary)] tabular-nums"
                 required
               />
             </div>
 
             <div>
-              <label className="mb-1 block font-semibold text-slate-700">
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
                 حد التنبيه وإعادة الطلب
               </label>
               <input
@@ -581,16 +626,18 @@ export function CatalogPage(props: {
                 step="1"
                 value={reorderLevel}
                 onChange={(e) => setReorderLevel(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-bold tabular-nums"
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-bold text-[var(--ink-primary)] tabular-nums"
               />
             </div>
 
             <div>
-              <label className="mb-1 block font-semibold text-slate-700">محطة التحضير</label>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                محطة التحضير
+              </label>
               <select
                 value={prepStation}
                 onChange={(e) => setPrepStation(e.target.value as 'none' | 'bar' | 'kitchen')}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold"
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
               >
                 <option value="none">{PREP_STATION_AR['none']}</option>
                 <option value="bar">{PREP_STATION_AR['bar']}</option>
@@ -599,17 +646,17 @@ export function CatalogPage(props: {
             </div>
           </div>
 
-          {/* Profit margin preview */}
-          <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
-            <span className="font-semibold text-slate-600">هامش الربح المتوقع على الوحدة:</span>
+          <div className="flex items-center justify-between rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-3.5 py-2.5">
+            <span className="font-semibold text-[var(--ink-secondary)]">
+              هامش الربح المتوقع على الوحدة:
+            </span>
             <Badge tone={marginPct >= 20 ? 'success' : marginPct > 0 ? 'warning' : 'danger'}>
               {marginPct}% ({(priceNum - costNum).toFixed(2)} ج.م)
             </Badge>
           </div>
 
-          {/* Color Swatch Picker */}
           <div>
-            <label className="mb-1.5 block font-semibold text-slate-700">
+            <label className="mb-1.5 block font-semibold text-[var(--ink-secondary)]">
               لون التمييز ببطاقة الكاشير
             </label>
             <div className="flex flex-wrap gap-2">
@@ -619,8 +666,11 @@ export function CatalogPage(props: {
                   type="button"
                   onClick={() => setSwatchColor(s.hex)}
                   title={s.name}
-                  className={`h-7 w-7 rounded-lg border-2 transition-transform ${
-                    swatchColor === s.hex ? 'scale-110 border-slate-900' : 'border-transparent'
+                  aria-label={s.name}
+                  className={`h-7 w-7 rounded-[var(--radius-control)] border-2 transition-transform ${
+                    swatchColor === s.hex
+                      ? 'scale-110 border-[var(--ink-primary)]'
+                      : 'border-transparent'
                   }`}
                   style={{ backgroundColor: s.hex }}
                 />
@@ -628,40 +678,41 @@ export function CatalogPage(props: {
             </div>
           </div>
 
-          <label className="flex items-center gap-2 font-semibold text-slate-700">
+          <label className="flex items-center gap-2 font-semibold text-[var(--ink-primary)]">
             <input
               type="checkbox"
               checked={vatApplicable}
               onChange={(e) => setVatApplicable(e.target.checked)}
-              className="rounded border-slate-300 text-indigo-600"
+              className="rounded border-[var(--outline-strong)]"
             />
             <span>خاضع لضريبة القيمة المضافة 14%</span>
           </label>
 
-          {/* Optional Opening Stock on Create */}
           {!editingItem ? (
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-2.5">
-              <div className="font-bold text-slate-900">
+            <div className="space-y-2.5 rounded-[var(--radius-card)] border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] p-3.5">
+              <div className="font-bold text-[var(--tone-info-ink)]">
                 رصيد مخزني افتتاحي فوري (اختياري — أو أدخل لاحقاً عبر فاتورة شراء)
               </div>
               <div className="grid gap-2.5 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block font-semibold text-slate-700">الكمية الافتتاحية</label>
+                  <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                    الكمية الافتتاحية
+                  </label>
                   <input
                     type="number"
                     min="0"
                     step="1"
                     value={openingQty}
                     onChange={(e) => setOpeningQty(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-bold tabular-nums"
+                    className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-1.5 font-bold text-[var(--ink-primary)] tabular-nums"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block font-semibold text-slate-700">المخزن</label>
+                  <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">المخزن</label>
                   <select
                     value={openingWarehouseId}
                     onChange={(e) => setOpeningWarehouseId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold"
+                    className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-1.5 font-semibold text-[var(--ink-primary)]"
                   >
                     {props.bootstrap.warehouses.map((w) => (
                       <option key={w.id} value={w.id}>
@@ -689,30 +740,30 @@ export function CatalogPage(props: {
           className="space-y-3"
         >
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">اسم التصنيف</label>
+            <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
+              اسم التصنيف
+            </label>
             <input
               type="text"
               value={newCatName}
               onChange={(e) => setNewCatName(e.target.value)}
               placeholder="مثال: أحذية رياضية / مشروبات باردة"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)]"
               required
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => setCatModalOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700"
             >
               إلغاء
-            </button>
-            <button
-              type="submit"
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white"
-            >
+            </Button>
+            <Button type="submit" variant="primary" size="sm">
               حفظ التصنيف
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>

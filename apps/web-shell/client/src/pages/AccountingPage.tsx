@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   BookOpen,
   Download,
@@ -13,14 +13,25 @@ import {
 import { HorizontalBarChart, PaymentDonutChart } from '../components/Charts';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
 import {
+  ActivityTimeline,
   Badge,
+  Button,
   Card,
+  ConnectionsBar,
+  DataTable,
   Drawer,
+  FilterBar,
   Modal,
   PageHeader,
   StatCard,
+  type DataTableColumn,
 } from '../components/UiPrimitives';
-import { apiGet, callKernelAction } from '../lib/api';
+import {
+  apiGet,
+  callKernelAction,
+  fetchDocumentContext,
+  mapDocumentTimelineToEntries,
+} from '../lib/api';
 import {
   ACCOUNT_ROLE_AR,
   ACCOUNT_TYPE_AR,
@@ -30,23 +41,48 @@ import {
   parseEgpToPiasters,
   translateErrorAr,
 } from '../lib/format';
-import type { AccountingOverviewData, AuthUser, BootstrapData } from '../lib/types';
+import type {
+  AccountBalanceLine,
+  AccountingOverviewData,
+  AuthUser,
+  BootstrapData,
+  DocumentContextResponse,
+  NavRoute,
+} from '../lib/types';
+
+type AccountingTabId = 'pnl' | 'expenses' | 'trial' | 'journals';
+
+function normalizeAccountingTab(raw?: string): AccountingTabId {
+  if (raw === 'expenses' || raw === 'trial' || raw === 'journals' || raw === 'pnl') {
+    return raw;
+  }
+  return 'pnl';
+}
 
 export function AccountingPage(props: {
   bootstrap: BootstrapData;
   user: AuthUser;
+  activeTab?: string;
+  onTabChange?: (tab: AccountingTabId) => void;
+  onNavigate?: (target: NavRoute | `/${string}`) => void;
   onRefresh: () => Promise<void>;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
   const todayStr = new Date().toISOString().slice(0, 10);
   const monthStartStr = `${todayStr.slice(0, 7)}-01`;
 
-  const [tab, setTab] = useState<'pnl' | 'expenses' | 'trial' | 'journals'>('pnl');
+  const [tab, setTab] = useState<AccountingTabId>(() => normalizeAccountingTab(props.activeTab));
   const [fromDate, setFromDate] = useState<string>(monthStartStr);
   const [toDate, setToDate] = useState<string>(todayStr);
   const [overview, setOverview] = useState<AccountingOverviewData | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [nonZeroOnly, setNonZeroOnly] = useState<boolean>(false);
+  const [search, setSearch] = useState<string>('');
+
+  // Inspect Journal Entry Drawer
+  const [selectedJournalId, setSelectedJournalId] = useState<string | null>(null);
+  const [journalContext, setJournalContext] = useState<DocumentContextResponse | null>(null);
+  const [journalContextLoading, setJournalContextLoading] = useState<boolean>(false);
 
   // Record Expense Drawer
   const [expDrawerOpen, setExpDrawerOpen] = useState<boolean>(false);
@@ -65,6 +101,17 @@ export function AccountingPage(props: {
   const [catModalOpen, setCatModalOpen] = useState<boolean>(false);
   const [newExpCatName, setNewExpCatName] = useState<string>('');
   const [newExpCatAccountId, setNewExpCatAccountId] = useState<string>('acc_6010');
+
+  useEffect(() => {
+    if (props.activeTab) {
+      setTab(normalizeAccountingTab(props.activeTab));
+    }
+  }, [props.activeTab]);
+
+  const selectTab = (next: AccountingTabId): void => {
+    setTab(next);
+    props.onTabChange?.(next);
+  };
 
   const activeBranchId = props.bootstrap.active_branch_id;
   const activeBranch = props.bootstrap.branches.find((b) => b.id === activeBranchId);
@@ -105,6 +152,28 @@ export function AccountingPage(props: {
   useEffect(() => {
     void loadOverview();
   }, [activeBranchId, fromDate, toDate]);
+
+  useEffect(() => {
+    if (!selectedJournalId) {
+      setJournalContext(null);
+      return;
+    }
+    let cancelled = false;
+    setJournalContextLoading(true);
+    void (async () => {
+      try {
+        const ctx = await fetchDocumentContext('journal_entry', selectedJournalId);
+        if (!cancelled) setJournalContext(ctx);
+      } catch {
+        if (!cancelled) setJournalContext(null);
+      } finally {
+        if (!cancelled) setJournalContextLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedJournalId]);
 
   const submitExpense = async (approval?: ManagerPinApproval): Promise<void> => {
     const openShift = props.bootstrap.open_shift;
@@ -203,13 +272,137 @@ export function AccountingPage(props: {
   const exportXlsxHref = `/api/accounting/export?branch_id=${encodeURIComponent(activeBranchId)}&from_date=${encodeURIComponent(fromDate)}&to_date=${encodeURIComponent(toDate)}&format=xlsx`;
   const exportCsvHref = `/api/accounting/export?branch_id=${encodeURIComponent(activeBranchId)}&from_date=${encodeURIComponent(fromDate)}&to_date=${encodeURIComponent(toDate)}&format=csv`;
 
-  const displayedAccounts = (overview?.balances.accounts ?? []).filter((a) =>
-    nonZeroOnly ? a.total_debit_piasters > 0 || a.total_credit_piasters > 0 : true,
-  );
+  const displayedAccounts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (overview?.balances.accounts ?? []).filter((a) => {
+      if (nonZeroOnly && a.total_debit_piasters === 0 && a.total_credit_piasters === 0) {
+        return false;
+      }
+      if (!q) return true;
+      return a.name.toLowerCase().includes(q) || a.code.toLowerCase().includes(q);
+    });
+  }, [overview?.balances.accounts, nonZeroOnly, search]);
 
   const operatingExpensesOnly = Math.max(
     0,
     (overview?.pnl.total_expense_piasters ?? 0) - (overview?.pnl.cogs_piasters ?? 0),
+  );
+
+  type ExpenseRow = AccountingOverviewData['expenses'][number];
+  const expenseColumns: DataTableColumn<ExpenseRow>[] = [
+    {
+      key: 'created_at',
+      header: 'التاريخ',
+      sortable: true,
+      sortValue: (e) => e.created_at,
+      render: (exp) => (
+        <span className="text-[var(--ink-secondary)]">{formatDateShort(exp.created_at)}</span>
+      ),
+    },
+    {
+      key: 'category_name',
+      header: 'الفئة',
+      sortable: true,
+      sortValue: (e) => e.category_name,
+      render: (exp) => <span className="font-bold text-[var(--ink-primary)]">{exp.category_name}</span>,
+    },
+    {
+      key: 'amount_piasters',
+      header: 'المبلغ',
+      numeric: true,
+      sortable: true,
+      sortValue: (e) => e.amount_piasters,
+      render: (exp) => (
+        <span className="font-extrabold text-[var(--tone-danger-ink)]">
+          {formatEgp(exp.amount_piasters)}
+        </span>
+      ),
+    },
+    {
+      key: 'paid_from',
+      header: 'سُدّد من',
+      render: (exp) => (
+        <span className="text-[var(--ink-secondary)]">
+          {ACCOUNT_ROLE_AR[exp.paid_from_account_role] ?? exp.paid_from_account_role}
+        </span>
+      ),
+    },
+    {
+      key: 'notes',
+      header: 'الملاحظات',
+      render: (exp) => <span className="text-[var(--ink-secondary)]">{exp.notes ?? '—'}</span>,
+    },
+    {
+      key: 'created_by',
+      header: 'بواسطة',
+      render: (exp) => (
+        <span className="text-[var(--ink-secondary)]">{exp.created_by_name ?? '—'}</span>
+      ),
+    },
+  ];
+
+  const trialColumns: DataTableColumn<AccountBalanceLine>[] = [
+    {
+      key: 'code',
+      header: 'الكود',
+      numeric: true,
+      sortable: true,
+      sortValue: (a) => a.code,
+      render: (acc) => <span className="font-bold text-[var(--ink-secondary)]">{acc.code}</span>,
+    },
+    {
+      key: 'name',
+      header: 'اسم الحساب',
+      sortable: true,
+      sortValue: (a) => a.name,
+      render: (acc) => <span className="font-bold text-[var(--ink-primary)]">{acc.name}</span>,
+    },
+    {
+      key: 'account_type',
+      header: 'النوع',
+      render: (acc) => (
+        <span className="text-[var(--ink-secondary)]">
+          {ACCOUNT_TYPE_AR[acc.account_type] ?? acc.account_type}
+        </span>
+      ),
+    },
+    {
+      key: 'debit',
+      header: 'إجمالي مدين',
+      numeric: true,
+      sortable: true,
+      sortValue: (a) => a.total_debit_piasters,
+      render: (acc) => (
+        <span className="text-[var(--ink-secondary)]">{formatEgp(acc.total_debit_piasters)}</span>
+      ),
+    },
+    {
+      key: 'credit',
+      header: 'إجمالي دائن',
+      numeric: true,
+      sortable: true,
+      sortValue: (a) => a.total_credit_piasters,
+      render: (acc) => (
+        <span className="text-[var(--ink-secondary)]">{formatEgp(acc.total_credit_piasters)}</span>
+      ),
+    },
+    {
+      key: 'net',
+      header: 'الرصيد الصافي',
+      numeric: true,
+      sortable: true,
+      sortValue: (a) => a.net_balance_piasters,
+      render: (acc) => (
+        <span className="font-extrabold text-[var(--ink-primary)]">
+          {formatEgp(acc.net_balance_piasters)}
+        </span>
+      ),
+    },
+  ];
+
+  const inspectedJournal = useMemo(
+    () => (overview?.journal_entries ?? []).find((j) => j.id === selectedJournalId) ?? null,
+    [overview?.journal_entries, selectedJournalId],
   );
 
   return (
@@ -222,30 +415,31 @@ export function AccountingPage(props: {
             <a
               href={exportXlsxHref}
               download
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+              className="inline-flex min-h-[var(--control-height)] items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3 py-1.5 text-xs font-bold text-[var(--tone-success-ink)] hover:opacity-90"
             >
-              <FileSpreadsheet className="h-4 w-4" />
+              <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
               <span>تصدير Excel (.xlsx)</span>
             </a>
             <a
               href={exportCsvHref}
               download
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              className="inline-flex min-h-[var(--control-height)] items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-1.5 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
             >
-              <Download className="h-4 w-4" />
+              <Download className="h-4 w-4" aria-hidden="true" />
               <span>CSV</span>
             </a>
-            <button
+            <Button
               type="button"
+              variant="primary"
+              size="sm"
               onClick={() => {
                 setExpCategoryId(props.bootstrap.expense_categories[0]?.id ?? '');
                 setExpDrawerOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-700"
+              icon={<Plus className="h-4 w-4" aria-hidden="true" />}
             >
-              <Plus className="h-4 w-4" />
-              <span>تسجيل مصروف</span>
-            </button>
+              تسجيل مصروف
+            </Button>
           </>
         }
       />
@@ -254,28 +448,29 @@ export function AccountingPage(props: {
       <Card className="p-4">
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold text-slate-600">الفترة من:</span>
+            <span className="font-semibold text-[var(--ink-secondary)]">الفترة من:</span>
             <input
               type="date"
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
-              className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold tabular-nums"
+              className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-semibold text-[var(--ink-primary)] tabular-nums"
             />
-            <span className="font-semibold text-slate-600">إلى:</span>
+            <span className="font-semibold text-[var(--ink-secondary)]">إلى:</span>
             <input
               type="date"
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
-              className="rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold tabular-nums"
+              className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-semibold text-[var(--ink-primary)] tabular-nums"
             />
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => void loadOverview()}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-bold text-slate-700 hover:bg-slate-100"
+              icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>تحديث</span>
-            </button>
+              تحديث
+            </Button>
           </div>
 
           {overview ? (
@@ -289,7 +484,7 @@ export function AccountingPage(props: {
       </Card>
 
       {/* Sub-tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+      <div className="flex flex-wrap gap-2 border-b border-[var(--outline-subtle)] pb-3">
         {(
           [
             { id: 'pnl', label: 'الأرباح والخسائر وضريبة 14%' },
@@ -298,18 +493,15 @@ export function AccountingPage(props: {
             { id: 'journals', label: 'سجل القيود والفترات' },
           ] as const
         ).map((t) => (
-          <button
+          <Button
             key={t.id}
             type="button"
-            onClick={() => setTab(t.id)}
-            className={`rounded-lg px-4 py-2 text-xs font-bold ${
-              tab === t.id
-                ? 'bg-slate-900 text-white'
-                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
+            variant={tab === t.id ? 'primary' : 'secondary'}
+            size="sm"
+            onClick={() => selectTab(t.id)}
           >
             {t.label}
-          </button>
+          </Button>
         ))}
       </div>
 
@@ -343,14 +535,13 @@ export function AccountingPage(props: {
           </div>
 
           <div className="grid gap-5 lg:grid-cols-2">
-            {/* VAT 14% Card */}
             <Card className="p-5">
               <div className="mb-4 flex items-center justify-between">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
+                  <h3 className="text-sm font-bold text-[var(--ink-primary)]">
                     إقرار ضريبة القيمة المضافة (14% VAT)
                   </h3>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-[var(--ink-muted)]">
                     ضريبة المخرجات من فواتير البيع ناقص ضريبة المدخلات من فواتير المشتريات
                   </p>
                 </div>
@@ -359,36 +550,43 @@ export function AccountingPage(props: {
                 </Badge>
               </div>
               <div className="space-y-2.5 text-xs tabular-nums">
-                <div className="flex justify-between rounded-lg bg-slate-50 p-3">
-                  <span className="font-semibold text-slate-700">المبيعات الخاضعة للضريبة:</span>
-                  <strong className="text-slate-900">
+                <div className="flex justify-between rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-3">
+                  <span className="font-semibold text-[var(--ink-secondary)]">
+                    المبيعات الخاضعة للضريبة:
+                  </span>
+                  <strong className="text-[var(--ink-primary)]">
                     {formatEgp(overview?.vat.taxable_revenue_piasters ?? 0)}
                   </strong>
                 </div>
-                <div className="flex justify-between rounded-lg bg-slate-50 p-3">
-                  <span className="font-semibold text-slate-700">ضريبة المخرجات (المبيعات):</span>
-                  <strong className="text-rose-700">
+                <div className="flex justify-between rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-3">
+                  <span className="font-semibold text-[var(--ink-secondary)]">
+                    ضريبة المخرجات (المبيعات):
+                  </span>
+                  <strong className="text-[var(--tone-danger-ink)]">
                     {formatEgp(overview?.vat.net_vat_output_piasters ?? 0)}
                   </strong>
                 </div>
-                <div className="flex justify-between rounded-lg bg-slate-50 p-3">
-                  <span className="font-semibold text-slate-700">ضريبة المدخلات (المشتريات):</span>
-                  <strong className="text-emerald-700">
+                <div className="flex justify-between rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-3">
+                  <span className="font-semibold text-[var(--ink-secondary)]">
+                    ضريبة المدخلات (المشتريات):
+                  </span>
+                  <strong className="text-[var(--tone-success-ink)]">
                     -{formatEgp(overview?.vat.net_vat_input_piasters ?? 0)}
                   </strong>
                 </div>
-                <div className="flex justify-between rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 text-sm font-extrabold text-indigo-900">
+                <div className="flex justify-between rounded-[var(--radius-card)] border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] p-3.5 text-sm font-extrabold text-[var(--tone-info-ink)]">
                   <span>صافي الضريبة المستحقة لمصلحة الضرائب:</span>
                   <span>{formatEgp(overview?.vat.net_vat_payable_piasters ?? 0)}</span>
                 </div>
               </div>
             </Card>
 
-            {/* Financial Charts */}
-            <Card className="p-5 space-y-5">
+            <Card className="space-y-5 p-5">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">مقارنة الإيرادات مقابل التكاليف</h3>
-                <p className="text-xs text-slate-500">خلال الفترة المختارة</p>
+                <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                  مقارنة الإيرادات مقابل التكاليف
+                </h3>
+                <p className="text-xs text-[var(--ink-muted)]">خلال الفترة المختارة</p>
               </div>
               <HorizontalBarChart
                 items={[
@@ -396,29 +594,31 @@ export function AccountingPage(props: {
                     label: 'صافي الإيرادات',
                     value: Math.max(0, overview?.pnl.total_revenue_piasters ?? 0),
                     formattedValue: formatEgp(overview?.pnl.total_revenue_piasters ?? 0),
-                    colorClass: 'bg-indigo-600',
+                    colorClass: 'bg-[var(--ink-primary)]',
                   },
                   {
                     label: 'تكلفة البضاعة المباعة',
                     value: Math.max(0, overview?.pnl.cogs_piasters ?? 0),
                     formattedValue: formatEgp(overview?.pnl.cogs_piasters ?? 0),
-                    colorClass: 'bg-amber-500',
+                    colorClass: 'bg-[var(--tone-warning-ink)]',
                   },
                   {
                     label: 'المصروفات التشغيلية',
                     value: operatingExpensesOnly,
                     formattedValue: formatEgp(operatingExpensesOnly),
-                    colorClass: 'bg-rose-500',
+                    colorClass: 'bg-[var(--tone-danger-ink)]',
                   },
                 ]}
               />
-              <div className="border-t border-slate-100 pt-4">
-                <h4 className="mb-3 text-xs font-bold text-slate-800">توزيع تحصيل المبيعات</h4>
+              <div className="border-t border-[var(--outline-subtle)] pt-4">
+                <h4 className="mb-3 text-xs font-bold text-[var(--ink-primary)]">
+                  توزيع تحصيل المبيعات
+                </h4>
                 <PaymentDonutChart
                   slices={(overview?.payment_breakdown ?? []).map((p, idx) => ({
                     label: PAYMENT_METHOD_AR[p.payment_method] ?? p.payment_method,
                     valuePiasters: Number(p.total_piasters),
-                    color: ['#4F46E5', '#0EA5E9', '#10B981', '#F59E0B'][idx % 4] ?? '#4F46E5',
+                    color: ['#171717', '#0369a1', '#146c43', '#9a3412'][idx % 4] ?? '#171717',
                   }))}
                 />
               </div>
@@ -428,182 +628,129 @@ export function AccountingPage(props: {
       ) : null}
 
       {tab === 'expenses' ? (
-        <Card className="overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
-            <h3 className="text-sm font-bold text-slate-900">سجل المصروفات اليومية للفرع</h3>
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+              سجل المصروفات اليومية للفرع
+            </h3>
             <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setCatModalOpen(true)}
-                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-              >
+              <Button type="button" variant="secondary" size="sm" onClick={() => setCatModalOpen(true)}>
                 + فئة مصروف جديدة
-              </button>
-              <button
-                type="button"
-                onClick={() => setExpDrawerOpen(true)}
-                className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white"
-              >
+              </Button>
+              <Button type="button" variant="primary" size="sm" onClick={() => setExpDrawerOpen(true)}>
                 + تسجيل مصروف
-              </button>
+              </Button>
             </div>
           </div>
 
-          {!overview || overview.expenses.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-500">
-              لا توجد مصروفات مسجلة في هذا الفرع حتى الآن.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-right text-xs">
-                <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                  <tr>
-                    <th className="px-4 py-3 font-semibold">التاريخ</th>
-                    <th className="px-4 py-3 font-semibold">الفئة</th>
-                    <th className="px-4 py-3 font-semibold">المبلغ</th>
-                    <th className="px-4 py-3 font-semibold">سُدّد من</th>
-                    <th className="px-4 py-3 font-semibold">الملاحظات</th>
-                    <th className="px-4 py-3 font-semibold">بواسطة</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {overview.expenses.map((exp) => (
-                    <tr key={exp.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3 text-slate-600">
-                        {formatDateShort(exp.created_at)}
-                      </td>
-                      <td className="px-4 py-3 font-bold text-slate-900">{exp.category_name}</td>
-                      <td className="px-4 py-3 font-extrabold text-rose-700 tabular-nums">
-                        {formatEgp(exp.amount_piasters)}
-                      </td>
-                      <td className="px-4 py-3 text-slate-700">
-                        {ACCOUNT_ROLE_AR[exp.paid_from_account_role] ?? exp.paid_from_account_role}
-                      </td>
-                      <td className="px-4 py-3 text-slate-600">{exp.notes ?? '—'}</td>
-                      <td className="px-4 py-3 text-slate-600">{exp.created_by_name ?? '—'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
+          <DataTable
+            columns={expenseColumns}
+            rows={overview?.expenses ?? []}
+            getRowKey={(e) => e.id}
+            caption="سجل المصروفات اليومية"
+            emptyTitle="لا توجد مصروفات مسجلة في هذا الفرع حتى الآن"
+            emptyDescription="سجّل مصروفاً تشغيلياً ليتم ترحيله تلقائياً لدفتر الأستاذ."
+          />
+        </div>
       ) : null}
 
       {tab === 'trial' ? (
-        <Card className="overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 text-xs">
-            <div>
-              <span className="text-sm font-bold text-slate-900">
-                ميزان المراجعة (شجرة الـ 35 حساب القياسية)
-              </span>
-              {overview ? (
-                <div className="mt-0.5 text-slate-500 tabular-nums">
-                  مجموع المدين: <strong>{formatEgp(overview.balances.total_debits_piasters)}</strong>{' '}
-                  | مجموع الدائن:{' '}
+        <div className="space-y-4">
+          <FilterBar
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="بحث بكود الحساب أو اسمه..."
+            activeChip={nonZeroOnly ? 'active' : 'all'}
+            onChipChange={(chip) => setNonZeroOnly(chip === 'active')}
+            hasActiveFilters={nonZeroOnly}
+            onReset={() => {
+              setSearch('');
+              setNonZeroOnly(false);
+            }}
+            chips={[
+              { id: 'all', label: 'كل الحسابات (35)', count: overview?.balances.accounts.length ?? 0 },
+              { id: 'active', label: 'ذات الحركات فقط' },
+            ]}
+            extra={
+              overview ? (
+                <div className="text-xs text-[var(--ink-secondary)] tabular-nums">
+                  مدين: <strong>{formatEgp(overview.balances.total_debits_piasters)}</strong> | دائن:{' '}
                   <strong>{formatEgp(overview.balances.total_credits_piasters)}</strong>
                 </div>
-              ) : null}
-            </div>
-            <label className="flex items-center gap-2 font-semibold text-slate-700">
-              <input
-                type="checkbox"
-                checked={nonZeroOnly}
-                onChange={(e) => setNonZeroOnly(e.target.checked)}
-                className="rounded border-slate-300 text-indigo-600"
-              />
-              <span>إظهار الحسابات ذات الحركات فقط</span>
-            </label>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-right text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                <tr>
-                  <th className="px-4 py-3 font-semibold">الكود</th>
-                  <th className="px-4 py-3 font-semibold">اسم الحساب</th>
-                  <th className="px-4 py-3 font-semibold">النوع</th>
-                  <th className="px-4 py-3 font-semibold">إجمالي مدين</th>
-                  <th className="px-4 py-3 font-semibold">إجمالي دائن</th>
-                  <th className="px-4 py-3 font-semibold">الرصيد الصافي</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 tabular-nums">
-                {displayedAccounts.map((acc) => (
-                  <tr key={acc.account_id} className="hover:bg-slate-50">
-                    <td className="px-4 py-2.5 font-bold text-slate-600">{acc.code}</td>
-                    <td className="px-4 py-2.5 font-bold text-slate-900">{acc.name}</td>
-                    <td className="px-4 py-2.5 text-slate-600">
-                      {ACCOUNT_TYPE_AR[acc.account_type] ?? acc.account_type}
-                    </td>
-                    <td className="px-4 py-2.5 text-slate-700">
-                      {formatEgp(acc.total_debit_piasters)}
-                    </td>
-                    <td className="px-4 py-2.5 text-slate-700">
-                      {formatEgp(acc.total_credit_piasters)}
-                    </td>
-                    <td className="px-4 py-2.5 font-extrabold text-indigo-700">
-                      {formatEgp(acc.net_balance_piasters)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
+              ) : null
+            }
+          />
+
+          <DataTable
+            columns={trialColumns}
+            rows={displayedAccounts}
+            getRowKey={(a) => a.account_id}
+            caption="ميزان المراجعة"
+          />
+        </div>
       ) : null}
 
       {tab === 'journals' ? (
         <div className="space-y-5">
-          <Card className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <Card className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">الفترات المحاسبية وإقفال الشهر</h3>
-              <p className="text-slate-500">
+              <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                الفترات المحاسبية وإقفال الشهر
+              </h3>
+              <p className="text-[var(--ink-muted)]">
                 بمجرد إقفال الشهر، يُمنع التعديل أو الترحيل المباشر عليه للحفاظ على الميزانية.
               </p>
             </div>
-            <button
+            <Button
               type="button"
+              variant="primary"
+              size="sm"
               onClick={() => void handleClosePeriod()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 font-bold text-white hover:bg-slate-800"
+              icon={<Lock className="h-3.5 w-3.5" aria-hidden="true" />}
             >
-              <Lock className="h-3.5 w-3.5" />
-              <span>إقفال شهر {toDate.slice(0, 7)} الآن</span>
-            </button>
+              إقفال شهر {toDate.slice(0, 7)} الآن
+            </Button>
           </Card>
 
-          <Card className="p-5 space-y-4">
-            <h3 className="text-sm font-bold text-slate-900">أحدث القيود اليومية التلقائية</h3>
+          <Card className="space-y-4 p-5">
+            <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+              أحدث القيود اليومية التلقائية
+            </h3>
             {!overview || overview.journal_entries.length === 0 ? (
-              <p className="text-xs text-slate-400">لا توجد قيود مسجلة بالفرع حتى الآن.</p>
+              <p className="text-xs text-[var(--ink-muted)]">لا توجد قيود مسجلة بالفرع حتى الآن.</p>
             ) : (
               <div className="space-y-3">
                 {overview.journal_entries.map((je) => (
-                  <div
+                  <button
                     key={je.id}
-                    className="rounded-xl border border-slate-200 p-3.5 text-xs"
+                    type="button"
+                    onClick={() => setSelectedJournalId(je.id)}
+                    className="block w-full rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] p-3.5 text-right text-xs transition-colors hover:border-[var(--outline-strong)] hover:bg-[var(--surface-subtle)]"
                   >
-                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--outline-subtle)] pb-2">
                       <div>
-                        <span className="font-extrabold text-indigo-700 tabular-nums">
+                        <span className="font-extrabold text-[var(--tone-info-ink)] tabular-nums">
                           {je.entry_number}
                         </span>
-                        <span className="mr-2 font-bold text-slate-900">{je.description}</span>
+                        <span className="mr-2 font-bold text-[var(--ink-primary)]">
+                          {je.description}
+                        </span>
                       </div>
-                      <span className="text-slate-400 tabular-nums">{je.entry_date}</span>
+                      <span className="text-[var(--ink-muted)] tabular-nums">{je.entry_date}</span>
                     </div>
                     <div className="space-y-1 tabular-nums">
                       {je.lines.map((line) => (
                         <div key={line.id} className="flex items-center justify-between gap-3">
-                          <span className="text-slate-700">
-                            <strong className="text-slate-500">{line.account_code}</strong>{' '}
+                          <span className="text-[var(--ink-secondary)]">
+                            <strong className="text-[var(--ink-muted)]">{line.account_code}</strong>{' '}
                             {line.account_name}
                           </span>
                           <div className="flex gap-4">
                             <span
                               className={
                                 line.debit_piasters > 0
-                                  ? 'font-bold text-emerald-700'
-                                  : 'text-slate-300'
+                                  ? 'font-bold text-[var(--tone-success-ink)]'
+                                  : 'text-[var(--ink-muted)]'
                               }
                             >
                               مدين: {formatEgp(line.debit_piasters)}
@@ -611,8 +758,8 @@ export function AccountingPage(props: {
                             <span
                               className={
                                 line.credit_piasters > 0
-                                  ? 'font-bold text-rose-700'
-                                  : 'text-slate-300'
+                                  ? 'font-bold text-[var(--tone-danger-ink)]'
+                                  : 'text-[var(--ink-muted)]'
                               }
                             >
                               دائن: {formatEgp(line.credit_piasters)}
@@ -621,13 +768,41 @@ export function AccountingPage(props: {
                         </div>
                       ))}
                     </div>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}
           </Card>
         </div>
       ) : null}
+
+      {/* Inspect Journal Entry Drawer (Connections + Activity Timeline) */}
+      <Drawer
+        open={inspectedJournal !== null}
+        title={`تفاصيل القيد ${inspectedJournal?.entry_number ?? ''}`}
+        subtitle={inspectedJournal?.description}
+        onClose={() => setSelectedJournalId(null)}
+        wide
+      >
+        {inspectedJournal ? (
+          <div className="space-y-4 text-xs">
+            {journalContextLoading ? (
+              <div className="rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3 text-[var(--ink-muted)]">
+                جارٍ تحميل السجلات المرتبطة...
+              </div>
+            ) : journalContext ? (
+              <ConnectionsBar
+                connections={journalContext.connections}
+                onNavigate={(conn) => props.onNavigate?.(conn.route as `/${string}`)}
+              />
+            ) : null}
+
+            {journalContext ? (
+              <ActivityTimeline entries={mapDocumentTimelineToEntries(journalContext.timeline)} />
+            ) : null}
+          </div>
+        ) : null}
+      </Drawer>
 
       {/* Record Expense Drawer */}
       <Drawer
@@ -644,17 +819,19 @@ export function AccountingPage(props: {
           className="space-y-4 text-xs"
         >
           {!props.bootstrap.open_shift ? (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 font-semibold text-amber-900">
+            <div className="rounded-[var(--radius-card)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 font-semibold text-[var(--tone-warning-ink)]">
               تنبيه: لا توجد وردية مفتوحة بالفرع. افتح وردية من شاشة الورديات أو الكاشير أولاً.
             </div>
           ) : null}
 
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">بند / فئة المصروف</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              بند / فئة المصروف
+            </label>
             <select
               value={expCategoryId}
               onChange={(e) => setExpCategoryId(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
               required
             >
               {props.bootstrap.expense_categories.map((ec) => (
@@ -666,20 +843,22 @@ export function AccountingPage(props: {
           </div>
 
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">المبلغ (ج.م)</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              المبلغ (ج.م)
+            </label>
             <input
               type="number"
               min="1"
               step="0.01"
               value={expAmountEgp}
               onChange={(e) => setExpAmountEgp(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold tabular-nums"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm font-bold text-[var(--ink-primary)] tabular-nums"
               required
             />
           </div>
 
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
               الصرف من حساب (حد الدرج: {formatEgp(activeBranch?.drawer_expense_max_piasters ?? 50000)})
             </label>
             <select
@@ -694,44 +873,44 @@ export function AccountingPage(props: {
                     | 'bank_card_pos',
                 )
               }
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
             >
-              {(['cash_drawer', 'main_safe', 'instapay', 'mobile_wallet', 'bank_card_pos'] as const).map(
-                (r) => (
-                  <option key={r} value={r}>
-                    {ACCOUNT_ROLE_AR[r]}
-                  </option>
-                ),
-              )}
+              {(
+                ['cash_drawer', 'main_safe', 'instapay', 'mobile_wallet', 'bank_card_pos'] as const
+              ).map((r) => (
+                <option key={r} value={r}>
+                  {ACCOUNT_ROLE_AR[r]}
+                </option>
+              ))}
             </select>
           </div>
 
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">البيان / ملاحظات</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              البيان / ملاحظات
+            </label>
             <input
               type="text"
               value={expNotes}
               onChange={(e) => setExpNotes(e.target.value)}
               placeholder="مثال: فاتورة كهرباء / مستلزمات تغليف"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
             />
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setExpDrawerOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700"
-            >
+            <Button type="button" variant="secondary" size="sm" onClick={() => setExpDrawerOpen(false)}>
               إلغاء
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
+              variant="primary"
+              size="sm"
               disabled={expBusy || !props.bootstrap.open_shift}
-              className="rounded-lg bg-indigo-600 px-5 py-2 font-bold text-white disabled:opacity-50"
+              loading={expBusy}
             >
               {expBusy ? 'جاري الحفظ...' : 'تسجيل المصروف'}
-            </button>
+            </Button>
           </div>
         </form>
       </Drawer>
@@ -749,24 +928,24 @@ export function AccountingPage(props: {
           className="space-y-3 text-xs"
         >
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">اسم الفئة</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">اسم الفئة</label>
             <input
               type="text"
               value={newExpCatName}
               onChange={(e) => setNewExpCatName(e.target.value)}
               placeholder="مثال: تسويق وإعلانات ممولة"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)]"
               required
             />
           </div>
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
               ربط بحساب المصروفات بالشجرة
             </label>
             <select
               value={newExpCatAccountId}
               onChange={(e) => setNewExpCatAccountId(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
             >
               {props.bootstrap.accounts
                 .filter((a) => a.account_type === 'expense')
@@ -778,16 +957,12 @@ export function AccountingPage(props: {
             </select>
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setCatModalOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold"
-            >
+            <Button type="button" variant="secondary" size="sm" onClick={() => setCatModalOpen(false)}>
               إلغاء
-            </button>
-            <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-2 font-bold text-white">
+            </Button>
+            <Button type="submit" variant="primary" size="sm">
               حفظ الفئة
-            </button>
+            </Button>
           </div>
         </form>
       </Modal>
@@ -800,7 +975,7 @@ export function AccountingPage(props: {
         defaultReason={expNotes || 'اعتماد مصروف يتجاوز حد الدرج'}
         busy={expBusy}
         onCancel={() => setExpPinOpen(false)}
-        onConfirm={(app) => void submitExpense(app)}
+        onConfirm={submitExpense}
       />
     </div>
   );

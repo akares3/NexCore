@@ -400,11 +400,42 @@ export interface CustomerDirectoryRecord {
   tax_id: string | null;
   created_at: string;
   orders_count: number;
+  refunded_orders_count?: number;
   total_spent_piasters: number;
+  outstanding_balance_piasters?: number;
   last_order_at: string | null;
   loyalty_points: number;
   is_vip: boolean;
   whatsapp_url: string;
+}
+
+export type DocumentContextType = 'order' | 'purchase' | 'transfer' | 'journal_entry' | 'customer';
+
+export interface DocumentContextConnection {
+  type: string;
+  id: string;
+  label_ar: string;
+  route: string;
+  badge?: string;
+  tone?: 'neutral' | 'success' | 'warning' | 'danger' | 'info';
+}
+
+export interface DocumentContextTimelineItem {
+  id: string;
+  timestamp: string;
+  title_ar: string;
+  detail_ar?: string;
+  actor_name: string;
+  override_by_name?: string;
+  kind: string;
+}
+
+export interface DocumentContextResponse {
+  ok: true;
+  doc_type: DocumentContextType;
+  doc_id: string;
+  connections: DocumentContextConnection[];
+  timeline: DocumentContextTimelineItem[];
 }
 
 export interface CustomerOrderSummary {

@@ -1,21 +1,30 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   FileText,
   Printer,
   RefreshCw,
   RotateCcw,
-  Search,
 } from 'lucide-react';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
 import {
+  ActivityTimeline,
   Badge,
-  Card,
+  Button,
+  ConnectionsBar,
+  DataTable,
   Drawer,
   EmptyState,
+  FilterBar,
   PageHeader,
   type BadgeTone,
+  type DataTableColumn,
 } from '../components/UiPrimitives';
-import { apiGet, callKernelAction } from '../lib/api';
+import {
+  apiGet,
+  callKernelAction,
+  fetchDocumentContext,
+  mapDocumentTimelineToEntries,
+} from '../lib/api';
 import {
   ORDER_STATUS_AR,
   ORDER_TYPE_AR,
@@ -25,7 +34,13 @@ import {
   parseEgpToPiasters,
   translateErrorAr,
 } from '../lib/format';
-import type { AuthUser, BootstrapData, NavRoute, OrderRecord } from '../lib/types';
+import type {
+  AuthUser,
+  BootstrapData,
+  DocumentContextResponse,
+  NavRoute,
+  OrderRecord,
+} from '../lib/types';
 
 function orderStatusTone(status: string): BadgeTone {
   if (status === 'completed') return 'success';
@@ -37,8 +52,10 @@ function orderStatusTone(status: string): BadgeTone {
 export function OrdersPage(props: {
   bootstrap: BootstrapData;
   user: AuthUser;
+  selectedRecordId?: string;
+  onSelectRecord?: (id: string | undefined, label?: string) => void;
   onRefresh: () => Promise<void>;
-  onNavigate: (route: NavRoute) => void;
+  onNavigate: (target: NavRoute | `/${string}`) => void;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -46,6 +63,11 @@ export function OrdersPage(props: {
   const [search, setSearch] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
+
+  // Document Context (Connections + Activity Timeline)
+  const [docContext, setDocContext] = useState<DocumentContextResponse | null>(null);
+  const [contextLoading, setContextLoading] = useState<boolean>(false);
+  const [contextError, setContextError] = useState<string | null>(null);
 
   // Refund drawer subform
   const [refundAmountEgp, setRefundAmountEgp] = useState<string>('');
@@ -67,10 +89,6 @@ export function OrdersPage(props: {
         `/api/orders?branch_id=${encodeURIComponent(activeBranchId)}&limit=100`,
       );
       setOrders(res.orders);
-      if (selectedOrder) {
-        const refreshed = res.orders.find((o) => o.id === selectedOrder.id) ?? null;
-        setSelectedOrder(refreshed);
-      }
     } catch (err: unknown) {
       props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
     } finally {
@@ -82,12 +100,63 @@ export function OrdersPage(props: {
     void loadOrders();
   }, [activeBranchId]);
 
-  const openOrderDrawer = (order: OrderRecord): void => {
+  const hydrateOrderSelection = (order: OrderRecord): void => {
     setSelectedOrder(order);
     const maxRefund = (order.total_piasters + order.rounding_piasters) / 100;
     setRefundAmountEgp(maxRefund.toFixed(2));
     setRefundRestock(true);
     setRefundReason('مرتجع عميل بالفاتورة');
+  };
+
+  // Sync URL deep-link (/orders/:id) with selectedOrder
+  useEffect(() => {
+    if (!props.selectedRecordId) {
+      setSelectedOrder(null);
+      return;
+    }
+    const matched = orders.find((o) => o.id === props.selectedRecordId);
+    if (matched) {
+      hydrateOrderSelection(matched);
+    }
+  }, [props.selectedRecordId, orders]);
+
+  useEffect(() => {
+    if (!selectedOrder) {
+      setDocContext(null);
+      setContextError(null);
+      return;
+    }
+    let cancelled = false;
+    setContextLoading(true);
+    setContextError(null);
+    void (async () => {
+      try {
+        const ctx = await fetchDocumentContext('order', selectedOrder.id);
+        if (!cancelled) {
+          setDocContext(ctx);
+        }
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setDocContext(null);
+          setContextError(translateErrorAr(err instanceof Error ? err.message : String(err)));
+        }
+      } finally {
+        if (!cancelled) setContextLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedOrder?.id]);
+
+  const openOrderDrawer = (order: OrderRecord): void => {
+    hydrateOrderSelection(order);
+    props.onSelectRecord?.(order.id, order.order_number);
+  };
+
+  const closeOrderDrawer = (): void => {
+    setSelectedOrder(null);
+    props.onSelectRecord?.(undefined);
   };
 
   const handleConfirmRefund = async (approval: ManagerPinApproval): Promise<void> => {
@@ -130,16 +199,99 @@ export function OrdersPage(props: {
     }
   };
 
-  const filtered = orders.filter((o) => {
-    if (statusFilter !== 'all' && o.status !== statusFilter) return false;
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      o.order_number.toLowerCase().includes(q) ||
-      (o.customer_name ?? '').toLowerCase().includes(q) ||
-      (o.customer_phone ?? '').includes(q)
-    );
-  });
+  const statusCounts = useMemo(() => {
+    let completed = 0;
+    let refunded = 0;
+    let open = 0;
+    for (const o of orders) {
+      if (o.status === 'completed') completed += 1;
+      else if (o.status === 'refunded') refunded += 1;
+      else if (o.status === 'open') open += 1;
+    }
+    return { all: orders.length, completed, refunded, open };
+  }, [orders]);
+
+  const filtered = useMemo(() => {
+    return orders.filter((o) => {
+      if (statusFilter !== 'all' && o.status !== statusFilter) return false;
+      const q = search.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        o.order_number.toLowerCase().includes(q) ||
+        (o.customer_name ?? '').toLowerCase().includes(q) ||
+        (o.customer_phone ?? '').includes(q)
+      );
+    });
+  }, [orders, statusFilter, search]);
+
+  const columns: DataTableColumn<OrderRecord>[] = [
+    {
+      key: 'order_number',
+      header: 'رقم الفاتورة',
+      sortable: true,
+      sortValue: (o) => o.order_number,
+      render: (ord) => (
+        <span className="font-bold text-[var(--ink-primary)] tabular-nums">{ord.order_number}</span>
+      ),
+    },
+    {
+      key: 'created_at',
+      header: 'التاريخ والوقت',
+      sortable: true,
+      sortValue: (o) => o.completed_at ?? o.created_at,
+      render: (ord) => (
+        <span className="text-[var(--ink-secondary)]">
+          {formatDateTime(ord.completed_at ?? ord.created_at)}
+        </span>
+      ),
+    },
+    {
+      key: 'customer_name',
+      header: 'العميل',
+      sortable: true,
+      sortValue: (o) => o.customer_name ?? '',
+      render: (ord) => (
+        <span className="font-medium text-[var(--ink-primary)]">
+          {ord.customer_name ?? 'عميل عابر'}
+        </span>
+      ),
+    },
+    {
+      key: 'order_type',
+      header: 'النوع',
+      render: (ord) => (
+        <span className="text-[var(--ink-secondary)]">
+          {ORDER_TYPE_AR[ord.order_type] ?? ord.order_type}
+        </span>
+      ),
+    },
+    {
+      key: 'cashier_name',
+      header: 'الكاشير',
+      render: (ord) => <span className="text-[var(--ink-secondary)]">{ord.cashier_name ?? '—'}</span>,
+    },
+    {
+      key: 'total_piasters',
+      header: 'الإجمالي',
+      numeric: true,
+      sortable: true,
+      sortValue: (o) => o.total_piasters,
+      render: (ord) => (
+        <span className="font-extrabold text-[var(--ink-primary)]">
+          {formatEgp(ord.total_piasters)}
+        </span>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'الحالة',
+      render: (ord) => (
+        <Badge tone={orderStatusTone(ord.status)}>
+          {ORDER_STATUS_AR[ord.status] ?? ord.status}
+        </Badge>
+      ),
+    },
+  ];
 
   return (
     <div className="space-y-5">
@@ -147,121 +299,59 @@ export function OrdersPage(props: {
         title="سجل الفواتير والمرتجعات"
         subtitle="كل الفواتير المسجلة بالفرع مع تفاصيل الأصناف، وسائل الدفع، والمرتجعات المعتمدة"
         actions={
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
             onClick={() => void loadOrders()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>تحديث السجل</span>
-          </button>
+            تحديث السجل
+          </Button>
         }
       />
 
-      {/* Search & Status Filters */}
-      <Card className="p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-1 items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 min-w-[220px]">
-            <Search className="h-4 w-4 text-slate-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="بحث برقم الفاتورة أو اسم/موبايل العميل..."
-              className="w-full bg-transparent text-xs outline-none"
-            />
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {[
-              { id: 'all', label: 'الكل' },
-              { id: 'completed', label: 'مكتملة' },
-              { id: 'refunded', label: 'مرتجعة' },
-              { id: 'open', label: 'مفتوحة' },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setStatusFilter(tab.id)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                  statusFilter === tab.id
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </Card>
+      <FilterBar
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="بحث برقم الفاتورة أو اسم/موبايل العميل..."
+        activeChip={statusFilter}
+        onChipChange={setStatusFilter}
+        hasActiveFilters={statusFilter !== 'all'}
+        onReset={() => {
+          setSearch('');
+          setStatusFilter('all');
+        }}
+        chips={[
+          { id: 'all', label: 'الكل', count: statusCounts.all },
+          { id: 'completed', label: 'مكتملة', count: statusCounts.completed, tone: 'success' },
+          { id: 'refunded', label: 'مرتجعة', count: statusCounts.refunded, tone: 'danger' },
+          { id: 'open', label: 'مفتوحة', count: statusCounts.open, tone: 'warning' },
+        ]}
+      />
 
-      {filtered.length === 0 ? (
-        <EmptyState
-          icon={<FileText className="h-6 w-6" />}
-          title="لا توجد فواتير مطابقة للبحث"
-          description="أتمّ أول عملية بيع من الكاشير لتظهر هنا الفاتورة مع قيدها المحاسبي وخصم المخزن."
-          action={
-            <button
-              type="button"
-              onClick={() => props.onNavigate('pos')}
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white"
-            >
-              فتح الكاشير
-            </button>
-          }
-        />
-      ) : (
-        <Card className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-right text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                <tr>
-                  <th className="px-4 py-3 font-semibold">رقم الفاتورة</th>
-                  <th className="px-4 py-3 font-semibold">التاريخ والوقت</th>
-                  <th className="px-4 py-3 font-semibold">العميل</th>
-                  <th className="px-4 py-3 font-semibold">النوع</th>
-                  <th className="px-4 py-3 font-semibold">الكاشير</th>
-                  <th className="px-4 py-3 font-semibold">الإجمالي</th>
-                  <th className="px-4 py-3 font-semibold">الحالة</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filtered.map((ord) => (
-                  <tr
-                    key={ord.id}
-                    onClick={() => openOrderDrawer(ord)}
-                    className="cursor-pointer transition-colors hover:bg-indigo-50/40"
-                  >
-                    <td className="px-4 py-3 font-bold text-indigo-700 tabular-nums">
-                      {ord.order_number}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">
-                      {formatDateTime(ord.completed_at ?? ord.created_at)}
-                    </td>
-                    <td className="px-4 py-3 font-medium text-slate-800">
-                      {ord.customer_name ?? 'عميل عابر'}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">
-                      {ORDER_TYPE_AR[ord.order_type] ?? ord.order_type}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">{ord.cashier_name ?? '—'}</td>
-                    <td className="px-4 py-3 font-extrabold text-slate-900 tabular-nums">
-                      {formatEgp(ord.total_piasters)}
-                    </td>
-                    <td className="px-4 py-3">
-                      <Badge tone={orderStatusTone(ord.status)}>
-                        {ORDER_STATUS_AR[ord.status] ?? ord.status}
-                      </Badge>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      )}
+      <DataTable
+        columns={columns}
+        rows={filtered}
+        getRowKey={(o) => o.id}
+        onRowClick={openOrderDrawer}
+        loading={loading && orders.length === 0}
+        caption="سجل فواتير المبيعات والمرتجعات"
+        emptyState={
+          <EmptyState
+            icon={<FileText className="h-6 w-6" />}
+            title="لا توجد فواتير مطابقة للبحث"
+            description="أتمّ أول عملية بيع من الكاشير لتظهر هنا الفاتورة مع قيدها المحاسبي وخصم المخزن."
+            action={
+              <Button type="button" variant="primary" onClick={() => props.onNavigate('pos')}>
+                فتح الكاشير
+              </Button>
+            }
+          />
+        }
+      />
 
-      {/* Invoice Detail & Refund Drawer */}
+      {/* Invoice Detail, Connections, Timeline & Refund Drawer */}
       <Drawer
         open={selectedOrder !== null}
         title={`تفاصيل الفاتورة ${selectedOrder?.order_number ?? ''}`}
@@ -272,26 +362,26 @@ export function OrdersPage(props: {
               }`
             : undefined
         }
-        onClose={() => setSelectedOrder(null)}
+        onClose={closeOrderDrawer}
         wide
       >
         {selectedOrder ? (
           <div className="space-y-5 text-xs">
-            <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 sm:grid-cols-3">
+            <div className="grid gap-3 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3.5 sm:grid-cols-3">
               <div>
-                <span className="text-slate-500">العميل:</span>
-                <div className="mt-0.5 font-bold text-slate-900">
+                <span className="text-[var(--ink-muted)]">العميل:</span>
+                <div className="mt-0.5 font-bold text-[var(--ink-primary)]">
                   {selectedOrder.customer_name ?? 'عميل عابر'}
                 </div>
               </div>
               <div>
-                <span className="text-slate-500">القناة:</span>
-                <div className="mt-0.5 font-bold text-slate-900">
+                <span className="text-[var(--ink-muted)]">القناة:</span>
+                <div className="mt-0.5 font-bold text-[var(--ink-primary)]">
                   {ORDER_TYPE_AR[selectedOrder.order_type] ?? selectedOrder.order_type}
                 </div>
               </div>
               <div>
-                <span className="text-slate-500">الحالة:</span>
+                <span className="text-[var(--ink-muted)]">الحالة:</span>
                 <div className="mt-0.5">
                   <Badge tone={orderStatusTone(selectedOrder.status)}>
                     {ORDER_STATUS_AR[selectedOrder.status] ?? selectedOrder.status}
@@ -300,12 +390,28 @@ export function OrdersPage(props: {
               </div>
             </div>
 
+            {/* Document Connections */}
+            {contextLoading ? (
+              <div className="rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3 text-[var(--ink-muted)]">
+                جارٍ تحميل السجلات المرتبطة...
+              </div>
+            ) : docContext ? (
+              <ConnectionsBar
+                connections={docContext.connections}
+                onNavigate={(conn) => props.onNavigate(conn.route as `/${string}`)}
+              />
+            ) : contextError ? (
+              <div className="rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3 text-[var(--ink-muted)]">
+                {contextError}
+              </div>
+            ) : null}
+
             {/* Items */}
             <div>
-              <h4 className="mb-2 font-bold text-slate-900">الأصناف</h4>
-              <div className="overflow-hidden rounded-xl border border-slate-200">
+              <h4 className="mb-2 font-bold text-[var(--ink-primary)]">الأصناف</h4>
+              <div className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--outline-subtle)]">
                 <table className="w-full text-right">
-                  <thead className="bg-slate-50 text-slate-500">
+                  <thead className="bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
                     <tr>
                       <th className="px-3 py-2 font-semibold">الصنف</th>
                       <th className="px-3 py-2 font-semibold">الكمية</th>
@@ -313,10 +419,12 @@ export function OrdersPage(props: {
                       <th className="px-3 py-2 font-semibold">الإجمالي</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-[var(--outline-subtle)]">
                     {selectedOrder.items.map((it) => (
-                      <tr key={it.id} className={it.voided_at ? 'opacity-45 line-through' : ''}>
-                        <td className="px-3 py-2 font-semibold text-slate-900">{it.item_name}</td>
+                      <tr key={it.id} className={it.voided_at ? 'line-through opacity-45' : ''}>
+                        <td className="px-3 py-2 font-semibold text-[var(--ink-primary)]">
+                          {it.item_name}
+                        </td>
                         <td className="px-3 py-2 tabular-nums">{it.quantity}</td>
                         <td className="px-3 py-2 tabular-nums">
                           {formatEgp(it.unit_price_piasters)}
@@ -332,22 +440,22 @@ export function OrdersPage(props: {
             </div>
 
             {/* Totals Breakdown */}
-            <div className="space-y-1.5 rounded-xl border border-slate-200 p-3.5 tabular-nums">
-              <div className="flex justify-between text-slate-600">
+            <div className="space-y-1.5 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] p-3.5 tabular-nums">
+              <div className="flex justify-between text-[var(--ink-secondary)]">
                 <span>صافي قبل الضريبة:</span>
                 <span>{formatEgp(selectedOrder.subtotal_piasters)}</span>
               </div>
               {selectedOrder.discount_piasters > 0 ? (
-                <div className="flex justify-between text-rose-600">
+                <div className="flex justify-between text-[var(--tone-danger-ink)]">
                   <span>الخصم:</span>
                   <span>-{formatEgp(selectedOrder.discount_piasters)}</span>
                 </div>
               ) : null}
-              <div className="flex justify-between text-slate-600">
+              <div className="flex justify-between text-[var(--ink-secondary)]">
                 <span>ضريبة القيمة المضافة (14%):</span>
                 <span>{formatEgp(selectedOrder.tax_piasters)}</span>
               </div>
-              <div className="flex justify-between border-t border-slate-200 pt-2 text-sm font-extrabold text-slate-900">
+              <div className="flex justify-between border-t border-[var(--outline-subtle)] pt-2 text-sm font-extrabold text-[var(--ink-primary)]">
                 <span>الإجمالي النهائي:</span>
                 <span>{formatEgp(selectedOrder.total_piasters)}</span>
               </div>
@@ -355,22 +463,22 @@ export function OrdersPage(props: {
 
             {/* Payments */}
             <div>
-              <h4 className="mb-2 font-bold text-slate-900">المدفوعات المسجلة</h4>
+              <h4 className="mb-2 font-bold text-[var(--ink-primary)]">المدفوعات المسجلة</h4>
               <div className="space-y-1.5">
                 {selectedOrder.payments.map((p) => (
                   <div
                     key={p.id}
-                    className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2"
+                    className="flex items-center justify-between rounded-[var(--radius-control)] border border-[var(--outline-subtle)] px-3 py-2"
                   >
                     <div className="flex items-center gap-2">
                       <Badge tone={p.payment_kind === 'refund' ? 'danger' : 'success'}>
                         {p.payment_kind === 'refund' ? 'مرتجع' : 'تحصيل'}
                       </Badge>
-                      <span className="font-semibold text-slate-800">
+                      <span className="font-semibold text-[var(--ink-primary)]">
                         {PAYMENT_METHOD_AR[p.payment_method] ?? p.payment_method}
                       </span>
                     </div>
-                    <span className="font-bold text-slate-900 tabular-nums">
+                    <span className="font-bold text-[var(--ink-primary)] tabular-nums">
                       {formatEgp(p.amount_piasters)}
                     </span>
                   </div>
@@ -378,16 +486,21 @@ export function OrdersPage(props: {
               </div>
             </div>
 
+            {/* Activity Timeline */}
+            {docContext ? (
+              <ActivityTimeline entries={mapDocumentTimelineToEntries(docContext.timeline)} />
+            ) : null}
+
             {/* Refund Section for completed orders */}
             {selectedOrder.status === 'completed' ? (
-              <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-4 space-y-3">
-                <div className="flex items-center gap-2 font-bold text-rose-900">
-                  <RotateCcw className="h-4 w-4" />
+              <div className="space-y-3 rounded-[var(--radius-card)] border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] p-4">
+                <div className="flex items-center gap-2 font-bold text-[var(--tone-danger-ink)]">
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
                   <span>عمل مرتجع للفاتورة (يسمع في المخزن والضرائب والحسابات)</span>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div>
-                    <label className="mb-1 block font-semibold text-slate-700">
+                    <label className="mb-1 block font-semibold text-[var(--ink-primary)]">
                       مبلغ المرتجع (ج.م)
                     </label>
                     <input
@@ -396,45 +509,49 @@ export function OrdersPage(props: {
                       step="0.01"
                       value={refundAmountEgp}
                       onChange={(e) => setRefundAmountEgp(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-bold tabular-nums"
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-bold text-[var(--ink-primary)] tabular-nums"
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block font-semibold text-slate-700">سبب المرتجع</label>
+                    <label className="mb-1 block font-semibold text-[var(--ink-primary)]">
+                      سبب المرتجع
+                    </label>
                     <input
                       type="text"
                       value={refundReason}
                       onChange={(e) => setRefundReason(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
                     />
                   </div>
                 </div>
-                <label className="flex items-center gap-2 font-semibold text-slate-800">
+                <label className="flex items-center gap-2 font-semibold text-[var(--ink-primary)]">
                   <input
                     type="checkbox"
                     checked={refundRestock}
                     onChange={(e) => setRefundRestock(e.target.checked)}
-                    className="rounded border-slate-300 text-indigo-600"
+                    className="rounded border-[var(--outline-strong)]"
                   />
                   <span>إرجاع الكمية للمخزون الصالح للبيع (أوقف التحديد لتسجيله كتالف/هالك)</span>
                 </label>
                 <div className="flex items-center justify-between pt-1">
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="sm"
                     onClick={() => window.print()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 font-bold text-slate-700 hover:bg-slate-50"
+                    icon={<Printer className="h-3.5 w-3.5" aria-hidden="true" />}
                   >
-                    <Printer className="h-3.5 w-3.5" />
-                    <span>طباعة الفاتورة</span>
-                  </button>
-                  <button
+                    طباعة الفاتورة
+                  </Button>
+                  <Button
                     type="button"
+                    variant="danger"
+                    size="sm"
                     onClick={() => setPinModalOpen(true)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 font-bold text-white hover:bg-rose-700"
+                    icon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    <span>تنفيذ المرتجع بـ PIN المدير</span>
-                  </button>
+                    تنفيذ المرتجع بـ PIN المدير
+                  </Button>
                 </div>
               </div>
             ) : null}

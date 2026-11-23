@@ -1,41 +1,54 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowLeftRight,
   Boxes,
   CheckCircle2,
   ClipboardCheck,
   Plus,
-  Search,
   Trash2,
   Truck,
 } from 'lucide-react';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
 import {
+  ActivityTimeline,
   Badge,
-  Card,
+  Button,
+  ConnectionsBar,
+  DataTable,
   Drawer,
   EmptyState,
+  FilterBar,
   PageHeader,
   StatCard,
+  type DataTableColumn,
 } from '../components/UiPrimitives';
-import { callKernelAction } from '../lib/api';
+import { callKernelAction, fetchDocumentContext, mapDocumentTimelineToEntries } from '../lib/api';
 import {
   TRANSFER_STATUS_AR,
   formatDateTime,
   formatNumber,
   translateErrorAr,
 } from '../lib/format';
-import type { AuthUser, BootstrapData, NavRoute, StockTransferRecord } from '../lib/types';
+import type {
+  AuthUser,
+  BootstrapData,
+  DocumentContextResponse,
+  NavRoute,
+  StockMatrixItem,
+  StockTransferRecord,
+} from '../lib/types';
 
 export function StockPage(props: {
   bootstrap: BootstrapData;
   user: AuthUser;
+  selectedRecordId?: string;
+  onSelectRecord?: (id: string | undefined, label?: string) => void;
   onRefresh: () => Promise<void>;
-  onNavigate: (route: NavRoute) => void;
+  onNavigate: (target: NavRoute | `/${string}`) => void;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
   const [search, setSearch] = useState<string>('');
-  const [lowStockOnly, setLowStockOnly] = useState<boolean>(false);
+  const [stockFilter, setStockFilter] = useState<string>('all');
 
   // Transfer Dispatch Drawer
   const [dispatchOpen, setDispatchOpen] = useState<boolean>(false);
@@ -49,11 +62,13 @@ export function StockPage(props: {
   const [dispatchNotes, setDispatchNotes] = useState<string>('تغذية مخزنية بين الفروع');
   const [dispatchBusy, setDispatchBusy] = useState<boolean>(false);
 
-  // Confirm Receive Drawer
+  // Confirm Receive / Inspect Transfer Drawer
   const [receiveTransfer, setReceiveTransfer] = useState<StockTransferRecord | null>(null);
   const [receivedMap, setReceivedMap] = useState<Record<string, number>>({});
   const [receiveNotes, setReceiveNotes] = useState<string>('تم الاستلام بالمخزن');
   const [receiveBusy, setReceiveBusy] = useState<boolean>(false);
+  const [transferContext, setTransferContext] = useState<DocumentContextResponse | null>(null);
+  const [transferContextLoading, setTransferContextLoading] = useState<boolean>(false);
 
   // Waste Drawer
   const [wasteOpen, setWasteOpen] = useState<boolean>(false);
@@ -81,19 +96,70 @@ export function StockPage(props: {
     'device_srv_br1';
 
   const matrix = props.bootstrap.stock_matrix;
-  const items = matrix.items.filter((i) => {
-    if (lowStockOnly && !i.is_low_stock) return false;
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      i.name.toLowerCase().includes(q) ||
-      i.sku.toLowerCase().includes(q) ||
-      (i.barcode ?? '').toLowerCase().includes(q)
-    );
-  });
+  const items = useMemo(() => {
+    return matrix.items.filter((i) => {
+      if (stockFilter === 'low' && !i.is_low_stock) return false;
+      if (stockFilter === 'transit' && i.total_in_transit_base_units <= 0) return false;
+      const q = search.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        i.name.toLowerCase().includes(q) ||
+        i.sku.toLowerCase().includes(q) ||
+        (i.barcode ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [matrix.items, stockFilter, search]);
 
-  const whNameMap = new Map(props.bootstrap.warehouses.map((w) => [w.id, `${w.name} (${w.branch_name})`]));
+  const whNameMap = new Map(
+    props.bootstrap.warehouses.map((w) => [w.id, `${w.name} (${w.branch_name})`]),
+  );
   const itemNameMap = new Map(matrix.items.map((i) => [i.item_id, i.name]));
+
+  const openTransferDrawer = (trf: StockTransferRecord, syncRoute = true): void => {
+    const initial: Record<string, number> = {};
+    for (const line of trf.items) {
+      initial[line.item_id] = line.dispatched_quantity_base_units;
+    }
+    setReceivedMap(initial);
+    setReceiveNotes('تم الاستلام والفحص بالمخزن المستلم');
+    setReceiveTransfer(trf);
+    if (syncRoute) {
+      props.onSelectRecord?.(trf.transfer_id, `تحويل #${trf.transfer_id.slice(-6)}`);
+    }
+  };
+
+  useEffect(() => {
+    if (!props.selectedRecordId) {
+      setReceiveTransfer(null);
+      return;
+    }
+    const matched = props.bootstrap.transfers.find((t) => t.transfer_id === props.selectedRecordId);
+    if (matched) {
+      openTransferDrawer(matched, false);
+    }
+  }, [props.selectedRecordId, props.bootstrap.transfers]);
+
+  useEffect(() => {
+    if (!receiveTransfer) {
+      setTransferContext(null);
+      return;
+    }
+    let cancelled = false;
+    setTransferContextLoading(true);
+    void (async () => {
+      try {
+        const ctx = await fetchDocumentContext('transfer', receiveTransfer.transfer_id);
+        if (!cancelled) setTransferContext(ctx);
+      } catch {
+        if (!cancelled) setTransferContext(null);
+      } finally {
+        if (!cancelled) setTransferContextLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [receiveTransfer?.transfer_id]);
 
   const handleOpenDispatch = (): void => {
     const whs = props.bootstrap.warehouses;
@@ -130,16 +196,6 @@ export function StockPage(props: {
     }
   };
 
-  const openReceiveDrawer = (trf: StockTransferRecord): void => {
-    const initial: Record<string, number> = {};
-    for (const line of trf.items) {
-      initial[line.item_id] = line.dispatched_quantity_base_units;
-    }
-    setReceivedMap(initial);
-    setReceiveNotes('تم الاستلام والفحص بالمخزن المستلم');
-    setReceiveTransfer(trf);
-  };
-
   const handleConfirmReceive = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
     if (!receiveTransfer) return;
@@ -151,7 +207,8 @@ export function StockPage(props: {
           transfer_id: receiveTransfer.transfer_id,
           received_items: receiveTransfer.items.map((l) => ({
             item_id: l.item_id,
-            received_quantity_base_units: receivedMap[l.item_id] ?? l.dispatched_quantity_base_units,
+            received_quantity_base_units:
+              receivedMap[l.item_id] ?? l.dispatched_quantity_base_units,
           })),
           notes: receiveNotes.trim() || undefined,
         },
@@ -159,6 +216,7 @@ export function StockPage(props: {
         deviceId: activeDeviceId,
       });
       setReceiveTransfer(null);
+      props.onSelectRecord?.(undefined);
       props.notify('success', 'تم تأكيد استلام التحويل وإضافة الكميات إلى مخزن الوجهة.');
       await props.onRefresh();
     } catch (err: unknown) {
@@ -242,6 +300,144 @@ export function StockPage(props: {
     }
   };
 
+  const stockColumns: DataTableColumn<StockMatrixItem>[] = [
+    {
+      key: 'name',
+      header: 'الصنف',
+      sortable: true,
+      sortValue: (i) => i.name,
+      render: (item) => <span className="font-bold text-[var(--ink-primary)]">{item.name}</span>,
+    },
+    {
+      key: 'sku',
+      header: 'SKU',
+      numeric: true,
+      sortable: true,
+      sortValue: (i) => i.sku,
+      render: (item) => <span className="text-[var(--ink-secondary)]">{item.sku}</span>,
+    },
+    ...matrix.warehouses.map<DataTableColumn<StockMatrixItem>>((wh) => ({
+      key: `wh:${wh.warehouse_id}`,
+      header: `${wh.warehouse_name} (${wh.branch_name})`,
+      numeric: true,
+      render: (item) => {
+        const cell = item.by_warehouse.find((c) => c.warehouse_id === wh.warehouse_id);
+        const qty = cell?.on_hand_base_units ?? 0;
+        const transit = cell?.in_transit_in_base_units ?? 0;
+        return (
+          <div className="flex items-center gap-1.5">
+            <span
+              className={`font-bold ${
+                cell?.is_low_stock
+                  ? 'text-[var(--tone-warning-ink)]'
+                  : qty <= 0
+                    ? 'text-[var(--tone-danger-ink)]'
+                    : 'text-[var(--ink-primary)]'
+              }`}
+            >
+              {qty}
+            </span>
+            {transit > 0 ? <Badge tone="info">+{transit} بالطريق</Badge> : null}
+          </div>
+        );
+      },
+    })),
+    {
+      key: 'total',
+      header: 'الإجمالي',
+      numeric: true,
+      sortable: true,
+      sortValue: (i) => i.total_on_hand_base_units,
+      render: (item) => (
+        <span className="font-extrabold text-[var(--ink-primary)]">
+          {item.total_on_hand_base_units}
+        </span>
+      ),
+    },
+  ];
+
+  const transferColumns: DataTableColumn<StockTransferRecord>[] = [
+    {
+      key: 'dispatched_at',
+      header: 'التاريخ',
+      sortable: true,
+      sortValue: (t) => t.dispatched_at,
+      render: (trf) => (
+        <span className="text-[var(--ink-secondary)]">{formatDateTime(trf.dispatched_at)}</span>
+      ),
+    },
+    {
+      key: 'from_warehouse_id',
+      header: 'من مخزن',
+      render: (trf) => (
+        <span className="font-semibold text-[var(--ink-primary)]">
+          {whNameMap.get(trf.from_warehouse_id) ?? trf.from_warehouse_id}
+        </span>
+      ),
+    },
+    {
+      key: 'to_warehouse_id',
+      header: 'إلى مخزن',
+      render: (trf) => (
+        <span className="font-semibold text-[var(--ink-primary)]">
+          {whNameMap.get(trf.to_warehouse_id) ?? trf.to_warehouse_id}
+        </span>
+      ),
+    },
+    {
+      key: 'items',
+      header: 'الأصناف',
+      render: (trf) => (
+        <span className="text-[var(--ink-secondary)]">
+          {trf.items
+            .map(
+              (l) =>
+                `${itemNameMap.get(l.item_id) ?? l.item_id} (${l.dispatched_quantity_base_units})`,
+            )
+            .join('، ')}
+        </span>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'الحالة',
+      render: (trf) => (
+        <Badge
+          tone={
+            trf.status === 'received'
+              ? 'success'
+              : trf.status === 'received_with_variance'
+                ? 'danger'
+                : 'warning'
+          }
+        >
+          {TRANSFER_STATUS_AR[trf.status] ?? trf.status}
+        </Badge>
+      ),
+    },
+    {
+      key: 'action',
+      header: 'إجراء',
+      render: (trf) =>
+        trf.status === 'in_transit' ? (
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              openTransferDrawer(trf);
+            }}
+            icon={<CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />}
+          >
+            تأكيد الاستلام
+          </Button>
+        ) : (
+          <span className="text-[var(--ink-muted)]">عرض التفاصيل</span>
+        ),
+    },
+  ];
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -249,37 +445,40 @@ export function StockPage(props: {
         subtitle="مراقبة الرصيد الفعلي في كل فرع ومخزن، التحويل بخطوتين (إرسال ← استلام)، وتسجيل الهالك والجرد"
         actions={
           <>
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               disabled={matrix.items.length === 0}
               onClick={() => openReconcileDrawer()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              icon={<ClipboardCheck className="h-4 w-4" aria-hidden="true" />}
             >
-              <ClipboardCheck className="h-4 w-4" />
-              <span>جرد وتسوية</span>
-            </button>
-            <button
+              جرد وتسوية
+            </Button>
+            <Button
               type="button"
+              variant="danger"
+              size="sm"
               disabled={matrix.items.length === 0}
               onClick={() => {
                 setWasteWhId(props.bootstrap.warehouses[0]?.id ?? '');
                 setWasteItemId(matrix.items[0]?.item_id ?? '');
                 setWasteOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-40"
+              icon={<Trash2 className="h-4 w-4" aria-hidden="true" />}
             >
-              <Trash2 className="h-4 w-4" />
-              <span>تسجيل تالف / هالك</span>
-            </button>
-            <button
+              تسجيل تالف / هالك
+            </Button>
+            <Button
               type="button"
+              variant="primary"
+              size="sm"
               disabled={matrix.items.length === 0 || props.bootstrap.warehouses.length < 2}
               onClick={handleOpenDispatch}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-40"
+              icon={<ArrowLeftRight className="h-4 w-4" aria-hidden="true" />}
             >
-              <ArrowLeftRight className="h-4 w-4" />
-              <span>تحويل بين المخازن</span>
-            </button>
+              تحويل بين المخازن
+            </Button>
           </>
         }
       />
@@ -305,182 +504,63 @@ export function StockPage(props: {
         />
       </div>
 
-      {/* Stock Matrix Filter & Table */}
-      <Card className="p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-1 items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 min-w-[220px]">
-            <Search className="h-4 w-4 text-slate-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="بحث في مصفوفة الفروع بالاسم أو SKU أو الباركود..."
-              className="w-full bg-transparent text-xs outline-none"
-            />
-          </div>
-          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-            <input
-              type="checkbox"
-              checked={lowStockOnly}
-              onChange={(e) => setLowStockOnly(e.target.checked)}
-              className="rounded border-slate-300 text-indigo-600"
-            />
-            <span>إظهار النواقص فقط</span>
-          </label>
-        </div>
-      </Card>
+      <FilterBar
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="بحث في مصفوفة الفروع بالاسم أو SKU أو الباركود..."
+        activeChip={stockFilter}
+        onChipChange={setStockFilter}
+        hasActiveFilters={stockFilter !== 'all'}
+        onReset={() => {
+          setSearch('');
+          setStockFilter('all');
+        }}
+        chips={[
+          { id: 'all', label: 'كل الأصناف', count: matrix.items.length },
+          { id: 'low', label: 'النواقص فقط', count: matrix.low_stock_item_count, tone: 'warning' },
+          {
+            id: 'transit',
+            label: 'بالطريق',
+            count: matrix.items.filter((i) => i.total_in_transit_base_units > 0).length,
+            tone: 'info',
+          },
+        ]}
+      />
 
-      {items.length === 0 ? (
-        <EmptyState
-          icon={<Boxes className="h-6 w-6" />}
-          title="لا توجد أصناف بالمخازن"
-          description="أضف منتجات أو سجّل فاتورة شراء لتظهر أرصدة كل الفروع هنا."
-          action={
-            <button
-              type="button"
-              onClick={() => props.onNavigate('catalog')}
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white"
-            >
-              إضافة منتجات
-            </button>
-          }
-        />
-      ) : (
-        <Card className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-right text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                <tr>
-                  <th className="px-4 py-3 font-semibold">الصنف</th>
-                  <th className="px-4 py-3 font-semibold">SKU</th>
-                  {matrix.warehouses.map((wh) => (
-                    <th key={wh.warehouse_id} className="px-4 py-3 font-semibold">
-                      <div>{wh.warehouse_name}</div>
-                      <div className="text-[10px] font-normal text-slate-400">{wh.branch_name}</div>
-                    </th>
-                  ))}
-                  <th className="px-4 py-3 font-semibold">الإجمالي</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {items.map((item) => (
-                  <tr key={item.item_id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-bold text-slate-900">{item.name}</td>
-                    <td className="px-4 py-3 text-slate-500 tabular-nums">{item.sku}</td>
-                    {matrix.warehouses.map((wh) => {
-                      const cell = item.by_warehouse.find(
-                        (c) => c.warehouse_id === wh.warehouse_id,
-                      );
-                      const qty = cell?.on_hand_base_units ?? 0;
-                      const transit = cell?.in_transit_in_base_units ?? 0;
-                      return (
-                        <td key={wh.warehouse_id} className="px-4 py-3 tabular-nums">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className={`font-bold ${
-                                cell?.is_low_stock
-                                  ? 'text-amber-700'
-                                  : qty <= 0
-                                    ? 'text-rose-600'
-                                    : 'text-slate-900'
-                              }`}
-                            >
-                              {qty}
-                            </span>
-                            {transit > 0 ? (
-                              <Badge tone="info">+{transit} بالطريق</Badge>
-                            ) : null}
-                          </div>
-                        </td>
-                      );
-                    })}
-                    <td className="px-4 py-3 font-extrabold text-indigo-700 tabular-nums">
-                      {item.total_on_hand_base_units}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      )}
+      <DataTable
+        columns={stockColumns}
+        rows={items}
+        getRowKey={(i) => i.item_id}
+        caption="مصفوفة المخزون بالفروع"
+        emptyState={
+          <EmptyState
+            icon={<Boxes className="h-6 w-6" />}
+            title="لا توجد أصناف بالمخازن"
+            description="أضف منتجات أو سجّل فاتورة شراء لتظهر أرصدة كل الفروع هنا."
+            action={
+              <Button type="button" variant="primary" onClick={() => props.onNavigate('catalog')}>
+                إضافة منتجات
+              </Button>
+            }
+          />
+        }
+      />
 
       {/* Transfers Tracking Table */}
-      <Card className="overflow-hidden">
-        <div className="border-b border-slate-200 px-5 py-3.5">
-          <h3 className="text-sm font-bold text-slate-900">
-            حركة التحويلات المخزنية بين الفروع والمخازن
-          </h3>
-        </div>
-        {props.bootstrap.transfers.length === 0 ? (
-          <div className="p-6 text-center text-xs text-slate-500">
-            لا توجد تحويلات مخزنية مسجلة حتى الآن.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-right text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                <tr>
-                  <th className="px-4 py-3 font-semibold">التاريخ</th>
-                  <th className="px-4 py-3 font-semibold">من مخزن</th>
-                  <th className="px-4 py-3 font-semibold">إلى مخزن</th>
-                  <th className="px-4 py-3 font-semibold">الأصناف</th>
-                  <th className="px-4 py-3 font-semibold">الحالة</th>
-                  <th className="px-4 py-3 font-semibold">إجراء</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {props.bootstrap.transfers.map((trf) => (
-                  <tr key={trf.transfer_id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 text-slate-600">{formatDateTime(trf.dispatched_at)}</td>
-                    <td className="px-4 py-3 font-semibold text-slate-800">
-                      {whNameMap.get(trf.from_warehouse_id) ?? trf.from_warehouse_id}
-                    </td>
-                    <td className="px-4 py-3 font-semibold text-slate-800">
-                      {whNameMap.get(trf.to_warehouse_id) ?? trf.to_warehouse_id}
-                    </td>
-                    <td className="px-4 py-3 text-slate-700">
-                      {trf.items
-                        .map(
-                          (l) =>
-                            `${itemNameMap.get(l.item_id) ?? l.item_id} (${l.dispatched_quantity_base_units})`,
-                        )
-                        .join('، ')}
-                    </td>
-                    <td className="px-4 py-3">
-                      <Badge
-                        tone={
-                          trf.status === 'received'
-                            ? 'success'
-                            : trf.status === 'received_with_variance'
-                              ? 'danger'
-                              : 'warning'
-                        }
-                      >
-                        {TRANSFER_STATUS_AR[trf.status] ?? trf.status}
-                      </Badge>
-                    </td>
-                    <td className="px-4 py-3">
-                      {trf.status === 'in_transit' ? (
-                        <button
-                          type="button"
-                          onClick={() => openReceiveDrawer(trf)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>تأكيد الاستلام</span>
-                        </button>
-                      ) : (
-                        <span className="text-slate-400">مكتمل</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+      <div className="space-y-3">
+        <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+          حركة التحويلات المخزنية بين الفروع والمخازن
+        </h3>
+        <DataTable
+          columns={transferColumns}
+          rows={props.bootstrap.transfers}
+          getRowKey={(t) => t.transfer_id}
+          onRowClick={(trf) => openTransferDrawer(trf)}
+          caption="حركة التحويلات المخزنية"
+          emptyTitle="لا توجد تحويلات مخزنية مسجلة حتى الآن"
+          emptyDescription="استخدم زر تحويل بين المخازن لتغذية فرع من المخزن المركزي."
+        />
+      </div>
 
       {/* Transfer Dispatch Drawer */}
       <Drawer
@@ -498,11 +578,11 @@ export function StockPage(props: {
         >
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block font-semibold text-slate-700">من مخزن</label>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">من مخزن</label>
               <select
                 value={fromWhId}
                 onChange={(e) => setFromWhId(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
               >
                 {props.bootstrap.warehouses.map((w) => (
                   <option key={w.id} value={w.id}>
@@ -512,11 +592,11 @@ export function StockPage(props: {
               </select>
             </div>
             <div>
-              <label className="mb-1 block font-semibold text-slate-700">إلى مخزن</label>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">إلى مخزن</label>
               <select
                 value={toWhId}
                 onChange={(e) => setToWhId(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
               >
                 {props.bootstrap.warehouses.map((w) => (
                   <option key={w.id} value={w.id}>
@@ -529,20 +609,21 @@ export function StockPage(props: {
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="font-bold text-slate-800">الأصناف المحوّلة</span>
-              <button
+              <span className="font-bold text-[var(--ink-primary)]">الأصناف المحوّلة</span>
+              <Button
                 type="button"
+                variant="secondary"
+                size="sm"
                 onClick={() =>
                   setDispatchLines((prev) => [
                     ...prev,
                     { itemId: matrix.items[0]?.item_id ?? '', qty: 1 },
                   ])
                 }
-                className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 font-bold text-indigo-700"
+                icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
               >
-                <Plus className="h-3.5 w-3.5" />
-                <span>إضافة صنف</span>
-              </button>
+                إضافة صنف
+              </Button>
             </div>
 
             {dispatchLines.map((line, idx) => (
@@ -554,7 +635,7 @@ export function StockPage(props: {
                       prev.map((l, i) => (i === idx ? { ...l, itemId: e.target.value } : l)),
                     )
                   }
-                  className="flex-1 rounded-lg border border-slate-300 px-3 py-2 font-semibold"
+                  className="min-h-[var(--control-height)] flex-1 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
                 >
                   {matrix.items.map((it) => {
                     const whStock =
@@ -581,15 +662,16 @@ export function StockPage(props: {
                       ),
                     )
                   }
-                  className="w-24 rounded-lg border border-slate-300 px-3 py-2 font-bold tabular-nums"
+                  className="min-h-[var(--control-height)] w-24 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-bold text-[var(--ink-primary)] tabular-nums"
                 />
                 {dispatchLines.length > 1 ? (
                   <button
                     type="button"
+                    aria-label="حذف"
                     onClick={() => setDispatchLines((prev) => prev.filter((_, i) => i !== idx))}
-                    className="rounded-lg p-2 text-rose-600 hover:bg-rose-50"
+                    className="rounded-[var(--radius-control)] p-2 text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-bg)]"
                   >
-                    <Trash2 className="h-4 w-4" />
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
                   </button>
                 ) : null}
               </div>
@@ -597,113 +679,155 @@ export function StockPage(props: {
           </div>
 
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">ملاحظات الشحنة</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              ملاحظات الشحنة
+            </label>
             <input
               type="text"
               value={dispatchNotes}
               onChange={(e) => setDispatchNotes(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
             />
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setDispatchOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700"
-            >
+            <Button type="button" variant="secondary" size="sm" onClick={() => setDispatchOpen(false)}>
               إلغاء
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
+              variant="primary"
+              size="sm"
               disabled={dispatchBusy || fromWhId === toWhId}
-              className="rounded-lg bg-indigo-600 px-4 py-2 font-bold text-white disabled:opacity-50"
+              loading={dispatchBusy}
             >
               {dispatchBusy ? 'جاري الإرسال...' : 'صرف وإرسال التحويل'}
-            </button>
+            </Button>
           </div>
         </form>
       </Drawer>
 
-      {/* Confirm Receive Transfer Drawer */}
+      {/* Inspect / Confirm Receive Transfer Drawer */}
       <Drawer
         open={receiveTransfer !== null}
-        title="تأكيد استلام التحويل المخزني (الخطوة 2 من 2)"
-        subtitle="تحقق من الكميات المستلمة فعلياً لإضافتها إلى رصيد المخزن"
-        onClose={() => setReceiveTransfer(null)}
+        title={
+          receiveTransfer?.status === 'in_transit'
+            ? 'تأكيد استلام التحويل المخزني (الخطوة 2 من 2)'
+            : `تفاصيل التحويل المخزني #${receiveTransfer?.transfer_id.slice(-6) ?? ''}`
+        }
+        subtitle="تفاصيل الشحنة، السجلات المرتبطة، وسجل النشاط"
+        onClose={() => {
+          setReceiveTransfer(null);
+          props.onSelectRecord?.(undefined);
+        }}
+        wide
       >
         {receiveTransfer ? (
-          <form
-            onSubmit={(e) => {
-              void handleConfirmReceive(e);
-            }}
-            className="space-y-4 text-xs"
-          >
-            <div className="space-y-2.5">
-              {receiveTransfer.items.map((line) => (
-                <div
-                  key={line.item_id}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-3"
-                >
-                  <div>
-                    <div className="font-bold text-slate-900">
-                      {itemNameMap.get(line.item_id) ?? line.item_id}
+          <div className="space-y-4 text-xs">
+            {transferContextLoading ? (
+              <div className="rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3 text-[var(--ink-muted)]">
+                جارٍ تحميل السجلات المرتبطة...
+              </div>
+            ) : transferContext ? (
+              <ConnectionsBar
+                connections={transferContext.connections}
+                onNavigate={(conn) => props.onNavigate(conn.route as `/${string}`)}
+              />
+            ) : null}
+
+            <form
+              onSubmit={(e) => {
+                void handleConfirmReceive(e);
+              }}
+              className="space-y-4"
+            >
+              <div className="space-y-2.5">
+                {receiveTransfer.items.map((line) => (
+                  <div
+                    key={line.item_id}
+                    className="flex items-center justify-between gap-3 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] p-3"
+                  >
+                    <div>
+                      <div className="font-bold text-[var(--ink-primary)]">
+                        {itemNameMap.get(line.item_id) ?? line.item_id}
+                      </div>
+                      <div className="text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                        مرسَل: {line.dispatched_quantity_base_units}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-500 tabular-nums">
-                      مرسَل: {line.dispatched_quantity_base_units}
-                    </div>
+                    {receiveTransfer.status === 'in_transit' ? (
+                      <div className="flex items-center gap-2">
+                        <span className="text-[var(--ink-secondary)]">المستلم فعلياً:</span>
+                        <input
+                          type="number"
+                          min="0"
+                          max={line.dispatched_quantity_base_units}
+                          value={receivedMap[line.item_id] ?? line.dispatched_quantity_base_units}
+                          onChange={(e) => {
+                            const val = Math.max(
+                              0,
+                              Math.min(
+                                line.dispatched_quantity_base_units,
+                                Number.parseInt(e.target.value || '0', 10) || 0,
+                              ),
+                            );
+                            setReceivedMap((prev) => ({ ...prev, [line.item_id]: val }));
+                          }}
+                          className="min-h-[var(--control-height)] w-20 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 text-center font-bold text-[var(--ink-primary)] tabular-nums"
+                        />
+                      </div>
+                    ) : (
+                      <span className="font-bold text-[var(--ink-primary)] tabular-nums">
+                        مستلم: {line.received_quantity_base_units}
+                      </span>
+                    )}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-slate-600">المستلم فعلياً:</span>
+                ))}
+              </div>
+
+              {receiveTransfer.status === 'in_transit' ? (
+                <>
+                  <div>
+                    <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                      ملاحظات الاستلام
+                    </label>
                     <input
-                      type="number"
-                      min="0"
-                      max={line.dispatched_quantity_base_units}
-                      value={receivedMap[line.item_id] ?? line.dispatched_quantity_base_units}
-                      onChange={(e) => {
-                        const val = Math.max(
-                          0,
-                          Math.min(
-                            line.dispatched_quantity_base_units,
-                            Number.parseInt(e.target.value || '0', 10) || 0,
-                          ),
-                        );
-                        setReceivedMap((prev) => ({ ...prev, [line.item_id]: val }));
-                      }}
-                      className="w-20 rounded-lg border border-slate-300 px-2.5 py-1.5 text-center font-bold tabular-nums"
+                      type="text"
+                      value={receiveNotes}
+                      onChange={(e) => setReceiveNotes(e.target.value)}
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
                     />
                   </div>
-                </div>
-              ))}
-            </div>
+                  <div className="flex justify-end gap-2 pt-2">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setReceiveTransfer(null);
+                        props.onSelectRecord?.(undefined);
+                      }}
+                    >
+                      إلغاء
+                    </Button>
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                      disabled={receiveBusy}
+                      loading={receiveBusy}
+                    >
+                      {receiveBusy ? 'جاري الترحيل...' : 'تأكيد وإضافة للمخزن'}
+                    </Button>
+                  </div>
+                </>
+              ) : null}
+            </form>
 
-            <div>
-              <label className="mb-1 block font-semibold text-slate-700">ملاحظات الاستلام</label>
-              <input
-                type="text"
-                value={receiveNotes}
-                onChange={(e) => setReceiveNotes(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2"
-              />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setReceiveTransfer(null)}
-                className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700"
-              >
-                إلغاء
-              </button>
-              <button
-                type="submit"
-                disabled={receiveBusy}
-                className="rounded-lg bg-emerald-600 px-4 py-2 font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-              >
-                {receiveBusy ? 'جاري الترحيل...' : 'تأكيد وإضافة للمخزن'}
-              </button>
-            </div>
-          </form>
+            {transferContext ? (
+              <ActivityTimeline entries={mapDocumentTimelineToEntries(transferContext.timeline)} />
+            ) : null}
+          </div>
         ) : null}
       </Drawer>
 
@@ -721,11 +845,11 @@ export function StockPage(props: {
           className="space-y-4 text-xs"
         >
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">المخزن</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">المخزن</label>
             <select
               value={wasteWhId}
               onChange={(e) => setWasteWhId(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
             >
               {props.bootstrap.warehouses.map((w) => (
                 <option key={w.id} value={w.id}>
@@ -735,11 +859,11 @@ export function StockPage(props: {
             </select>
           </div>
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">الصنف</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">الصنف</label>
             <select
               value={wasteItemId}
               onChange={(e) => setWasteItemId(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
             >
               {matrix.items.map((it) => (
                 <option key={it.item_id} value={it.item_id}>
@@ -749,42 +873,42 @@ export function StockPage(props: {
             </select>
           </div>
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">الكمية التالفة</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              الكمية التالفة
+            </label>
             <input
               type="number"
               min="1"
               step="1"
               value={wasteQty}
               onChange={(e) => setWasteQty(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-bold tabular-nums"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-bold text-[var(--ink-primary)] tabular-nums"
               required
             />
           </div>
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">سبب الإتلاف</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">سبب الإتلاف</label>
             <input
               type="text"
               value={wasteReason}
               onChange={(e) => setWasteReason(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
               required
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setWasteOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700"
-            >
+            <Button type="button" variant="secondary" size="sm" onClick={() => setWasteOpen(false)}>
               إلغاء
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
+              variant="danger"
+              size="sm"
               disabled={wasteBusy}
-              className="rounded-lg bg-rose-600 px-4 py-2 font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+              loading={wasteBusy}
             >
               {wasteBusy ? 'جاري التسجيل...' : 'تسجيل الهالك'}
-            </button>
+            </Button>
           </div>
         </form>
       </Drawer>
@@ -799,11 +923,13 @@ export function StockPage(props: {
       >
         <div className="space-y-4 text-xs">
           <div>
-            <label className="mb-1 block font-semibold text-slate-700">اختر المخزن المجرود</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              اختر المخزن المجرود
+            </label>
             <select
               value={reconcileWhId}
               onChange={(e) => openReconcileDrawer(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
             >
               {props.bootstrap.warehouses.map((w) => (
                 <option key={w.id} value={w.id}>
@@ -813,9 +939,9 @@ export function StockPage(props: {
             </select>
           </div>
 
-          <div className="overflow-hidden rounded-xl border border-slate-200">
+          <div className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--outline-subtle)]">
             <table className="w-full text-right">
-              <thead className="bg-slate-50 text-slate-500">
+              <thead className="bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
                 <tr>
                   <th className="px-3 py-2 font-semibold">الصنف</th>
                   <th className="px-3 py-2 font-semibold">بالنظام</th>
@@ -823,7 +949,7 @@ export function StockPage(props: {
                   <th className="px-3 py-2 font-semibold">الفرق</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-[var(--outline-subtle)]">
                 {matrix.items.map((it) => {
                   const sysQty =
                     it.by_warehouse.find((c) => c.warehouse_id === reconcileWhId)
@@ -832,8 +958,8 @@ export function StockPage(props: {
                   const diff = counted - sysQty;
                   return (
                     <tr key={it.item_id}>
-                      <td className="px-3 py-2 font-bold text-slate-900">{it.name}</td>
-                      <td className="px-3 py-2 text-slate-600 tabular-nums">{sysQty}</td>
+                      <td className="px-3 py-2 font-bold text-[var(--ink-primary)]">{it.name}</td>
+                      <td className="px-3 py-2 text-[var(--ink-secondary)] tabular-nums">{sysQty}</td>
                       <td className="px-3 py-2">
                         <input
                           type="number"
@@ -844,17 +970,17 @@ export function StockPage(props: {
                             const v = Math.max(0, Number.parseInt(e.target.value || '0', 10) || 0);
                             setCountedQuantities((prev) => ({ ...prev, [it.item_id]: v }));
                           }}
-                          className="w-20 rounded-md border border-slate-300 px-2 py-1 text-center font-bold tabular-nums"
+                          className="min-h-[32px] w-20 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 text-center font-bold text-[var(--ink-primary)] tabular-nums"
                         />
                       </td>
                       <td className="px-3 py-2 font-bold tabular-nums">
                         <span
                           className={
                             diff === 0
-                              ? 'text-slate-400'
+                              ? 'text-[var(--ink-muted)]'
                               : diff > 0
-                                ? 'text-emerald-600'
-                                : 'text-rose-600'
+                                ? 'text-[var(--tone-success-ink)]'
+                                : 'text-[var(--tone-danger-ink)]'
                           }
                         >
                           {diff > 0 ? `+${diff}` : diff}
@@ -868,20 +994,22 @@ export function StockPage(props: {
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => setReconcileOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700"
             >
               إلغاء
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="primary"
+              size="sm"
               onClick={() => setReconcilePinOpen(true)}
-              className="rounded-lg bg-indigo-600 px-4 py-2 font-bold text-white hover:bg-indigo-700"
             >
               اعتماد الجرد وتسوية الفروق بـ PIN
-            </button>
+            </Button>
           </div>
         </div>
       </Drawer>
