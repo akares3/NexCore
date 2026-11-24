@@ -1,0 +1,22 @@
+{
+  "name": "@nexcore/nexpilot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@nexcore/core": "workspace:*",
+    "@nexcore/database": "workspace:*",
+    "@nexcore/plugin-harness": "workspace:*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint --config ../../eslint.config.mjs src test"
+  }
+}

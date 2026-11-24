@@ -809,12 +809,16 @@ export interface McpTokenIssueInput {
   branch_id: string;
   ttl_hours: number;
   issued_by_user_id: string;
+  all_branches?: boolean;
+  label?: string;
 }
 
 export interface McpTokenIssueOutput {
   token_id: string;
   token: string;
   branch_id: string;
+  all_branches: boolean;
+  label: string | null;
   expires_at: string;
   created_at: string;
 }
@@ -823,7 +827,7 @@ export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpToken
   name: 'core.mcpToken.issue',
   module: 'core',
   permissionCode: 'core.mcp.manage',
-  description: 'Issues a revocable hashed MCP bearer token with an expiration TTL.',
+  description: 'Issues a revocable hashed MCP bearer token with an expiration TTL and branch isolation scope.',
   supportsIdempotency: true,
   supportsDryRun: true,
   entityType: 'mcp_tokens',
@@ -833,10 +837,15 @@ export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpToken
     if (ttlHours <= 0) {
       throw new Error('ttl_hours must be > 0');
     }
+    const rawAllBranches = obj['all_branches'];
+    const allBranches =
+      rawAllBranches === true || rawAllBranches === 1 || rawAllBranches === 'true';
     return {
       branch_id: requireString(obj, 'branch_id', 'core.mcpToken.issue'),
       ttl_hours: ttlHours,
       issued_by_user_id: optionalString(obj, 'issued_by_user_id') ?? 'user_owner_default',
+      all_branches: allBranches,
+      label: optionalString(obj, 'label'),
     };
   },
   getEntityId: (_input, output) => output.token_id,
@@ -847,6 +856,8 @@ export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpToken
     const createdAtMs = Date.now();
     const createdAt = new Date(createdAtMs).toISOString();
     const expiresAt = new Date(createdAtMs + input.ttl_hours * 3600_000).toISOString();
+    const allBranches = Boolean(input.all_branches);
+    const label = input.label ?? null;
 
     ctx.db
       .prepare(
@@ -856,12 +867,121 @@ export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpToken
       )
       .run(tokenId, tokenHash, input.branch_id, input.issued_by_user_id, expiresAt, createdAt);
 
+    if (allBranches || label !== null) {
+      ctx.db
+        .prepare(
+          `INSERT INTO settings (key, branch_id, value_json, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(key, branch_id) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+        )
+        .run(
+          `mcp_token_meta:${tokenId}`,
+          input.branch_id,
+          JSON.stringify({ all_branches: allBranches, label }),
+          createdAt,
+        );
+    }
+
     return {
       token_id: tokenId,
       token: rawToken,
       branch_id: input.branch_id,
+      all_branches: allBranches,
+      label,
       expires_at: expiresAt,
       created_at: createdAt,
+    };
+  },
+});
+
+// 13b. core.mcpToken.list
+export interface McpTokenSummary {
+  id: string;
+  branch_id: string;
+  all_branches: boolean;
+  label: string | null;
+  issued_by_user_id: string;
+  expires_at: string;
+  revoked_at: string | null;
+  revoke_reason: string | null;
+  created_at: string;
+}
+
+export const coreMcpTokenListAction = defineAction<
+  { branch_id?: string },
+  { tokens: McpTokenSummary[] }
+>({
+  name: 'core.mcpToken.list',
+  module: 'core',
+  permissionCode: 'core.mcp.manage',
+  description: 'Lists issued MCP tokens and their revocation/branch scopes without exposing token hashes.',
+  supportsIdempotency: false,
+  supportsDryRun: false,
+  isWrite: false,
+  entityType: 'mcp_tokens',
+  validate: (raw) => {
+    const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'core.mcpToken.list');
+    return {
+      branch_id: optionalString(obj, 'branch_id'),
+    };
+  },
+  getEntityId: () => 'mcp_tokens_list',
+  handler: (ctx, input) => {
+    const rows = input.branch_id
+      ? (ctx.db
+          .prepare(
+            `SELECT id, branch_id, issued_by_user_id, expires_at, revoked_at, revoke_reason, created_at
+             FROM mcp_tokens
+             WHERE branch_id = ?
+             ORDER BY created_at DESC`,
+          )
+          .all(input.branch_id) as Array<{
+          id: string;
+          branch_id: string;
+          issued_by_user_id: string;
+          expires_at: string;
+          revoked_at: string | null;
+          revoke_reason: string | null;
+          created_at: string;
+        }>)
+      : (ctx.db
+          .prepare(
+            `SELECT id, branch_id, issued_by_user_id, expires_at, revoked_at, revoke_reason, created_at
+             FROM mcp_tokens
+             ORDER BY created_at DESC`,
+          )
+          .all() as Array<{
+          id: string;
+          branch_id: string;
+          issued_by_user_id: string;
+          expires_at: string;
+          revoked_at: string | null;
+          revoke_reason: string | null;
+          created_at: string;
+        }>);
+
+    const metaRows = ctx.db
+      .prepare("SELECT key, value_json FROM settings WHERE key LIKE 'mcp_token_meta:%'")
+      .all() as Array<{ key: string; value_json: string }>;
+    const metaById = new Map<string, { all_branches?: boolean; label?: string | null }>();
+    for (const m of metaRows) {
+      const id = m.key.slice('mcp_token_meta:'.length);
+      try {
+        metaById.set(id, JSON.parse(m.value_json) as { all_branches?: boolean; label?: string | null });
+      } catch {
+        // ignore invalid metadata
+      }
+    }
+
+    return {
+      tokens: rows.map((r) => {
+        const meta = metaById.get(r.id);
+        return {
+          ...r,
+          all_branches: Boolean(meta?.all_branches),
+          label: meta?.label ?? null,
+        };
+      }),
     };
   },
 });

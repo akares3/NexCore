@@ -65,6 +65,7 @@ export {
   coreBranchCreateAction,
   coreDeviceRegisterAction,
   coreMcpTokenIssueAction,
+  coreMcpTokenListAction,
   coreMcpTokenRevokeAction,
   coreModuleToggleAction,
   coreOrgSetupAction,
@@ -88,6 +89,7 @@ export type {
   McpTokenIssueOutput,
   McpTokenRevokeInput,
   McpTokenRevokeOutput,
+  McpTokenSummary,
   ModuleToggleInput,
   ModuleToggleOutput,
   OrgSetupInput,
@@ -103,6 +105,19 @@ export type {
   VerifyPinInput,
   VerifyPinOutput,
 } from './actions/core-actions.js';
-export { createMcpHttpServer, startMcpServer } from './mcp-server.js';
-export type { McpServeOptions } from './mcp-server.js';
+export {
+  authenticateMcpToken,
+  createJsonRpcStreamFramer,
+  createMcpHttpServer,
+  handleMcpJsonRpcRequest,
+  startMcpServer,
+  startMcpStdioServer,
+} from './mcp-server.js';
+export type {
+  JsonRpcRequestObject,
+  JsonRpcResponseObject,
+  McpServeOptions,
+  McpStdioOptions,
+  McpTokenAuthResult,
+} from './mcp-server.js';
 export { runCli } from './cli.js';

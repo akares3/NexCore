@@ -175,6 +175,18 @@ importers:
 
   packages/database: {}
 
+  packages/nexpilot:
+    dependencies:
+      '@nexcore/core':
+        specifier: workspace:*
+        version: link:../core
+      '@nexcore/database':
+        specifier: workspace:*
+        version: link:../database
+      '@nexcore/plugin-harness':
+        specifier: workspace:*
+        version: link:../plugin-harness
+
   packages/plugin-harness:
     dependencies:
       '@nexcore/accounting':

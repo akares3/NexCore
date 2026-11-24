@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { applySchemaAndSeeds, openDatabase, verifyBootGuard } from '@nexcore/database';
 import { executeRegisteredAction } from './define-action.js';
-import { startMcpServer } from './mcp-server.js';
+import { startMcpServer, startMcpStdioServer } from './mcp-server.js';
 import './actions/system-ping.js';
 import './actions/core-actions.js';
 
@@ -142,9 +142,42 @@ export async function runCli(argv: string[]): Promise<number> {
     return 0;
   }
 
+  if (command === 'mcp' && positional[1] === 'stdio') {
+    const token =
+      typeof flags['token'] === 'string'
+        ? flags['token']
+        : (process.env['NEXCORE_MCP_TOKEN'] ?? undefined);
+    const branchId =
+      typeof flags['branch-id'] === 'string'
+        ? flags['branch-id']
+        : (process.env['NEXCORE_BRANCH_ID'] ?? undefined);
+
+    const db = ensureInitializedDatabase();
+    const transport = startMcpStdioServer({
+      db,
+      token,
+      branchId,
+      watchParentPid: true,
+      onExit: (code) => {
+        db.close();
+        process.exit(code);
+      },
+    });
+
+    const shutdown = () => {
+      transport.close();
+      db.close();
+      process.exit(0);
+    };
+
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+    return 0;
+  }
+
   if (!command) {
     console.error(
-      'Usage: nexcore <action> [--json] [--dry-run] [--idempotency-key=<key>] | nexcore mcp serve',
+      'Usage: nexcore <action> [--json] [--dry-run] [--idempotency-key=<key>] | nexcore mcp <serve|stdio>',
     );
     return 1;
   }
@@ -194,8 +227,10 @@ const isEntrypoint =
 if (isEntrypoint) {
   runCli(process.argv.slice(2))
     .then((code) => {
-      const isMcpServe = process.argv[2] === 'mcp' && process.argv[3] === 'serve';
-      if (!isMcpServe) {
+      const isMcpDaemon =
+        process.argv[2] === 'mcp' &&
+        (process.argv[3] === 'serve' || process.argv[3] === 'stdio');
+      if (!isMcpDaemon) {
         process.exit(code);
       }
     })

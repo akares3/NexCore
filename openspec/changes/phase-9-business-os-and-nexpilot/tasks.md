@@ -26,9 +26,9 @@
 - [x] Add & pass test `P9-T04`; run `pnpm --filter @nexcore/web-shell build && pnpm typecheck && pnpm lint && pnpm test`.
 
 ## `WP 9.4` — `NexPilot` Engine: Local CLI Scanner & `JSON-RPC 2.0` MCP (`ADR-015`)
-- [ ] Create `packages/nexpilot/` (`package.json`, `tsconfig.json`, `src/index.ts`, `src/provider-adapter.ts` with Phase 12 `local-trained-model` slot, Windows-safe `src/local-agent-scanner.ts` with sanitized subprocess env).
-- [ ] Upgrade `packages/core/src/mcp-server.ts` & `packages/core/src/cli.ts` (`nexcore mcp stdio` & `nexcore mcp serve`) to standard `JSON-RPC 2.0` + backward-compatible REST, branch-scoped revocable `mcp_tokens`, `403 RBAC_DENIED` on direct AI writes, and `Dry-Run + Owner PIN` execution gate.
-- [ ] Add & pass tests `P9-T05` and `P9-T06`; run `pnpm typecheck && pnpm lint && pnpm test`.
+- [x] Create `packages/nexpilot/` (`package.json`, `tsconfig.json`, `src/index.ts`, `src/provider-adapter.ts` with Phase 12 `local-trained-model` slot, Windows-safe `src/local-agent-scanner.ts` with sanitized subprocess env).
+- [x] Upgrade `packages/core/src/mcp-server.ts` & `packages/core/src/cli.ts` (`nexcore mcp stdio` & `nexcore mcp serve`) to standard `JSON-RPC 2.0` + backward-compatible REST, branch-scoped revocable `mcp_tokens`, `403 RBAC_DENIED` on direct AI writes, and `Dry-Run + Owner PIN` execution gate.
+- [x] Add & pass tests `P9-T05` and `P9-T06`; run `pnpm typecheck && pnpm lint && pnpm test`.
 
 ## `WP 9.5` — 1-Click Skills Auto-Connector & Developer Plugin Creator
 - [ ] Ship `packages/nexpilot/src/skills/nexcore-erp/SKILL.md` + 4 bilingual playbooks and `packages/nexpilot/src/auto-connector.ts` (timestamped config backups + clean disconnect/token revocation).
