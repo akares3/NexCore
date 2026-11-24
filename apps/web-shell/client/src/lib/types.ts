@@ -1,4 +1,15 @@
+import type {
+  CatalogPluginItem,
+  PluginAvailability,
+  PluginUiSchema,
+  PluginUiSlotDescriptor,
+  PluginVertical,
+} from '@nexcore/plugin-harness';
+
 export type NavRoute =
+  | 'launcher'
+  | 'plugins'
+  | 'plugin'
   | 'dashboard'
   | 'pos'
   | 'orders'
@@ -138,8 +149,13 @@ export interface PluginRuntimeStatus {
     title_ar: string;
     description_ar: string;
     version: string;
-    vertical: string;
+    vertical: PluginVertical;
     requires: string[];
+    icon?: string;
+    availability?: PluginAvailability;
+    ui_slots?: readonly PluginUiSlotDescriptor[];
+    ui_schema?: PluginUiSchema;
+    client_entry?: string;
   };
   branch_id: string;
   is_enabled: boolean;
@@ -271,6 +287,7 @@ export interface BootstrapData {
   transfers: StockTransferRecord[];
   proposals: ProposalRecord[];
   setup_progress: SetupProgress;
+  catalog?: CatalogPluginItem[];
 }
 
 export interface OrderItemLine {

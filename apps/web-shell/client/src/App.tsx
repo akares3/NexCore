@@ -16,6 +16,7 @@ import {
   type ThemePreference,
 } from '@nexcore/ui';
 import { AppLayout } from './components/Layout';
+import { DynamicPluginView } from './components/DynamicPluginView';
 import { AwesomeBar, PluginErrorBoundary, ToastStack, type ToastMessage } from './components/UiPrimitives';
 import {
   apiGet,
@@ -26,6 +27,11 @@ import {
   setUnauthorizedHandler,
 } from './lib/api';
 import { formatEgp, translateErrorAr } from './lib/format';
+import {
+  getEnabledNavRoutes,
+  isBootstrapPluginEnabled,
+  isRouteEnabledForBootstrap,
+} from './lib/uxHelpers';
 import type {
   AuthUser,
   BootstrapData,
@@ -39,8 +45,10 @@ import { CatalogPage } from './pages/CatalogPage';
 import { CustomersPage } from './pages/CustomersPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { KdsPage } from './pages/KdsPage';
+import { LauncherPage } from './pages/LauncherPage';
 import { LoginScreen } from './pages/LoginScreen';
 import { OrdersPage } from './pages/OrdersPage';
+import { PluginsStorePage } from './pages/PluginsStorePage';
 import { PosPage } from './pages/PosPage';
 import { PurchasesPage } from './pages/PurchasesPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -71,7 +79,7 @@ const ACCOUNTING_TAB_AR: Record<string, string> = {
 
 function getInitialParsedRoute(): ParsedAppRoute {
   if (typeof window === 'undefined') {
-    return { route: 'dashboard' };
+    return { route: 'launcher' };
   }
   return parseAppUrl(window.location.pathname);
 }
@@ -279,11 +287,9 @@ export function App(): JSX.Element {
       if (currentUser) {
         setUser(currentUser);
         const currentPath =
-          typeof window !== 'undefined' ? window.location.pathname : '/dashboard';
+          typeof window !== 'undefined' ? window.location.pathname : '/';
         if (currentPath === '/' || currentPath === '') {
-          navigate(currentUser.role_code === 'cashier' ? 'pos' : 'dashboard', {
-            replace: true,
-          });
+          navigate('launcher', { replace: true });
         } else {
           setParsedRoute(parseAppUrl(currentPath));
         }
@@ -322,19 +328,25 @@ export function App(): JSX.Element {
     }
     setUser(null);
     setBootstrap(null);
-    navigate('dashboard', { replace: true });
+    navigate('launcher', { replace: true });
     await refreshLoginInfo();
   };
 
   const handleResetComplete = (_nextBootstrap: BootstrapData | null, message: string): void => {
     setUser(null);
     setBootstrap(null);
-    navigate('dashboard', { replace: true });
+    navigate('launcher', { replace: true });
     void refreshLoginInfo();
     notify('success', message);
   };
 
   const route = parsedRoute.route;
+  useEffect(() => {
+    if (!bootstrap) return;
+    if (!isRouteEnabledForBootstrap(bootstrap, route, parsedRoute.recordId)) {
+      navigate('launcher', { replace: true });
+    }
+  }, [bootstrap, route, parsedRoute.recordId, navigate]);
   const effectiveBreadcrumbLabel = useMemo(() => {
     if (recordLabel) return recordLabel;
     if (parsedRoute.route === 'settings' && parsedRoute.tab) {
@@ -354,31 +366,38 @@ export function App(): JSX.Element {
       user.role_code === 'manager' ||
       user.role_code === 'accountant';
 
-    const routeOrder: NavRoute[] = [
-      'dashboard',
-      'pos',
-      'orders',
-      'shifts',
-      'kds',
-      'catalog',
-      'stock',
-      'purchases',
-      'customers',
-      'accounting',
-      'settings',
-    ];
+    const routeOrder = getEnabledNavRoutes(bootstrap);
     for (const r of routeOrder) {
       items.push({
         id: `route:${r}`,
         category: 'route',
         title: ROUTE_LABELS_AR[r],
-        subtitle: `/${r}`,
+        subtitle: r === 'launcher' ? '/' : `/${r}`,
         keywords: [r, ROUTE_LABELS_AR[r]],
         onSelect: () => navigate(r),
       });
     }
 
-    if (canBackOffice) {
+    const externalEnabled = (bootstrap.catalog ?? []).filter(
+      (c) => c.is_external && c.is_installed && !c.is_removed && c.is_enabled,
+    );
+    for (const ext of externalEnabled) {
+      items.push({
+        id: `route:plugin:${ext.id}`,
+        category: 'route',
+        title: `${ext.title_ar} (${ext.brand_name})`,
+        subtitle: `/plugin/${ext.id}`,
+        keywords: [ext.id, ext.brand_name, ext.title_ar],
+        onSelect: () => navigate({ route: 'plugin', recordId: ext.id }, { recordLabel: ext.title_ar }),
+      });
+    }
+
+    const isStockEnabled = isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexstock');
+    const isBooksEnabled = isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexbooks');
+    const isCrmEnabled = isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexcrm');
+    const isCashEnabled = isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexcash');
+
+    if (canBackOffice && isStockEnabled) {
       items.push({
         id: 'action:new_purchase',
         category: 'action',
@@ -387,6 +406,8 @@ export function App(): JSX.Element {
         keywords: ['شراء', 'فاتورة', 'مورد', 'purchase'],
         onSelect: () => navigate('purchases', { quickAction: 'new_purchase' }),
       });
+    }
+    if (canBackOffice && isBooksEnabled) {
       items.push({
         id: 'action:new_journal',
         category: 'action',
@@ -397,14 +418,16 @@ export function App(): JSX.Element {
       });
     }
 
-    items.push({
-      id: 'action:new_customer',
-      category: 'action',
-      title: 'عميل جديد',
-      subtitle: 'تسجيل عميل جديد في NexCRM',
-      keywords: ['عميل', 'ولاء', 'customer', 'crm'],
-      onSelect: () => navigate('customers', { quickAction: 'new_customer' }),
-    });
+    if (isCrmEnabled) {
+      items.push({
+        id: 'action:new_customer',
+        category: 'action',
+        title: 'عميل جديد',
+        subtitle: 'تسجيل عميل جديد في NexCRM',
+        keywords: ['عميل', 'ولاء', 'customer', 'crm'],
+        onSelect: () => navigate('customers', { quickAction: 'new_customer' }),
+      });
+    }
 
     items.push({
       id: 'action:toggle_theme',
@@ -424,39 +447,45 @@ export function App(): JSX.Element {
       onSelect: () => handleChangeDensity(effectiveDensity === 'cozy' ? 'compact' : 'cozy'),
     });
 
-    for (const item of bootstrap.stock_matrix.items.slice(0, 80)) {
-      items.push({
-        id: `item:${item.item_id}`,
-        category: 'item',
-        title: item.name,
-        subtitle: `${item.sku}${item.barcode ? ` · ${item.barcode}` : ''} · ${formatEgp(item.sale_price_piasters)}`,
-        keywords: [item.sku, item.barcode ?? '', item.name],
-        badge: `${item.total_on_hand_base_units}`,
-        onSelect: () => navigate('catalog'),
-      });
+    if (isStockEnabled) {
+      for (const item of bootstrap.stock_matrix.items.slice(0, 80)) {
+        items.push({
+          id: `item:${item.item_id}`,
+          category: 'item',
+          title: item.name,
+          subtitle: `${item.sku}${item.barcode ? ` · ${item.barcode}` : ''} · ${formatEgp(item.sale_price_piasters)}`,
+          keywords: [item.sku, item.barcode ?? '', item.name],
+          badge: `${item.total_on_hand_base_units}`,
+          onSelect: () => navigate('catalog'),
+        });
+      }
     }
 
-    for (const cust of awesomeCustomers.slice(0, 50)) {
-      items.push({
-        id: `customer:${cust.id}`,
-        category: 'customer',
-        title: cust.name,
-        subtitle: `${cust.phone_display} (${cust.phone_last4})`,
-        keywords: [cust.name, cust.phone_last4, cust.phone_display],
-        badge: cust.is_vip ? 'VIP' : undefined,
-        onSelect: () => navigate({ route: 'customers', recordId: cust.id }, { recordLabel: cust.name }),
-      });
+    if (isCrmEnabled) {
+      for (const cust of awesomeCustomers.slice(0, 50)) {
+        items.push({
+          id: `customer:${cust.id}`,
+          category: 'customer',
+          title: cust.name,
+          subtitle: `${cust.phone_display} (${cust.phone_last4})`,
+          keywords: [cust.name, cust.phone_last4, cust.phone_display],
+          badge: cust.is_vip ? 'VIP' : undefined,
+          onSelect: () => navigate({ route: 'customers', recordId: cust.id }, { recordLabel: cust.name }),
+        });
+      }
     }
 
-    for (const ord of awesomeOrders.slice(0, 30)) {
-      items.push({
-        id: `order:${ord.id}`,
-        category: 'order',
-        title: ord.order_number,
-        subtitle: `${ord.customer_name ?? 'عميل عابر'} · ${formatEgp(ord.total_piasters)}`,
-        keywords: [ord.order_number, ord.customer_name ?? '', ord.customer_phone ?? ''],
-        onSelect: () => navigate({ route: 'orders', recordId: ord.id }, { recordLabel: ord.order_number }),
-      });
+    if (isCashEnabled) {
+      for (const ord of awesomeOrders.slice(0, 30)) {
+        items.push({
+          id: `order:${ord.id}`,
+          category: 'order',
+          title: ord.order_number,
+          subtitle: `${ord.customer_name ?? 'عميل عابر'} · ${formatEgp(ord.total_piasters)}`,
+          keywords: [ord.order_number, ord.customer_name ?? '', ord.customer_phone ?? ''],
+          onSelect: () => navigate({ route: 'orders', recordId: ord.id }, { recordLabel: ord.order_number }),
+        });
+      }
     }
 
     return items;
@@ -507,9 +536,7 @@ export function App(): JSX.Element {
             const currentPath =
               typeof window !== 'undefined' ? window.location.pathname : '/';
             if (currentPath === '/' || currentPath === '') {
-              navigate(loggedInUser.role_code === 'cashier' ? 'pos' : 'dashboard', {
-                replace: true,
-              });
+              navigate('launcher', { replace: true });
             } else {
               setParsedRoute(parseAppUrl(currentPath));
             }
@@ -576,6 +603,36 @@ export function App(): JSX.Element {
             void refreshBootstrap();
           }}
         >
+          {route === 'launcher' ? (
+            <LauncherPage
+              bootstrap={bootstrap}
+              user={user}
+              onNavigate={(target) => navigate(target)}
+              onRefresh={() => refreshBootstrap()}
+              notify={notify}
+            />
+          ) : null}
+
+          {route === 'plugins' ? (
+            <PluginsStorePage
+              bootstrap={bootstrap}
+              user={user}
+              onNavigate={(target) => navigate(target)}
+              onRefresh={() => refreshBootstrap()}
+              notify={notify}
+            />
+          ) : null}
+
+          {route === 'plugin' && isRouteEnabledForBootstrap(bootstrap, 'plugin', parsedRoute.recordId) ? (
+            <DynamicPluginView
+              pluginId={parsedRoute.recordId ?? ''}
+              bootstrap={bootstrap}
+              user={user}
+              onNavigate={(target) => navigate(target)}
+              notify={notify}
+            />
+          ) : null}
+
           {route === 'dashboard' ? (
             <DashboardPage
               bootstrap={bootstrap}
@@ -587,7 +644,7 @@ export function App(): JSX.Element {
             />
           ) : null}
 
-          {route === 'pos' ? (
+          {route === 'pos' && isRouteEnabledForBootstrap(bootstrap, 'pos') ? (
             <PosPage
               bootstrap={bootstrap}
               user={user}
@@ -597,7 +654,7 @@ export function App(): JSX.Element {
             />
           ) : null}
 
-          {route === 'orders' ? (
+          {route === 'orders' && isRouteEnabledForBootstrap(bootstrap, 'orders') ? (
             <OrdersPage
               bootstrap={bootstrap}
               user={user}
@@ -613,7 +670,7 @@ export function App(): JSX.Element {
             />
           ) : null}
 
-          {route === 'shifts' ? (
+          {route === 'shifts' && isRouteEnabledForBootstrap(bootstrap, 'shifts') ? (
             <ShiftsPage
               bootstrap={bootstrap}
               user={user}
@@ -622,7 +679,7 @@ export function App(): JSX.Element {
             />
           ) : null}
 
-          {route === 'kds' ? (
+          {route === 'kds' && isRouteEnabledForBootstrap(bootstrap, 'kds') ? (
             <KdsPage
               bootstrap={bootstrap}
               user={user}
@@ -631,7 +688,7 @@ export function App(): JSX.Element {
             />
           ) : null}
 
-          {route === 'catalog' ? (
+          {route === 'catalog' && isRouteEnabledForBootstrap(bootstrap, 'catalog') ? (
             <CatalogPage
               bootstrap={bootstrap}
               user={user}
@@ -640,7 +697,7 @@ export function App(): JSX.Element {
             />
           ) : null}
 
-          {route === 'stock' ? (
+          {route === 'stock' && isRouteEnabledForBootstrap(bootstrap, 'stock') ? (
             <StockPage
               bootstrap={bootstrap}
               user={user}
@@ -656,7 +713,7 @@ export function App(): JSX.Element {
             />
           ) : null}
 
-          {route === 'purchases' ? (
+          {route === 'purchases' && isRouteEnabledForBootstrap(bootstrap, 'purchases') ? (
             <PurchasesPage
               bootstrap={bootstrap}
               user={user}
@@ -673,7 +730,7 @@ export function App(): JSX.Element {
             />
           ) : null}
 
-          {route === 'customers' ? (
+          {route === 'customers' && isRouteEnabledForBootstrap(bootstrap, 'customers') ? (
             <CustomersPage
               bootstrap={bootstrap}
               user={user}
@@ -690,7 +747,7 @@ export function App(): JSX.Element {
             />
           ) : null}
 
-          {route === 'accounting' ? (
+          {route === 'accounting' && isRouteEnabledForBootstrap(bootstrap, 'accounting') ? (
             <AccountingPage
               bootstrap={bootstrap}
               user={user}
@@ -708,6 +765,7 @@ export function App(): JSX.Element {
               user={user}
               activeTab={parsedRoute.tab}
               onTabChange={(tab) => navigate({ route: 'settings', tab })}
+              onNavigate={(target) => navigate(target)}
               onRefresh={() => refreshBootstrap()}
               onResetComplete={handleResetComplete}
               notify={notify}

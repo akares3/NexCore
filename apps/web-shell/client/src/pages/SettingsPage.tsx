@@ -34,6 +34,7 @@ import type {
   AuthUser,
   BackupLogRecord,
   BootstrapData,
+  NavRoute,
   ProposalRecord,
   VerticalPreset,
 } from '../lib/types';
@@ -60,6 +61,7 @@ export function SettingsPage(props: {
   user: AuthUser;
   activeTab?: string;
   onTabChange?: (tab: SettingsTabId) => void;
+  onNavigate?: (route: NavRoute) => void;
   onRefresh: () => Promise<void>;
   onResetComplete: (nextBootstrap: BootstrapData | null, message: string) => void;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
@@ -100,8 +102,14 @@ export function SettingsPage(props: {
   const [staffPin, setStaffPin] = useState<string>('');
   const [staffBusy, setStaffBusy] = useState<boolean>(false);
 
-  // Plugins
+  // Plugins (gated by Developer PIN)
   const [pluginBusy, setPluginBusy] = useState<boolean>(false);
+  const [pendingPluginOp, setPendingPluginOp] = useState<
+    | { kind: 'preset'; preset: VerticalPreset }
+    | { kind: 'toggle'; pluginId: string; nextEnabled: boolean }
+    | null
+  >(null);
+  const [devPinInput, setDevPinInput] = useState<string>('');
 
   // Proposals
   const [pendingProposal, setPendingProposal] = useState<ProposalRecord | null>(null);
@@ -216,25 +224,12 @@ export function SettingsPage(props: {
     }
   };
 
-  const handleSwitchPreset = async (preset: VerticalPreset): Promise<void> => {
-    setPluginBusy(true);
-    try {
-      await apiPost('/api/plugins/preset', {
-        branch_id: activeBranchId,
-        preset,
-        actor_id: props.user.id,
-        device_id: activeDeviceId,
-      });
-      props.notify('success', 'تم تبديل وضع النشاط والـ Plugins حياً في هذا الفرع.');
-      await props.onRefresh();
-    } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
-    } finally {
-      setPluginBusy(false);
-    }
+  const handleSwitchPreset = (preset: VerticalPreset): void => {
+    setDevPinInput('');
+    setPendingPluginOp({ kind: 'preset', preset });
   };
 
-  const handleTogglePlugin = async (pluginId: string, nextEnabled: boolean): Promise<void> => {
+  const handleTogglePlugin = (pluginId: string, nextEnabled: boolean): void => {
     if (!nextEnabled) {
       const activeDependents = getActivePluginDependents(pluginId, props.bootstrap.plugins);
       if (activeDependents.length > 0) {
@@ -245,17 +240,40 @@ export function SettingsPage(props: {
         return;
       }
     }
+    setDevPinInput('');
+    setPendingPluginOp({ kind: 'toggle', pluginId, nextEnabled });
+  };
 
+  const handleConfirmPluginOp = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!pendingPluginOp || !devPinInput.trim()) return;
     setPluginBusy(true);
     try {
-      await apiPost('/api/plugins/toggle', {
-        branch_id: activeBranchId,
-        plugin_id: pluginId,
-        enabled: nextEnabled,
-        actor_id: props.user.id,
-        device_id: activeDeviceId,
-      });
-      props.notify('success', nextEnabled ? 'تم تفعيل الإضافة بنجاح.' : 'تم إيقاف الإضافة.');
+      if (pendingPluginOp.kind === 'preset') {
+        await apiPost('/api/plugins/preset', {
+          branch_id: activeBranchId,
+          preset: pendingPluginOp.preset,
+          developer_pin: devPinInput.trim(),
+          actor_id: props.user.id,
+          device_id: activeDeviceId,
+        });
+        props.notify('success', 'تم تبديل وضع النشاط والـ Plugins حياً في هذا الفرع.');
+      } else {
+        await apiPost('/api/plugins/toggle', {
+          branch_id: activeBranchId,
+          plugin_id: pendingPluginOp.pluginId,
+          enabled: pendingPluginOp.nextEnabled,
+          developer_pin: devPinInput.trim(),
+          actor_id: props.user.id,
+          device_id: activeDeviceId,
+        });
+        props.notify(
+          'success',
+          pendingPluginOp.nextEnabled ? 'تم تفعيل الإضافة بنجاح.' : 'تم إيقاف الإضافة.',
+        );
+      }
+      setPendingPluginOp(null);
+      setDevPinInput('');
       await props.onRefresh();
     } catch (err: unknown) {
       props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
@@ -591,7 +609,19 @@ export function SettingsPage(props: {
                   <code>PluginErrorBoundary</code>.
                 </p>
               </div>
-              <Badge tone="neutral">{props.bootstrap.ui_slots.length} فتحة واجهة نشطة</Badge>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="neutral">{props.bootstrap.ui_slots.length} فتحة واجهة نشطة</Badge>
+                {props.onNavigate ? (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => props.onNavigate?.('plugins')}
+                  >
+                    فتح متجر وكتالوج NexCore
+                  </Button>
+                ) : null}
+              </div>
             </div>
 
             <div className="grid gap-3 md:grid-cols-2">
@@ -1241,6 +1271,67 @@ export function SettingsPage(props: {
               loading={resetBusy}
             >
               {resetBusy ? 'جاري التنفيذ...' : 'تأكيد إعادة الضبط'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Developer PIN Confirmation Modal for Plugin Operations */}
+      <Modal
+        open={pendingPluginOp !== null}
+        title="تأكيد المطور — رقم PIN المطور"
+        onClose={() => {
+          if (!pluginBusy) {
+            setPendingPluginOp(null);
+            setDevPinInput('');
+          }
+        }}
+      >
+        <form
+          onSubmit={(e) => {
+            void handleConfirmPluginOp(e);
+          }}
+          className="space-y-4 text-xs"
+        >
+          <p className="leading-relaxed text-[var(--ink-secondary)]">
+            تغيير وضع النشاط أو تفعيل/تعطيل الإضافات يتطلب إدخال رقم <strong>Developer PIN</strong> الخاص بمطوري NexSolutions.
+          </p>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              الرقم السري للمطور (Developer PIN)
+            </label>
+            <input
+              type="password"
+              inputMode="numeric"
+              autoFocus
+              value={devPinInput}
+              onChange={(e) => setDevPinInput(e.target.value)}
+              placeholder="••••"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-center text-lg font-bold tracking-[0.35em] text-[var(--ink-primary)] tabular-nums"
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={pluginBusy}
+              onClick={() => {
+                setPendingPluginOp(null);
+                setDevPinInput('');
+              }}
+            >
+              إلغاء
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={pluginBusy || !devPinInput.trim()}
+              loading={pluginBusy}
+            >
+              {pluginBusy ? 'جاري التحقق...' : 'تأكيد وتنفيذ'}
             </Button>
           </div>
         </form>

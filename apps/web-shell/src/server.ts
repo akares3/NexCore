@@ -17,11 +17,13 @@ import type { StockTransferRecord } from '@nexcore/inventory';
 import {
   LocalDeveloperPinProvider,
   NexCorePluginHarness,
+  NexCorePluginManager,
   approveAndExecuteProposal,
   createDryRunProposal,
   listCustomerSummaries,
   listProposals,
   rejectProposal,
+  type ExternalPluginManifest,
   type PluginEntitlementProvider,
   type VerticalPresetName,
 } from '@nexcore/plugin-harness';
@@ -71,6 +73,8 @@ export interface WebShellServerOptions {
   enforceDeveloperPin?: boolean;
   developerPinProvider?: PluginEntitlementProvider;
   allowLegacyTestBypass?: boolean;
+  pluginsDir?: string;
+  pluginManager?: NexCorePluginManager;
 }
 
 export interface RunningWebShellServer {
@@ -336,6 +340,7 @@ function buildBootstrapState(
   db: DatabaseSync,
   harness: NexCorePluginHarness,
   requestedBranchId: string,
+  pluginManager?: NexCorePluginManager,
 ): Record<string, unknown> {
   const branchId = resolveEffectiveBranchId(db, requestedBranchId);
 
@@ -669,6 +674,7 @@ function buildBootstrapState(
     expense_categories: expenseCategories,
     accounts,
     plugins,
+    catalog: pluginManager ? pluginManager.listCatalogWithStatus(db, branchId) : [],
     ui_slots: uiSlots,
     active_preset: activePreset,
     transfers,
@@ -1634,6 +1640,18 @@ export async function startWebShellServer(
   const dbRef: { current: DatabaseSync } = { current: options.db };
   const sessionStore = options.sessionStore ?? new InMemorySessionStore();
   const harness = new NexCorePluginHarness();
+  const pluginsDir =
+    options.pluginsDir ??
+    (options.dbPath && options.dbPath !== ':memory:'
+      ? path.resolve(path.dirname(options.dbPath), 'plugins')
+      : path.join(os.tmpdir(), 'nexcore-plugins'));
+  const pluginManager =
+    options.pluginManager ??
+    new NexCorePluginManager({
+      pluginsDir,
+      harness,
+    });
+  pluginManager.loadAllInstalledToHarness();
   const entitlementProvider: PluginEntitlementProvider =
     options.developerPinProvider ??
     new LocalDeveloperPinProvider({
@@ -2007,7 +2025,7 @@ export async function startWebShellServer(
         const branchId = reqUrl.searchParams.get('branch_id') ?? defaultBranchId;
         sendJson(res, 200, {
           ok: true,
-          data: buildBootstrapState(db, harness, branchId),
+          data: buildBootstrapState(db, harness, branchId, pluginManager),
         });
         return;
       }
@@ -3167,6 +3185,237 @@ export async function startWebShellServer(
           plugins: harness.listPlugins(db, branchId),
           ui_slots: harness.getActiveUiSlots(db, branchId),
         });
+        return;
+      }
+
+      // 11b. Unified Plugin Catalog & External Plugin Lifecycle
+      if (method === 'GET' && pathname === '/api/plugins/catalog') {
+        const branchId = resolveEffectiveBranchId(
+          db,
+          reqUrl.searchParams.get('branch_id') ?? defaultBranchId,
+        );
+        const catalog = pluginManager.listCatalogWithStatus(db, branchId);
+        sendJson(res, 200, { ok: true, catalog });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/plugins/external/install') {
+        requireRole(session.roleCode, ['owner', 'manager']);
+        const body = await readJsonBody(req);
+        const branchId = resolveEffectiveBranchId(
+          db,
+          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+            ? body['branch_id'].trim()
+            : defaultBranchId,
+        );
+        if (enforceDeveloperPin) {
+          const developerPin =
+            typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
+          const entitlement = await entitlementProvider.verifyEntitlement({
+            branchId,
+            developerPin,
+            actorId: session.userId,
+            allowTestBypass: options.allowLegacyTestBypass,
+          });
+          if (!entitlement.allowed) {
+            sendJson(res, 403, {
+              ok: false,
+              error: entitlement.reason || 'DEVELOPER_PIN_REQUIRED',
+              message_ar: 'تثبيت الإضافات الخارجية يتطلب رقم PIN المطور الخاص بـ NexSolutions',
+              lockout_remaining_ms: entitlement.lockoutRemainingMs,
+            });
+            return;
+          }
+        }
+
+        const rawManifest = body['manifest'];
+        if (typeof rawManifest !== 'object' || rawManifest === null) {
+          sendJson(res, 400, { ok: false, error: 'manifest is required' });
+          return;
+        }
+        const files =
+          typeof body['files'] === 'object' && body['files'] !== null
+            ? (body['files'] as Record<string, string>)
+            : undefined;
+
+        const installed = pluginManager.installExternalPlugin(
+          rawManifest as ExternalPluginManifest,
+          { files, overwrite: true },
+        );
+        const catalog = pluginManager.listCatalogWithStatus(db, branchId);
+        sendJson(res, 200, {
+          ok: true,
+          installed: installed.manifest,
+          catalog,
+          ui_slots: harness.getActiveUiSlots(db, branchId),
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/plugins/external/uninstall') {
+        requireRole(session.roleCode, ['owner', 'manager']);
+        const body = await readJsonBody(req);
+        const branchId = resolveEffectiveBranchId(
+          db,
+          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+            ? body['branch_id'].trim()
+            : defaultBranchId,
+        );
+        const pluginId = typeof body['plugin_id'] === 'string' ? body['plugin_id'].trim() : '';
+        if (!pluginId) {
+          sendJson(res, 400, { ok: false, error: 'plugin_id is required' });
+          return;
+        }
+
+        if (enforceDeveloperPin) {
+          const developerPin =
+            typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
+          const entitlement = await entitlementProvider.verifyEntitlement({
+            branchId,
+            pluginId,
+            developerPin,
+            actorId: session.userId,
+            allowTestBypass: options.allowLegacyTestBypass,
+          });
+          if (!entitlement.allowed) {
+            sendJson(res, 403, {
+              ok: false,
+              error: entitlement.reason || 'DEVELOPER_PIN_REQUIRED',
+              message_ar: 'إلغاء تثبيت الإضافات يتطلب رقم PIN المطور الخاص بـ NexSolutions',
+              lockout_remaining_ms: entitlement.lockoutRemainingMs,
+            });
+            return;
+          }
+        }
+
+        const uninstalled = pluginManager.uninstallExternalPlugin(pluginId);
+        const catalog = pluginManager.listCatalogWithStatus(db, branchId);
+        sendJson(res, 200, {
+          ok: true,
+          uninstalled_path: uninstalled.removedPath,
+          plugin_id: pluginId,
+          catalog,
+          ui_slots: harness.getActiveUiSlots(db, branchId),
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/plugins/external/restore') {
+        requireRole(session.roleCode, ['owner', 'manager']);
+        const body = await readJsonBody(req);
+        const branchId = resolveEffectiveBranchId(
+          db,
+          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+            ? body['branch_id'].trim()
+            : defaultBranchId,
+        );
+        const pluginId = typeof body['plugin_id'] === 'string' ? body['plugin_id'].trim() : '';
+        if (!pluginId) {
+          sendJson(res, 400, { ok: false, error: 'plugin_id is required' });
+          return;
+        }
+
+        if (enforceDeveloperPin) {
+          const developerPin =
+            typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
+          const entitlement = await entitlementProvider.verifyEntitlement({
+            branchId,
+            pluginId,
+            developerPin,
+            actorId: session.userId,
+            allowTestBypass: options.allowLegacyTestBypass,
+          });
+          if (!entitlement.allowed) {
+            sendJson(res, 403, {
+              ok: false,
+              error: entitlement.reason || 'DEVELOPER_PIN_REQUIRED',
+              message_ar: 'استعادة الإضافات تتطلب رقم PIN المطور الخاص بـ NexSolutions',
+              lockout_remaining_ms: entitlement.lockoutRemainingMs,
+            });
+            return;
+          }
+        }
+
+        const restored = pluginManager.restoreExternalPlugin(pluginId);
+        const catalog = pluginManager.listCatalogWithStatus(db, branchId);
+        sendJson(res, 200, {
+          ok: true,
+          restored: restored.manifest,
+          plugin_id: pluginId,
+          catalog,
+          ui_slots: harness.getActiveUiSlots(db, branchId),
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname.startsWith('/api/plugins/external/') && pathname.endsWith('/store')) {
+        const parts = pathname.split('/');
+        const pluginId = parts[4];
+        if (!pluginId) {
+          sendJson(res, 400, { ok: false, error: 'plugin_id is required' });
+          return;
+        }
+        const storeKey = reqUrl.searchParams.get('key') ?? 'store';
+        const data = pluginManager.readPluginStore(pluginId, storeKey);
+        sendJson(res, 200, { ok: true, plugin_id: pluginId, store: data });
+        return;
+      }
+
+      if (method === 'POST' && pathname.startsWith('/api/plugins/external/') && pathname.endsWith('/store')) {
+        const parts = pathname.split('/');
+        const pluginId = parts[4];
+        if (!pluginId) {
+          sendJson(res, 400, { ok: false, error: 'plugin_id is required' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const storeKey = reqUrl.searchParams.get('key') ?? (typeof body['key'] === 'string' ? body['key'] : 'store');
+        const data = (typeof body['data'] === 'object' && body['data'] !== null ? body['data'] : body) as Record<string, unknown>;
+        pluginManager.writePluginStore(pluginId, data, storeKey);
+        sendJson(res, 200, { ok: true, plugin_id: pluginId, store: data });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/plugins/external/journal') {
+        requireRole(session.roleCode, ['owner', 'manager']);
+        const body = await readJsonBody(req);
+        const branchId = resolveEffectiveBranchId(
+          db,
+          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+            ? body['branch_id'].trim()
+            : defaultBranchId,
+        );
+        const actorId = session.userId;
+        const deviceId =
+          typeof body['device_id'] === 'string' && body['device_id'].trim()
+            ? body['device_id'].trim()
+            : resolveBranchDeviceId(db, branchId, defaultDeviceId);
+        const idempotencyKey =
+          typeof body['idempotency_key'] === 'string' && body['idempotency_key'].trim()
+            ? body['idempotency_key'].trim()
+            : `ext_je_${crypto.randomUUID()}`;
+
+        const postRes = executeRegisteredAction(
+          'accounting.journal.postFromPlugin',
+          {
+            branch_id: branchId,
+            plugin_id: body['plugin_id'],
+            description: body['description'],
+            lines: body['lines'],
+            entry_date: body['entry_date'],
+            period_id: body['period_id'],
+            reference_type: body['reference_type'],
+            reference_id: body['reference_id'],
+          },
+          {
+            db,
+            actorId,
+            actorType: 'user',
+            deviceId,
+            idempotencyKey,
+          },
+        );
+        sendJson(res, 200, { ok: true, data: postRes.data });
         return;
       }
 

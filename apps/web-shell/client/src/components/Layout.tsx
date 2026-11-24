@@ -7,15 +7,18 @@ import {
   Clock,
   FileText,
   LayoutDashboard,
+  LayoutGrid,
   LogOut,
   Menu,
   Monitor,
   Moon,
   Package,
+  Puzzle,
   Search,
   Settings,
   ShoppingBag,
   SlidersHorizontal,
+  Store,
   Sun,
   Truck,
   Users,
@@ -30,6 +33,7 @@ import {
   type ThemePreference,
 } from '@nexcore/ui';
 import type { AuthUser, BootstrapData, NavRoute } from '../lib/types';
+import { isBootstrapPluginEnabled } from '../lib/uxHelpers';
 import { Breadcrumbs } from './UiPrimitives';
 
 interface NavGroup {
@@ -37,6 +41,7 @@ interface NavGroup {
   items: Array<{
     key: string;
     route: NavRoute;
+    recordId?: string;
     label: string;
     icon: ReactNode;
     badge?: string | number;
@@ -107,6 +112,16 @@ export function AppLayout(props: {
   const customersSlot = slotByNavRoute.get('customers');
   const accountingSlot = slotByNavRoute.get('accounting');
 
+  const isCashEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexcash');
+  const isKitchenEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexkitchen');
+  const isStockEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexstock');
+  const isCrmEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexcrm');
+  const isBooksEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexbooks');
+
+  const externalPlugins = (props.bootstrap.catalog ?? []).filter(
+    (c) => c.is_external && c.is_installed && !c.is_removed && c.is_enabled,
+  );
+
   const pendingProposals = props.bootstrap.proposals.filter(
     (p) => p.status === 'pending_approval',
   ).length;
@@ -116,6 +131,12 @@ export function AppLayout(props: {
     {
       title: 'الرئيسية',
       items: [
+        {
+          key: 'launcher',
+          route: 'launcher',
+          label: 'شاشة التطبيقات (Launcher)',
+          icon: <LayoutGrid className="h-4 w-4" aria-hidden="true" />,
+        },
         {
           key: 'dashboard',
           route: 'dashboard',
@@ -132,14 +153,14 @@ export function AppLayout(props: {
           route: 'pos',
           label: posSlot ? `${posSlot.label_ar} (${posSlot.brand_name})` : 'الكاشير (NexCash)',
           icon: <ShoppingBag className="h-4 w-4" aria-hidden="true" />,
-          hidden: !posSlot,
+          hidden: !isCashEnabled,
         },
         {
           key: 'orders',
           route: 'orders',
           label: 'الفواتير والمرتجعات',
           icon: <FileText className="h-4 w-4" aria-hidden="true" />,
-          hidden: !posSlot,
+          hidden: !isCashEnabled,
         },
         {
           key: shiftsSlot?.slot_id ?? 'shifts',
@@ -147,14 +168,14 @@ export function AppLayout(props: {
           label: shiftsSlot ? `${shiftsSlot.label_ar} والتقفيل` : 'الورديات والتقفيل',
           icon: <Clock className="h-4 w-4" aria-hidden="true" />,
           badge: props.bootstrap.open_shift ? 'مفتوحة' : undefined,
-          hidden: !shiftsSlot,
+          hidden: !isCashEnabled,
         },
         {
           key: kdsSlot?.slot_id ?? 'kds',
           route: 'kds',
           label: kdsSlot ? kdsSlot.label_ar : 'شاشة المطبخ (KDS)',
           icon: <ChefHat className="h-4 w-4" aria-hidden="true" />,
-          hidden: !kdsSlot,
+          hidden: !isKitchenEnabled,
         },
       ],
     },
@@ -166,6 +187,7 @@ export function AppLayout(props: {
           route: 'catalog',
           label: 'المنتجات والتصنيفات',
           icon: <Package className="h-4 w-4" aria-hidden="true" />,
+          hidden: !isStockEnabled,
         },
         {
           key: stockSlot?.slot_id ?? 'stock',
@@ -173,13 +195,14 @@ export function AppLayout(props: {
           label: stockSlot ? stockSlot.label_ar : 'المخازن والتحويلات',
           icon: <Boxes className="h-4 w-4" aria-hidden="true" />,
           badge: inTransitCount > 0 ? inTransitCount : undefined,
-          hidden: !stockSlot,
+          hidden: !isStockEnabled,
         },
         {
           key: 'purchases',
           route: 'purchases',
           label: 'الموردين والمشتريات',
           icon: <Truck className="h-4 w-4" aria-hidden="true" />,
+          hidden: !isStockEnabled,
         },
       ],
     },
@@ -191,24 +214,44 @@ export function AppLayout(props: {
           route: 'customers',
           label: customersSlot ? `${customersSlot.label_ar} (${customersSlot.brand_name})` : 'العملاء والولاء',
           icon: <Users className="h-4 w-4" aria-hidden="true" />,
-          hidden: !customersSlot,
+          hidden: !isCrmEnabled,
         },
         {
           key: accountingSlot?.slot_id ?? 'accounting',
           route: 'accounting',
           label: accountingSlot ? `${accountingSlot.label_ar} (${accountingSlot.brand_name})` : 'المحاسبة والضرائب',
           icon: <BarChart3 className="h-4 w-4" aria-hidden="true" />,
-          hidden: !accountingSlot,
+          hidden: !isBooksEnabled,
         },
       ],
     },
+    ...(externalPlugins.length > 0
+      ? [
+          {
+            title: 'الإضافات القطاعية',
+            items: externalPlugins.map((ext) => ({
+              key: `plugin:${ext.id}`,
+              route: 'plugin' as const,
+              recordId: ext.id,
+              label: `${ext.title_ar} (${ext.brand_name})`,
+              icon: <Puzzle className="h-4 w-4" aria-hidden="true" />,
+            })),
+          },
+        ]
+      : []),
     {
       title: 'الإدارة والنظام',
       items: [
         {
+          key: 'plugins',
+          route: 'plugins',
+          label: 'متجر وكتالوج الإضافات',
+          icon: <Store className="h-4 w-4" aria-hidden="true" />,
+        },
+        {
           key: 'settings',
           route: 'settings',
-          label: 'الفروع والفريق والإضافات',
+          label: 'الفروع والفريق والنسخ الاحتياطي',
           icon: <Settings className="h-4 w-4" aria-hidden="true" />,
           badge: pendingProposals > 0 ? pendingProposals : undefined,
         },
@@ -217,6 +260,9 @@ export function AppLayout(props: {
   ];
 
   const routeTitles: Record<NavRoute, string> = {
+    launcher: 'شاشة التطبيقات الرئيسية — NexCore Business OS',
+    plugins: 'متجر وكتالوج الإضافات والتوسعات القطاعية',
+    plugin: 'تطبيق قطاعي متصل بالدفتر الموحد',
     dashboard: 'لوحة التحكم ومصدر البيانات',
     pos: 'نقطة البيع والكاشير — NexCash',
     orders: 'سجل الفواتير والمرتجعات',
@@ -244,8 +290,12 @@ export function AppLayout(props: {
     props.onChangeDensity(next);
   };
 
-  const handleSelectNav = (r: NavRoute): void => {
-    props.onNavigate(r);
+  const handleSelectNav = (r: NavRoute, recordId?: string): void => {
+    if (recordId) {
+      props.onNavigate({ route: r, recordId });
+    } else {
+      props.onNavigate(r);
+    }
     setMobileMenuOpen(false);
   };
 
@@ -286,12 +336,14 @@ export function AppLayout(props: {
               </div>
               <div className="space-y-0.5">
                 {visibleItems.map((item) => {
-                  const active = route === item.route;
+                  const active =
+                    route === item.route &&
+                    (!item.recordId || props.parsedRoute.recordId === item.recordId);
                   return (
                     <button
                       key={item.key}
                       type="button"
-                      onClick={() => handleSelectNav(item.route)}
+                      onClick={() => handleSelectNav(item.route, item.recordId)}
                       aria-current={active ? 'page' : undefined}
                       className={`flex min-h-[36px] w-full items-center justify-between gap-2 rounded-[var(--radius-control)] px-3 py-1.5 text-right text-sm font-medium transition-colors ${
                         active

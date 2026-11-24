@@ -1,4 +1,5 @@
 import type { BadgeTone, TimelineEntry } from '@nexcore/ui';
+import type { CatalogPluginItem, ExternalPluginManifest } from '@nexcore/plugin-harness';
 import type {
   AuthUser,
   BootstrapData,
@@ -197,4 +198,102 @@ export async function callKernelAction<T>(params: {
     reason: params.reason,
   });
   return json.result.data;
+}
+
+export async function fetchPluginCatalog(branchId?: string): Promise<CatalogPluginItem[]> {
+  const query = branchId ? `?branch_id=${encodeURIComponent(branchId)}` : '';
+  const json = await apiGet<{ ok: boolean; catalog: CatalogPluginItem[] }>(`/api/plugins/catalog${query}`);
+  return json.catalog;
+}
+
+export async function installExternalPluginApi(params: {
+  manifest: ExternalPluginManifest;
+  files?: Record<string, string>;
+  developerPin?: string;
+  branchId?: string;
+}): Promise<{ installed: ExternalPluginManifest; catalog: CatalogPluginItem[] }> {
+  return apiPost<{ ok: boolean; installed: ExternalPluginManifest; catalog: CatalogPluginItem[] }>(
+    '/api/plugins/external/install',
+    {
+      manifest: params.manifest,
+      files: params.files,
+      developer_pin: params.developerPin,
+      branch_id: params.branchId,
+    },
+  );
+}
+
+export async function uninstallExternalPluginApi(params: {
+  pluginId: string;
+  developerPin?: string;
+  branchId?: string;
+}): Promise<{ plugin_id: string; catalog: CatalogPluginItem[] }> {
+  return apiPost<{ ok: boolean; plugin_id: string; catalog: CatalogPluginItem[] }>(
+    '/api/plugins/external/uninstall',
+    {
+      plugin_id: params.pluginId,
+      developer_pin: params.developerPin,
+      branch_id: params.branchId,
+    },
+  );
+}
+
+export async function restoreExternalPluginApi(params: {
+  pluginId: string;
+  developerPin?: string;
+  branchId?: string;
+}): Promise<{ restored: ExternalPluginManifest; plugin_id: string; catalog: CatalogPluginItem[] }> {
+  return apiPost<{ ok: boolean; restored: ExternalPluginManifest; plugin_id: string; catalog: CatalogPluginItem[] }>(
+    '/api/plugins/external/restore',
+    {
+      plugin_id: params.pluginId,
+      developer_pin: params.developerPin,
+      branch_id: params.branchId,
+    },
+  );
+}
+
+export async function readPluginStoreApi(pluginId: string, key?: string): Promise<Record<string, unknown>> {
+  const query = key ? `?key=${encodeURIComponent(key)}` : '';
+  const json = await apiGet<{ ok: boolean; store: Record<string, unknown> }>(
+    `/api/plugins/external/${encodeURIComponent(pluginId)}/store${query}`,
+  );
+  return json.store;
+}
+
+export async function writePluginStoreApi(
+  pluginId: string,
+  data: Record<string, unknown>,
+  key?: string,
+): Promise<void> {
+  await apiPost<{ ok: boolean }>(
+    `/api/plugins/external/${encodeURIComponent(pluginId)}/store`,
+    { data, key },
+  );
+}
+
+export async function postPluginJournalApi(params: {
+  branchId: string;
+  pluginId: string;
+  description: string;
+  lines: Array<{
+    account_code?: string;
+    account_id?: string;
+    system_role?: string;
+    debit_piasters: number;
+    credit_piasters: number;
+    memo?: string | null;
+  }>;
+  entryDate?: string;
+  periodId?: string;
+}): Promise<unknown> {
+  const json = await apiPost<{ ok: boolean; data: unknown }>('/api/plugins/external/journal', {
+    branch_id: params.branchId,
+    plugin_id: params.pluginId,
+    description: params.description,
+    lines: params.lines,
+    entry_date: params.entryDate,
+    period_id: params.periodId,
+  });
+  return json.data;
 }

@@ -1,4 +1,7 @@
 export type AppRouteId =
+  | 'launcher'
+  | 'plugins'
+  | 'plugin'
   | 'dashboard'
   | 'pos'
   | 'orders'
@@ -25,6 +28,9 @@ export interface BreadcrumbItem {
 }
 
 export const ROUTE_LABELS_AR: Record<AppRouteId, string> = {
+  launcher: 'شاشة التطبيقات (Launcher)',
+  plugins: 'متجر وكتالوج الإضافات',
+  plugin: 'عرض الإضافة',
   dashboard: 'لوحة التحكم',
   pos: 'نقطة البيع (NexCash)',
   orders: 'الفواتير والمرتجعات',
@@ -39,6 +45,9 @@ export const ROUTE_LABELS_AR: Record<AppRouteId, string> = {
 };
 
 const ROUTE_SECTION_LABELS_AR: Record<AppRouteId, string | null> = {
+  launcher: null,
+  plugins: 'النظام',
+  plugin: 'الإضافات',
   dashboard: null,
   pos: 'المبيعات',
   orders: 'المبيعات',
@@ -69,6 +78,9 @@ const ACCOUNTING_TAB_LABELS_AR: Record<string, string> = {
 };
 
 const VALID_ROUTES: ReadonlySet<string> = new Set<AppRouteId>([
+  'launcher',
+  'plugins',
+  'plugin',
   'dashboard',
   'pos',
   'orders',
@@ -82,12 +94,17 @@ const VALID_ROUTES: ReadonlySet<string> = new Set<AppRouteId>([
   'settings',
 ]);
 
-const TAB_ROUTES: ReadonlySet<AppRouteId> = new Set<AppRouteId>(['settings', 'accounting']);
+const TAB_ROUTES: ReadonlySet<AppRouteId> = new Set<AppRouteId>([
+  'settings',
+  'accounting',
+  'plugins',
+]);
 const RECORD_ROUTES: ReadonlySet<AppRouteId> = new Set<AppRouteId>([
   'orders',
   'purchases',
   'customers',
   'stock',
+  'plugin',
 ]);
 
 function safeDecode(segment: string): string {
@@ -110,12 +127,12 @@ export function parseAppUrl(pathname: string): ParsedAppRoute {
     .filter((part) => part.length > 0);
 
   if (segments.length === 0) {
-    return { route: 'dashboard' };
+    return { route: 'launcher' };
   }
 
   const head = safeDecode(segments[0] ?? '').toLowerCase();
   if (!VALID_ROUTES.has(head)) {
-    return { route: 'dashboard' };
+    return { route: 'launcher' };
   }
 
   const route = head as AppRouteId;
@@ -137,6 +154,9 @@ export function parseAppUrl(pathname: string): ParsedAppRoute {
  * Builds a canonical History URL path from a ParsedAppRoute.
  */
 export function buildAppUrl(parsed: ParsedAppRoute): string {
+  if (parsed.route === 'launcher') {
+    return '/';
+  }
   if (TAB_ROUTES.has(parsed.route) && parsed.tab) {
     return `/${parsed.route}/${encodeURIComponent(parsed.tab)}`;
   }

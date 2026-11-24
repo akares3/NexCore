@@ -19,11 +19,11 @@
 - [x] Add & pass test `P9-T03`; run `pnpm typecheck && pnpm lint && pnpm lint:boundaries && pnpm test`.
 
 ## `WP 9.3` — `NexCore OS Launcher`, Plugin Store & `Schema-Driven UI`
-- [ ] Extend `packages/ui/src/router.ts` (`'launcher'` `/`, `'plugins'` `/plugins`, `'plugin'` `/plugin/:pluginId`, breadcrumbs & RTL labels).
-- [ ] Expose Store & External Plugin endpoints in `apps/web-shell/src/server.ts` and client API helpers (`apps/web-shell/client/src/lib/`).
-- [ ] Create `apps/web-shell/client/src/pages/LauncherPage.tsx`, `PluginsStorePage.tsx` (Installed + Full Catalog + `Developer PIN` prompt), and `apps/web-shell/client/src/components/DynamicPluginView.tsx` (inside `PluginErrorBoundary`).
-- [ ] Drive `Layout.tsx`, `App.tsx`, and `Ctrl+K` `AwesomeBar` strictly from enabled plugins (disabling `NexCash` removes `/pos` and `/shifts` from UI & navigation).
-- [ ] Add & pass test `P9-T04`; run `pnpm --filter @nexcore/web-shell build && pnpm typecheck && pnpm lint && pnpm test`.
+- [x] Extend `packages/ui/src/router.ts` (`'launcher'` `/`, `'plugins'` `/plugins`, `'plugin'` `/plugin/:pluginId`, breadcrumbs & RTL labels).
+- [x] Expose Store & External Plugin endpoints in `apps/web-shell/src/server.ts` and client API helpers (`apps/web-shell/client/src/lib/`).
+- [x] Create `apps/web-shell/client/src/pages/LauncherPage.tsx`, `PluginsStorePage.tsx` (Installed + Full Catalog + `Developer PIN` prompt), and `apps/web-shell/client/src/components/DynamicPluginView.tsx` (inside `PluginErrorBoundary`).
+- [x] Drive `Layout.tsx`, `App.tsx`, and `Ctrl+K` `AwesomeBar` strictly from enabled plugins (disabling `NexCash` removes `/pos` and `/shifts` from UI & navigation).
+- [x] Add & pass test `P9-T04`; run `pnpm --filter @nexcore/web-shell build && pnpm typecheck && pnpm lint && pnpm test`.
 
 ## `WP 9.4` — `NexPilot` Engine: Local CLI Scanner & `JSON-RPC 2.0` MCP (`ADR-015`)
 - [ ] Create `packages/nexpilot/` (`package.json`, `tsconfig.json`, `src/index.ts`, `src/provider-adapter.ts` with Phase 12 `local-trained-model` slot, Windows-safe `src/local-agent-scanner.ts` with sanitized subprocess env).

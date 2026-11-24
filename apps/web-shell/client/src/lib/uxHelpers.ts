@@ -1,10 +1,12 @@
 import type { BadgeTone, TimelineEntry } from '@nexcore/ui';
 import { formatEgp, formatNumber, ORDER_STATUS_AR } from './format.js';
 import type {
+  BootstrapData,
   CartItem,
   CustomerDirectoryRecord,
   CustomerOrderSummary,
   DocumentContextTimelineItem,
+  NavRoute,
   PluginRuntimeStatus,
 } from './types.js';
 
@@ -167,4 +169,86 @@ export function getActivePluginDependents(
       p.manifest.id !== pluginId &&
       p.manifest.requires.includes(pluginId),
   );
+}
+
+/**
+ * Checks whether a given plugin ID (or its legacy alias) is enabled in the current BootstrapData.
+ */
+export function isBootstrapPluginEnabled(
+  bootstrap: Pick<BootstrapData, 'plugins' | 'catalog' | 'ui_slots'>,
+  pluginId: string,
+): boolean {
+  const aliases: Record<string, readonly string[]> = {
+    'nexcore.plugin.nexcash': ['nexcore.plugin.nexcash', 'nexcore.plugin.pos'],
+    'nexcore.plugin.nexstock': ['nexcore.plugin.nexstock', 'nexcore.plugin.inventory'],
+  };
+  const candidates = aliases[pluginId] ?? [pluginId];
+
+  const foundPlugin = bootstrap.plugins.find((p) => candidates.includes(p.manifest.id));
+  if (foundPlugin) {
+    return foundPlugin.is_enabled;
+  }
+
+  const foundCatalog = bootstrap.catalog?.find((c) => candidates.includes(c.id));
+  if (foundCatalog) {
+    return foundCatalog.is_installed && !foundCatalog.is_removed && foundCatalog.is_enabled;
+  }
+
+  return false;
+}
+
+/**
+ * Pure Business OS route gate driven strictly by enabled plugins.
+ * Disabling e.g. NexCash immediately hides and blocks /pos, /orders, and /shifts.
+ */
+export function isRouteEnabledForBootstrap(
+  bootstrap: Pick<BootstrapData, 'plugins' | 'catalog' | 'ui_slots'>,
+  route: NavRoute,
+  recordId?: string,
+): boolean {
+  switch (route) {
+    case 'launcher':
+    case 'plugins':
+    case 'dashboard':
+    case 'settings':
+      return true;
+    case 'pos':
+    case 'orders':
+    case 'shifts':
+      return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexcash');
+    case 'kds':
+      return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexkitchen');
+    case 'catalog':
+    case 'stock':
+    case 'purchases':
+      return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexstock');
+    case 'customers':
+      return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexcrm');
+    case 'accounting':
+      return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexbooks');
+    case 'plugin':
+      if (!recordId) return false;
+      return isBootstrapPluginEnabled(bootstrap, recordId);
+  }
+}
+
+export function getEnabledNavRoutes(
+  bootstrap: Pick<BootstrapData, 'plugins' | 'catalog' | 'ui_slots'>,
+): NavRoute[] {
+  const allRoutes: NavRoute[] = [
+    'launcher',
+    'dashboard',
+    'pos',
+    'orders',
+    'shifts',
+    'kds',
+    'catalog',
+    'stock',
+    'purchases',
+    'customers',
+    'accounting',
+    'plugins',
+    'settings',
+  ];
+  return allRoutes.filter((r) => isRouteEnabledForBootstrap(bootstrap, r));
 }
