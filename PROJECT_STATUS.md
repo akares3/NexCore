@@ -9,7 +9,7 @@
 
 - **آخر مرحلة موقّعة ومختومة رسمياً:** **`phase-8-accepted`** (التاجات المختومة والمتسلسلة: `phase-0-accepted` → `phase-8-accepted`).
 - **آخر كوميت ممهور للمرحلة 8:** `88c6dfa` (تقرير المراجع المستقل + توقيع `antigravity-reviewer` على `signoff.json`).
-- **المرحلة الحالية النشطة التالية:** **`Phase 9` — محرك الذكاء الاصطناعي السيادي `NexPilot` (`t3code` CLI + `codegraph` MCP + `ponytail` Skills + Universal PIN Gate)**، تليها `Phase 10 → Phase 12`.
+- **المرحلة الحالية النشطة التالية:** **`Phase 9` — نظام تشغيل البيزنس `NexCore Business OS` (شاشة `Launcher` + متجر الإضافات + قفل المطور `Developer PIN` + مدير الإضافات الدائم بنمط `deepseek-harness` + فك ربط الكاشير) + محرك `NexPilot` (`t3code` + `codegraph` MCP + `ponytail` Skills + استوديو توليد الإضافات للمطور `ADR-020`)**، تليها `Phase 10 → Phase 12`.
 - **قاعدة الحماية المطلقة:** المراحل المختومة **`Phase 0 → Phase 8`** محمية ولا يجوز تعديل كودها أو توقيعاتها؛ أي توسعة مستقبلية للجداول في `Phase 12` (`v2.6`) تكون بترقيات إضافية أمامية فقط (`Forward-Only Additive Migrations`) بدون المساس بـ **61 جدول** و**16 Trigger**.
 
 ---
@@ -35,25 +35,26 @@
 
 1. **`Phase 8` — حزمة التصميم الموحدة `packages/ui` (`Espresso-Fiori`) + واجهة `NexCRM` المبسطة (`Twenty`-inspired):**
    - ✅ **تم إغلاقها وتوقيعها رسمياً (`phase-8-accepted`):** هوية هادئة وموحدة للـ 3 تطبيقات + وضع ليلي تلقائي WCAG 2.2 AA + كثافة `Cozy`/`Compact` + `Ctrl+K` Awesome Bar + `URL Routing` + شاشة مستند بـ `Connections & Timeline` + اختصارات الكاشير `F2/F4/F9/Esc` + فلاتر عملاء ذكية وكارت Timeline خفيف (بدون تعقيد B2B Deals/Pipelines).
-2. **`Phase 9` (المرحلة الحالية النشطة) — `NexPilot` المتكامل (`ADR-015`):**
-   - كشف وتشغيل أدوات CLI على جهاز العميل (`t3code` MIT) + سيرفر MCP قياسي `JSON-RPC 2.0` (`codegraph` MIT) + ربط بضغطة زر مع حزمة `Skills` (`ponytail` MIT) + `Strict Universal PIN Gate`.
+2. **`Phase 9` (المرحلة الحالية النشطة) — `NexCore Business OS` + `NexPilot` المتكامل (`ADR-015`, `ADR-020`):**
+   - تحويل الواجهة إلى شاشة `NexCore` الرئيسية (`OS App Launcher`) + متجر وكتالوج الإضافات + قفل المطور `Developer PIN` (القابل للترقية) + فك ربط `NexCRM` عن الكاشير + مدير الإضافات الدائم بنمط `deepseek-harness` مع الجسر المالي الموحد + كشف وتشغيل أدوات CLI على جهاز العميل (`t3code` MIT) + سيرفر MCP قياسي `JSON-RPC 2.0` (`codegraph` MIT) + ربط بضغطة زر مع حزمة `Skills` (`ponytail` MIT) + `Strict Universal PIN Gate` + استوديو المطور الهجين لتوليد الإضافات (`Creator Action Card`).
 3. **`Phase 10` — قدرات وتقارير `ERPNext Layer A` + `NexPulse /pulse` + `Verify & Restore` (`ADR-017`):**
    - إظهار شاشات الوصفات والطاولات وعهدة الطيارين والقيود اليدوية، `Ledger Preview` قبل الحفظ، تقارير `Balance Sheet` / `GL Detail` / `AR-AP Aging` / `Gross Profit` / `Stock-vs-GL Parity`، وتفعيل `/pulse` وفحص/استرجاع الباك أب.
 4. **`Phase 11` — تطبيق Windows دبل كليك + الطابعة الحرارية + `Supabase` (`ADR-014`):**
    - غلاف `Electron` إنتاجي لـ Windows + طباعة حرارية `TCP 9100` و`USB Windows Spooler` + إعدادات `Supabase` الإنتاجية.
-5. **`Phase 12` — ما بعد الإطلاق (`v2.6 Layer B` + تنقيح الداخليات + `minimind`):**
-   - مراجعة وتصليح داخليات السيستم وملاحظات المؤسس، ترقية النواة الإضافية (`Draft/Submit`, `PO/GRN`, `FEFO`, `Coupons`, `Light HR`, `ETA`), وتدريب/ربط النموذج الأوفلاين بمرجع `minimind`.
+5. **`Phase 12` — ما بعد الإطلاق (الإضافات القطاعية + ترقية الترخيص + `v2.6 Layer B` + `minimind`):**
+   - بناء أول الإضافات القطاعية الكاملة (`NexCustody` للعهد والخزائن بمرجعية `D:\Brave Downloads\TheBridgeACC`، `NexContracting` للمقاولات، `NexFurniture` للموبيليا)، ترقية بوابة المطور إلى التشفير المرتبط ببصمة الجهاز والتفعيل عن بُعد، مراجعة وتصليح داخليات السيستم وملاحظات المؤسس، ترقية النواة الإضافية (`Draft/Submit`, `PO/GRN`, `FEFO`, `Coupons`, `Light HR`, `ETA`), وتدريب/ربط النموذج الأوفلاين بمرجع `minimind`.
 
 ---
 
 ## 4. ترتيب القراءة لأي محادثة AI جديدة (`Cold-Start Protocol`)
 
 عند فتح شات جديد في هذا المجلد، التزم بالترتيب التالي قبل اقتراح أي تعديل:
-1. [`AGENTS.md`](./AGENTS.md) — الدستور الأعلى (قاعدة مخاطبة المؤسس بالمصري، القيود المعمارية، وحوكمة Swarm).
-2. `PROJECT_STATUS.md` *(هذا الملف)* — الوضع الحالي والتاجات المختومة.
-3. [`openspec/config.yaml`](./openspec/config.yaml) و[`openspec/specs/`](./openspec/specs) — المواصفات الحية للمنتج (`Spec-Driven Development`).
-4. [`docs/PROCESS.md`](./docs/PROCESS.md) — دورة التخطيط ← البناء ← المراجعة المستقلة ← الختم التشفيري داخل **Antigravity Swarm** (`Neon + Hydrogen` فقط).
-5. [`docs/00-INDEX.md`](./docs/00-INDEX.md) و[`docs/nexcore-map.html`](./docs/nexcore-map.html) — الفهرس والخريطة المعرفية البصرية الأوفلاين.
+1. [`OWNER_VISION.md`](./OWNER_VISION.md) — البوصلة الحية لرؤية المؤسس (`NexCore Business OS`) وقواعد عدم الانحراف وتحديث سجل الرؤية.
+2. [`AGENTS.md`](./AGENTS.md) — الدستور الأعلى (قاعدة مخاطبة المؤسس بالمصري، القيود المعمارية، وحوكمة Swarm).
+3. `PROJECT_STATUS.md` *(هذا الملف)* — الوضع الحالي والتاجات المختومة.
+4. [`openspec/config.yaml`](./openspec/config.yaml) و[`openspec/specs/`](./openspec/specs) — المواصفات الحية للمنتج (`Spec-Driven Development`).
+5. [`docs/PROCESS.md`](./docs/PROCESS.md) — دورة التخطيط ← البناء ← المراجعة المستقلة ← الختم التشفيري داخل **Antigravity Swarm** (`Neon + Hydrogen` فقط).
+6. [`docs/00-INDEX.md`](./docs/00-INDEX.md) و[`docs/nexcore-map.html`](./docs/nexcore-map.html) — الفهرس والخريطة المعرفية البصرية الأوفلاين.
 
 ---
 
@@ -61,7 +62,9 @@
 
 ```text
 NexCore/
+├── OWNER_VISION.md            ← البوصلة الحية لرؤية المؤسس (Business OS + سجل التغييرات)
 ├── AGENTS.md                  ← الدستور الأعلى وقواعد التواصل مع المؤسس
+├── README.md                  ← بوابة سريعة وأوامر أساسية (بما فيها docs:sync / docs:check)
 ├── PROJECT_STATUS.md          ← نقطة الدخول الفورية وحالة المشروع الحالية
 ├── THIRD_PARTY_NOTICES.md     ← التوثيق القانوني لتراخيص MIT / Apache-2.0 / GPLv3 / AGPLv3
 ├── nexcore_master_plan_v2.5.md ← المرجع الأساسي للـ 61 جدول و16 Trigger

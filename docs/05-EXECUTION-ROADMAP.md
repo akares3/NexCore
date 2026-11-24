@@ -4,14 +4,22 @@
 
 ---
 
-## ✅ المراحل المنجزة والمختومة رسمياً (`phase-0-accepted` … `phase-7-accepted`)
+> **البوصلة الحاكمة:** كل مرحلة تُراجَع أولاً على [`OWNER_VISION.md`](../OWNER_VISION.md) (نظام تشغيل بيزنس `Everything-is-a-Plugin` — مش كاشير فقط).
+
+---
+
+## ✅ المراحل المنجزة والمختومة رسمياً (`phase-0-accepted` … `phase-8-accepted`)
 
 - **Phases 0–6:** قاعدة البيانات الـ **61 جدول + 16 SQLite Triggers**، أمان `Argon2id` والـ **7 أدوار و66 صلاحية**، النسخ الاحتياطي المشفر `AES-256-GCM`، المخازن والمشتريات والريسبي بالملي-قرش، المحاسبة الـ 35 حساب وضريبة الـ 5 خطوات وتصدير `XLSX/CSV`، محرك الـ POS والـ KDS وعهدة الـ COD والتقفيل الأعمى (`P95 ~ 21ms`)، `LAN Hub + PrintWorker`، ومحرك السحابة `sync_outbox` + `Owner Mobile PWA` بـ **0 قرش فرق**. *(محفوظة بتاجاتها بدون تعديل).*
 - **Phase 7 (`phase-7-accepted` على الكوميت `8c0cb83` عبر `antigravity-reviewer`):** إغلاق حوكمة `Antigravity Swarm` + `OpenSpec` + `Understand-Anything`، جلسات `HttpOnly` محمية وRBAC صارم و`Blind Close` و`Owner-PIN Reset` ومنع تزوير `override_by_user_id`/`approved_by`، إصلاح خصم الوصفات وإضافات الأسعار وذرّية المشتريات وقيد عجز التحويل وبقاء وضع `Day-1 Blank Company`، وترقية `Everything-is-a-Plugin` (`deepseek-harness`) + `React ErrorBoundary` ([phase-7-plan.md](./phases/phase-7-plan.md) · [phase-7-review.md](./reviews/phase-7-review.md) · [ADR-018](./adr/ADR-018-phase7-harness-security-and-webshell.md)).
 
 ---
 
-## 🎨 Phase 8 — حزمة التصميم والواجهة الموحّدة `packages/ui` (`NexCore Espresso-Fiori` + `NexCRM Twenty UX` — *(المرحلة النشطة القادمة)*)
+- **Phase 8 (`phase-8-accepted` على الكوميت `88c6dfa` عبر `antigravity-reviewer`):** ✅ مختومة — حزمة `packages/ui` (`Espresso-Fiori`) + `NexCRM` الخفيف ([phase-8-plan.md](./phases/phase-8-plan.md) · [phase-8-review.md](./reviews/phase-8-review.md) · [ADR-019](./adr/ADR-019-phase8-ui-package-and-nexcrm-ux.md)).
+
+---
+
+## 🎨 Phase 8 (مُنجزة ✅) — حزمة التصميم والواجهة الموحّدة `packages/ui` (`NexCore Espresso-Fiori` + `NexCRM Twenty UX`)
 
 *بناء الواجهة الموحدة مرة واحدة لكل التطبيقات قبل إضافة شاشات `NexPilot` و`ERPNext Layer A` و`NexPulse`:*
 - **حزمة `packages/ui` مشتركة ([ADR-016](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-016-espresso-fiori-design-system-and-ux.md)):** توكنات `Frappe Espresso` الفاتحة الهادئة (`#f8f8f8` / `#ffffff` / `#171717` / ألوان حالات باستيل فقط) + وضع ليلي تلقائي `[data-theme="dark"]` (`SAP Horizon WCAG 2.2 AA`) + خط `Cairo` للعربي مع `tabular-nums`.
@@ -20,11 +28,21 @@
 
 ---
 
-## 🤖 Phase 9 — `NexPilot` المتكامل ([ADR-015](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-015-nexpilot-agent-harness-mcp-and-skills.md) — كود `t3code` + `codegraph` + `ponytail`)
+## 🤖 Phase 9 (*المرحلة النشطة الحالية*) — `NexCore Business OS` + `NexPilot` ([phase-9-plan.md](./phases/phase-9-plan.md) · [ADR-015](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-015-nexpilot-agent-harness-mcp-and-skills.md) · ADR-020 *(يُكتب في WP 9.6)*)
 
+**الجزء الأول — نظام تشغيل البيزنس (`WP 9.1 → 9.3`):**
+- شاشة **`NexCore Launcher`** (أيقونات الإضافات المفعّلة فقط) + **متجر وكتالوج الإضافات** (يعرض القطاعية القادمة: `NexCustody` العهد والخزائن بمرجعية `TheBridgeACC`، `NexContracting` المقاولات، `NexFurniture` الموبيليا كـ «متاح قريباً»).
+- فك ربط `NexCRM` عن `NexCash`، وإخفاء أي إضافة معطّلة كلياً من الواجهة و`Ctrl+K`.
+- **`Developer PIN Gate`** سري منفصل عن `Owner PIN` خلف بوابة `PluginEntitlementProvider` قابلة للترقية (كود تفعيل مرتبط بالجهاز / تفعيل عن بُعد في `Phase 12`).
+- **مدير إضافات دائم** (`Install / Undo / Restore` من `<NEXCORE_HOME>/plugins/`) بنمط `deepseek-harness` + **جسر القيد المالي الموحد** `accounting.journal.postFromPlugin` + واجهة هجينة `Schema-Driven UI` مع فتحة `client_entry` لـ `Phase 12`.
+
+**الجزء الثاني — `NexPilot` (`WP 9.4 → 9.5`):**
 - **محرك `packages/nexpilot` (Pure TypeScript MIT بدون `effect-ts`):** تكييف كود **`t3code`** لفك Windows `.cmd` shims واكتشاف وتشغيل CLI Agents الجهاز (`Claude Code`, `Codex`, `Gemini CLI`, `OpenCode`, `Antigravity`, `Ollama`) باشتراكات العميل الحالية وإنهاء نظيف لـ `processGroup` + فتحة `NexPilotProvider` Seam.
 - **سيرفر MCP قياسي (`JSON-RPC 2.0` عبر `stdio` وHTTP):** مكيّف من **`codegraph`** (`StdioTransport` + watchdogs) يكشف أدوات القراءة + `nexpilot.proposal.create/list` مع **توكنات مقيدة بنطاق الفروع** و**Strict Universal PIN Gate**.
-- **الربط بضغطة زر + حزمة `Skills`:** تكييف محرك **`codegraph/src/installer/targets/*`** وهياكل **`ponytail`** لتقديم زرار **«ربط تلقائي / فصل»** داخل شاشة `NexPilot` (ياخد Backup ← يثبّت حزمة `nexcore-erp` Skills ← يصدر Token ← يسجّل MCP في 15+ أداة بدون لمس JSON) ← بوابة **`phase-9-accepted`**.
+- **الربط بضغطة زر + حزمة `Skills`:** تكييف محرك **`codegraph/src/installer/targets/*`** وهياكل **`ponytail`** لتقديم زرار **«ربط تلقائي / فصل»** داخل شاشة `NexPilot` (ياخد Backup ← يثبّت حزمة `nexcore-erp` Skills ← يصدر Token ← يسجّل MCP في 15+ أداة بدون لمس JSON).
+- **استوديو المطور (`Dynamic Plugin Creator` — مقفول بـ `Developer PIN`):** بطاقة إنشاء بلجن (`Create / Undo / Restore`) بنمط `creation-recommendations` من `deepseek-harness`.
+
+**الإغلاق (`WP 9.6`):** `ADR-020` + رسم أوفلاين + `acceptance/phase-9/run` + `pnpm docs:check` ← بوابة **`phase-9-accepted`**.
 
 ---
 
@@ -45,8 +63,10 @@
 
 ---
 
-## 🔧 Phase 12 — ما بعد الإطلاق (`v2.6 Layer B` + تنقيح الداخليات + `minimind`)
+## 🔧 Phase 12 — ما بعد الإطلاق (إضافات قطاعية + ترقية الترخيص + `v2.6 Layer B` + `minimind`)
 
+- **أول الإضافات القطاعية الكاملة:** `NexCustody` (عهد وخزائن وتسويات موردين — مرجع `D:\Brave Downloads\TheBridgeACC`)، `NexContracting` (مشاريع/مستخلصات/مقاولي باطن)، `NexFurniture` (خامات/أوامر تشغيل/تسليمات) — كلها تصب في الدفتر الموحد.
+- **ترقية بوابة المطور:** من `Developer PIN` المحلي إلى كود تفعيل مشفر مرتبط ببصمة الجهاز (`Ed25519 + Machine ID`) و/أو تفعيل عن بُعد، وتحميل شاشات React مخصصة عبر `client_entry`.
 - **جولة مراجعة وتصليح داخليات السيستم وملاحظات المؤسس** على المنتج المتكامل (واختبارات `e2e` المسجّلة).
 - **ترقية النواة الإضافية (`v2.6 Layer B` — Additive Forward-Only Migrations):** دورة `Draft → Submitted → Cancelled / Amend`، دورة المشتريات الكاملة (`MR → PO → GRN → Invoice` + 3-Way Matching + `Reorder Rules` + `Landed Cost`)، تتبع `Batch/Expiry FEFO`، الوصفات الفرعية للمطبخ المركزي، العروض والكوبونات ودفتر الولاء، `Period Closing Voucher` + `Cost Centers` + `Cash Flow` + تسوية البنك، جداول SQL حقيقية للتحويلات والمقترحات، `Light HR` + أدوار مخصصة + `Multi-UOM` + `ETA e-Receipt`.
 - **تدريب وربط النموذج الأوفلاين المخصص لـ `NexCore`** بمرجع **`minimind`** داخل فتحة `NexPilotProvider` Seam ← بوابة **`phase-12-accepted`**.

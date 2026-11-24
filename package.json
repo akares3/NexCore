@@ -10,6 +10,8 @@
     "build": "turbo run build",
     "verify": "pnpm typecheck && pnpm lint && pnpm test && pnpm build",
     "lint:boundaries": "node scripts/lint-plugin-boundaries.mjs",
+    "docs:sync": "node scripts/sync-and-check-docs.mjs sync",
+    "docs:check": "node scripts/sync-and-check-docs.mjs check",
     "db:migrate": "node packages/database/dist/migrate.js",
     "db:rollback": "node packages/database/dist/rollback.js",
     "bench:pos": "node packages/core/dist/bench-pos.js",

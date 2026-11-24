@@ -1,6 +1,6 @@
 # مصفوفة المقارنة والتحليل المعماري مع ERPNext و Twenty و SAP Design System و Odoo
 
-> **الغرض من الوثيقة:** توثيق نتائج الفحص المعماري لمستودع **ERPNext** (`D:\Brave Downloads\Gits\erpnext`)، ومستودع **Twenty CRM** (`D:\Brave Downloads\Gits\twenty` — مرجع UX خفيف للعملاء بدون نسخ AGPLv3)، وبوابة **SAP Design System (Fiori / Horizon)** وموديولات **Odoo Restaurant/ERP**، ومقارنتها بنظام **NexCore** (**61 جدول**، **16 Trigger**، **81+ Action**، موقّع حتى **`phase-7-accepted`**) لتحديد ما ندمجه الآن، وما نؤجله لـ `v2.6`، وما نرفضه للحفاظ على خفة وسرعة النظام.
+> **الغرض من الوثيقة:** توثيق نتائج الفحص المعماري لمستودع **ERPNext** (`D:\Brave Downloads\Gits\erpnext`)، ومستودع **Twenty CRM** (`D:\Brave Downloads\Gits\twenty` — مرجع UX خفيف للعملاء بدون نسخ AGPLv3)، وبوابة **SAP Design System (Fiori / Horizon)** وموديولات **Odoo Restaurant/ERP**، ومقارنتها بنظام **NexCore** (**61 جدول**، **16 Trigger**، **81+ Action**، موقّع حتى **`phase-8-accepted`**) لتحديد ما ندمجه الآن، وما نؤجله لـ `v2.6`، وما نرفضه للحفاظ على خفة وسرعة النظام.
 >
 > *(ملاحظة تقنية: كل قرارات المقارنة استُخرجت مباشرة من الكود المفتوح المصدر بقاعدة Clean-Room 100% بدون أي نسخ مباشر من رخص GPLv3 أو AGPLv3.)*
 

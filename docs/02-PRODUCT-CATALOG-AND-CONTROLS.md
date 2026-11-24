@@ -1,6 +1,6 @@
 # كتالوج القدرات، التكامل التلقائي، ومصفوفة التحكم والرقابة
 
-> **مبدأ الشفافية الكاملة:** الوثيقة دي بتوضح بالظبط (1) إزاي كل الموديولات بتسمّع في بعض أوتوماتيك بدون أي فجوات، (2) إيه اللي **موقّع رسمياً اليوم (`Phase 0–7`)** vs **خريطة `Phase 8 → Phase 12` المرجعية على مسطرة `ERPNext`**.
+> **مبدأ الشفافية الكاملة:** الوثيقة دي بتوضح بالظبط (1) إزاي كل الموديولات بتسمّع في بعض أوتوماتيك بدون أي فجوات، (2) إيه اللي **موقّع رسمياً اليوم (`Phase 0–8`)** vs **خريطة `Phase 9 → Phase 12` المرجعية على مسطرة `ERPNext`**.
 
 ---
 
@@ -38,19 +38,20 @@ flowchart LR
 
 ---
 
-## 2. حالة الجاهزية الصادقة: الموقّع رسمياً (`Phase 0–7`) vs المخطط (`Phase 8 → 12`)
+## 2. حالة الجاهزية الصادقة: الموقّع رسمياً (`Phase 0–8`) vs المخطط (`Phase 9 → 12`)
 
-### ✅ موقّع ومختوم رسمياً (`phase-0-accepted` … `phase-7-accepted`)
+### ✅ موقّع ومختوم رسمياً (`phase-0-accepted` … `phase-8-accepted`)
+- **`Phase 8` (`phase-8-accepted` — `88c6dfa`):** هوية `Espresso-Fiori` في `packages/ui` + `Ctrl+K` + `URL Routing` + `DataTable/FilterBar` + `Connections & Timeline` + فلاتر `NexCRM` الذكية + اختصارات الكاشير ([phase-8-review.md](./reviews/phase-8-review.md)).
 - **قاعدة البيانات والحماية:** 61 جدول SQLite (WAL + `PRAGMA foreign_keys = ON`) + **16 Trigger** تمنع التعديل أو الحذف في القيود المحاسبية وحركات المخزون والسياسات الضريبية.
 - **الأمان والصلاحيات:** تشفير `Argon2id` لأرقام الـ PIN، قفل تدريجي بعد المحاولات الخاطئة (`5 / 10 / 15`)، **7 أدوار** و**66 صلاحية**، جلسات **`HttpOnly` صارمة + RBAC حقيقي** على `0.0.0.0` (عزل `Blind Close`، حماية `/api/system/reset` بـ Owner PIN، إزالة `user_owner_default`، ومنع تخطي/تزوير `override_by_user_id` و`approved_by`)، وسجل رقابة (`audit_logs`) غير قابل للمسح.
 - **المالية والمخزون والإضافات (`Phase 7` المختومة بتقرير [phase-7-review.md](./reviews/phase-7-review.md)):** تعديل سعر أصناف بإضافات بدون ضرب مضاعف، حماية البيع تحت التكلفة لأصناف الوصفات وصافي السعر قبل الضريبة، ذرّية المشتريات والسداد مع قيد الـ GL، قيد عجز التحويل بين الفروع، حفظ وضع `Day-1 Blank Company` بعد الريستارت، ومعمارية `Everything-is-a-Plugin` (`deepseek-harness`) + `lint-plugin-boundaries.mjs` + `React ErrorBoundary`.
 
-### 🔜 المراحل القادمة بالترتيب (`Phase 8 → Phase 12` — مسار «صفر إعادة شغل»)
-- **`Phase 8` — حزمة التصميم الموحدة `packages/ui` (`NexCore Espresso-Fiori` — [ADR-016](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-016-espresso-fiori-design-system-and-ux.md)):** إعادة بناء الواجهة مرة واحدة بتوكنات موحّدة (وضع نهاري هادئ + وضع ليلي تلقائي `WCAG 2.2 AA`)، تبديل كثافة `Cozy 44px` للّمس / `Compact 32px` للإدارة، `URL Routing + Breadcrumbs`، **`Ctrl+K Awesome Bar`**، جدول `DataTable + FilterBar`، **`Connections` + `Activity Timeline`**، مدير الـ Plugins التفاعلي، وفلاتر ذكية + كارت زمني خفيف لـ `NexCRM` بإلهام `Twenty` (بدون تعقيد B2B).
-- **`Phase 9` — `NexPilot` المتكامل ([ADR-015](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-015-nexpilot-agent-harness-mcp-and-skills.md)):** تكامل كود **`t3code`** (تشغيل CLI Agents باشتراكات العميل وفك Windows shims و`ACP/MCP`) + **`codegraph`** (`StdioTransport JSON-RPC 2.0` والربط بضغطة زر مع 15+ أداة) + **`ponytail`** (حزمة `nexcore-erp` Skills) + **Strict Universal PIN Gate** و**Branch-Scoped Tokens** داخل واجهة `Espresso-Fiori`.
+### 🔜 المراحل القادمة بالترتيب (`Phase 9 → Phase 12` — مسار «صفر إعادة شغل»)
+- **`Phase 8` ✅ مُنجزة وموقّعة** (راجع أعلاه).
+- **`Phase 9` (النشطة) — `NexCore Business OS` + `NexPilot` ([phase-9-plan.md](./phases/phase-9-plan.md) · [ADR-015](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-015-nexpilot-agent-harness-mcp-and-skills.md)):** شاشة `Launcher` + متجر إضافات مقفول بـ `Developer PIN` + فك ربط `NexCRM` عن الكاشير + مدير إضافات دائم (`Undo/Restore`) + جسر قيد مالي موحد + `Schema-Driven UI`، ثم **`NexPilot`**: **`t3code`** (CLI Agents وWindows shims) + **`codegraph`** (`JSON-RPC 2.0`/ربط بضغطة زر) + **`ponytail`** (`nexcore-erp` Skills) + **Strict Universal PIN Gate** + استوديو المطور لتوليد الإضافات.
 - **`Phase 10` — قدرات وتقارير `ERPNext Layer A` + `NexPulse /pulse` + `Verify & Restore` ([ADR-017](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-017-erpnext-inspired-erp-core-expansion.md)):** إظهار الوصفات والـ Modifiers، خريطة الطاولات + Split/Merge، عهدة الطيارين وتسوية Aggregators، القيود اليدوية والأرصدة الافتتاحية و`Audit Log Viewer`، تقارير `Balance Sheet / GL Detail / AR-AP Aging / Gross Profit / Stock-vs-GL Parity`، **`Ledger Preview`** قبل الحفظ، `Hold Cart`، لوحة الموبايل `/pulse` باعتماد المقترحات بـ PIN، وفحص واسترجاع النسخ الاحتياطية.
 - **`Phase 11` — التغليف للإنتاج ([ADR-014](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-014-desktop-electron-and-thermal-printer.md)):** تطبيق Windows **`Electron`** بدبل كليك (بنمط `t3code`) + ناقلا الطباعة الحرارية `80mm/58mm` (`TCP 9100` و`USB Windows Spooler`) + حزمة **`Supabase`** الإنتاجية (`fail-fast` + `schema.sql`).
-- **`Phase 12` — ما بعد الإطلاق (`v2.6 Layer B` + `minimind`):** جولة تنقيح داخليات السيستم وملاحظات المؤسس + الترقية التوسعية للمستندات والمشتريات و`FEFO` والولاء وإقفال السنة + تدريب وربط النموذج الأوفلاين المخصص بمرجع `minimind`.
+- **`Phase 12` — ما بعد الإطلاق:** الإضافات القطاعية (`NexCustody` العهد والخزائن، `NexContracting` المقاولات، `NexFurniture` الموبيليا) + ترقية ترخيص المطور (بصمة الجهاز/تفعيل عن بُعد) + `v2.6 Layer B` + جولة تنقيح الداخليات + النموذج الأوفلاين بمرجع `minimind`.
 
 ---
 

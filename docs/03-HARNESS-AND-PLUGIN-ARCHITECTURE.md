@@ -2,6 +2,8 @@
 
 > **الفلسفة الهندسية:**  
 > عايزين **NexCore** يبقى مرن لدرجة إننا نقدر نضيف أو نعدّل أو نقفل أي ميزة لكل عميل كـ **Plugin** (بفكرة الـ `Harness`)، وفي **نفس الوقت** نمنع أي خطأ بشري أو أي **AI Agent** من إنه يكسر الحسابات أو المخازن أو يبوّظ الأبلكيشن — مع تجربة استخدام سهلة جداً (`Zero-Tech Setup`).
+>
+> **التوجه المعتمد من `Phase 9` ([OWNER_VISION.md](../OWNER_VISION.md) · [phase-9-plan.md](./phases/phase-9-plan.md)):** `NexCore` نظام تشغيل بيزنس — النواة الثابتة = شاشة `Launcher` + متجر الإضافات + الأمان + الدفتر الموحد (`NexBooks`)، وكل نشاط (كاشير/مطبخ/مخازن/عملاء/عهد/مقاولات/موبيليا) **بلجن اختياري**. الطبقة 2 تتوسع بـ: **`Developer PIN Gate`** (`PluginEntitlementProvider` Seam قابلة للترقية) + **`Persistent Plugin Manager`** (`Install/Undo/Restore` من `<NEXCORE_HOME>/plugins/`) + **جسر القيد الموحد** `accounting.journal.postFromPlugin` (بالقرش، متوازن) + عارض **`Schema-Driven UI`** مع فتحة `client_entry` لشاشات React في `Phase 12` + **استوديو توليد الإضافات** للمطور بنمط `creation-recommendations` (`deepseek-harness` MIT).
 
 ---
 

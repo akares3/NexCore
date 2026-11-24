@@ -1,6 +1,7 @@
 # دستور العمل والتطوير المعتمد داخل Antigravity Swarm + OpenSpec (`NexCore SOP`)
 
-> **المرجع التنظيمي الرسمي (تم اختباره واعتماده عملياً في `phase-7-accepted` ويمتد حتى الإطلاق وما بعده).**  
+> **المرجع التنظيمي الرسمي (تم اختباره واعتماده عملياً في `phase-7-accepted` و`phase-8-accepted` ويمتد حتى الإطلاق وما بعده).**  
+> **قاعدة التوثيق الآلي (إلزامية):** قبل أي كوميت مرحلة أو توقيع شغّل `pnpm docs:sync` ثم `pnpm docs:check`؛ أي فشل (`DOCS_OUT_OF_SYNC`) يوقف القفل. وأي توجيه جديد من المؤسس يُسجَّل أولاً في [`OWNER_VISION.md`](../OWNER_VISION.md).
 > يدمج هذا الدستور بين هيكل المواصفات الحية **`OpenSpec`** (لكي يفهم أي شات جديد كل شيء فوراً) وحوكمة التنفيذ والمراجعة الصارمة داخل **`Antigravity Swarm`** بدون أي أدوات مراجعة خارجية (`OpenCode` متقاعد رسمياً).
 
 ---
@@ -21,6 +22,7 @@
 2. **البناء المتوازي (`Build`):** عمّال `Hydrogen` في `workspace: "share"` كل عامل يمتلك مجموعة ملفات مستقلة منعاً لأي تعارض دمج.
 3. **التكامل والفحص المبدئي:** دمج الشغل وتشغيل:
    - `pnpm verify` (`typecheck + lint + test + build`)
+   - `pnpm docs:sync && pnpm docs:check` (التوثيق متطابق مع آخر مرحلة)
    - `bash scripts/lint-forbidden.sh`
    - `node scripts/lint-plugin-boundaries.mjs`
    - `node scripts/verify-signoff.mjs --phase <N-1>`
@@ -66,6 +68,8 @@
 
 ```text
 NexCore/
+├── OWNER_VISION.md              ← البوصلة الحية لرؤية المؤسس (تُقرأ أولاً)
+├── README.md                    ← بوابة سريعة للمشروع
 ├── AGENTS.md                    ← الدستور الأعلى (بما فيه مخاطبة المؤسس غير المبرمج)
 ├── PROJECT_STATUS.md            ← نقطة الدخول الفورية لأي شات جديد (آخر حالة وتاج موقّع)
 ├── THIRD_PARTY_NOTICES.md       ← إشعارات التراخيص القانونية للـ 13 مستودع المرجعية
