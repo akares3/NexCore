@@ -78,6 +78,7 @@ describe('Milestone 2+: Enterprise React ERP Web Shell, Full Day-1 Lifecycle & C
         backupDir: path.join(dir, 'backups'),
         host: '127.0.0.1',
         port: 0,
+        allowLegacyTestBypass: true,
       });
       try {
         // 1. Static React / Vite UI Assets (HTTP 200, RTL, 100% offline)
@@ -687,6 +688,7 @@ describe('Phase 7 Web Shell Security, Financial Atomicity & UI Hardening (P7-T04
         backupDir: path.join(dir, 'backups'),
         host: '127.0.0.1',
         port: 0,
+        allowLegacyTestBypass: true,
       });
 
       try {
@@ -1198,6 +1200,7 @@ describe('Phase 7 Web Shell Security, Financial Atomicity & UI Hardening (P7-T04
         backupDir: path.join(dir, 'backups'),
         host: '127.0.0.1',
         port: 0,
+        allowLegacyTestBypass: true,
       });
 
       try {

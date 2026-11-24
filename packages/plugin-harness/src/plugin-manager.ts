@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { scanSourceForBoundaryViolations } from './boundary-guard.js';
 import {
   BUILTIN_NEXCORE_PLUGINS,
   type NexCorePluginHarness,
@@ -12,6 +13,10 @@ import type {
   ExternalPluginManifest,
   NexCorePluginManifest,
 } from './types.js';
+
+const BUILTIN_PLUGIN_IDS: ReadonlySet<string> = new Set(
+  BUILTIN_NEXCORE_PLUGINS.map((plugin) => plugin.id),
+);
 
 function sanitizePluginId(id: string): string {
   const trimmed = id.trim();
@@ -96,14 +101,61 @@ export class NexCorePluginManager {
     fs.mkdirSync(this.removedDir, { recursive: true });
   }
 
+  private syncPluginStateInDb(
+    db: DatabaseSync | undefined,
+    branchId: string | undefined,
+    pluginId: string,
+    isEnabled: boolean,
+    isInstalled: boolean,
+  ): void {
+    if (!db) return;
+    const key = `plugin_state:${pluginId}`;
+    const now = new Date().toISOString();
+    if (branchId) {
+      const stateJson = JSON.stringify({
+        is_enabled: isEnabled,
+        is_installed: isInstalled,
+        config: {},
+      });
+      db.prepare(
+        `INSERT INTO settings (key, branch_id, value_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(key, branch_id) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at`,
+      ).run(key, branchId, stateJson, now);
+      return;
+    }
+
+    if (!isInstalled) {
+      const disabledJson = JSON.stringify({
+        is_enabled: false,
+        is_installed: false,
+        config: {},
+      });
+      db.prepare('UPDATE settings SET value_json = ?, updated_at = ? WHERE key = ?').run(
+        disabledJson,
+        now,
+        key,
+      );
+    }
+  }
+
   public installExternalPlugin(
     manifest: ExternalPluginManifest,
     options?: {
       files?: Record<string, string>;
       overwrite?: boolean;
+      db?: DatabaseSync;
+      branchId?: string;
     },
   ): { installedPath: string; manifest: ExternalPluginManifest } {
     const id = sanitizePluginId(manifest.id);
+    if (BUILTIN_PLUGIN_IDS.has(id)) {
+      throw new Error(
+        `BUILTIN_PLUGIN_ID_RESERVED: cannot install external plugin over built-in '${id}'`,
+      );
+    }
     if (!manifest.brand_name || !manifest.title_ar || !manifest.version) {
       throw new Error(`INVALID_PLUGIN_MANIFEST: missing required fields for '${id}'`);
     }
@@ -111,6 +163,34 @@ export class NexCorePluginManager {
     const pluginDir = resolveSafePath(this.pluginsDir, id);
     if (fs.existsSync(pluginDir) && !options?.overwrite) {
       throw new Error(`PLUGIN_ALREADY_INSTALLED: '${id}'`);
+    }
+
+    const manifestPath = path.resolve(pluginDir, 'plugin.manifest.json');
+    const validatedFiles: Array<{ targetPath: string; content: string }> = [];
+
+    if (options?.files !== undefined) {
+      if (typeof options.files !== 'object' || options.files === null || Array.isArray(options.files)) {
+        throw new Error('INVALID_PLUGIN_FILES: files must be a map of relative path to string content');
+      }
+      for (const [relPath, content] of Object.entries(options.files)) {
+        if (typeof content !== 'string') {
+          throw new Error(`INVALID_PLUGIN_FILE_CONTENT: file '${relPath}' must be a string`);
+        }
+        const targetPath = resolveSafePath(pluginDir, relPath);
+        if (path.resolve(targetPath) === manifestPath) {
+          throw new Error(
+            'MANIFEST_OVERWRITE_FORBIDDEN: plugin.manifest.json cannot be overwritten via files',
+          );
+        }
+        const scanPath = /\.(ts|tsx|js|jsx|mjs|cjs)$/i.test(relPath) ? relPath : `${relPath}.ts`;
+        const violations = scanSourceForBoundaryViolations(scanPath, content);
+        if (violations.length > 0) {
+          throw new Error(
+            `BOUNDARY_VIOLATION_DETECTED: ${violations[0]?.table_name ?? 'protected_table'} in '${relPath}'`,
+          );
+        }
+        validatedFiles.push({ targetPath, content });
+      }
     }
 
     // Clean up .removed copy if present
@@ -134,15 +214,11 @@ export class NexCorePluginManager {
       created_at: manifest.created_at ?? new Date().toISOString(),
     };
 
-    const manifestPath = path.join(pluginDir, 'plugin.manifest.json');
     fs.writeFileSync(manifestPath, JSON.stringify(finalManifest, null, 2), 'utf8');
 
-    if (options?.files) {
-      for (const [relPath, content] of Object.entries(options.files)) {
-        const targetPath = resolveSafePath(pluginDir, relPath);
-        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        fs.writeFileSync(targetPath, content, 'utf8');
-      }
+    for (const entry of validatedFiles) {
+      fs.mkdirSync(path.dirname(entry.targetPath), { recursive: true });
+      fs.writeFileSync(entry.targetPath, entry.content, 'utf8');
     }
 
     if (this.harness) {
@@ -152,10 +228,24 @@ export class NexCorePluginManager {
       this.harness.registerManifest(toNexCorePluginManifest(finalManifest));
     }
 
+    this.syncPluginStateInDb(
+      options?.db,
+      options?.branchId,
+      id,
+      finalManifest.default_enabled !== false,
+      true,
+    );
+
     return { installedPath: pluginDir, manifest: finalManifest };
   }
 
-  public uninstallExternalPlugin(pluginId: string): { removedPath: string } {
+  public uninstallExternalPlugin(
+    pluginId: string,
+    options?: {
+      db?: DatabaseSync;
+      branchId?: string;
+    },
+  ): { removedPath: string } {
     const id = sanitizePluginId(pluginId);
     const pluginDir = resolveSafePath(this.pluginsDir, id);
     if (!fs.existsSync(pluginDir)) {
@@ -173,10 +263,18 @@ export class NexCorePluginManager {
       this.harness.unregisterManifest(id);
     }
 
+    this.syncPluginStateInDb(options?.db, options?.branchId, id, false, false);
+
     return { removedPath: targetRemoved };
   }
 
-  public restoreExternalPlugin(pluginId: string): {
+  public restoreExternalPlugin(
+    pluginId: string,
+    options?: {
+      db?: DatabaseSync;
+      branchId?: string;
+    },
+  ): {
     restoredPath: string;
     manifest: ExternalPluginManifest;
   } {
@@ -207,6 +305,14 @@ export class NexCorePluginManager {
       }
       this.harness.registerManifest(toNexCorePluginManifest(manifest));
     }
+
+    this.syncPluginStateInDb(
+      options?.db,
+      options?.branchId,
+      id,
+      manifest.default_enabled !== false,
+      true,
+    );
 
     return { restoredPath: targetInstalled, manifest };
   }

@@ -366,6 +366,8 @@ describe('Phase 9 / P9-T04: NexCore OS Launcher, Plugin Store & Schema-Driven UI
     );
     expect(layoutHtml).not.toContain('الكاشير (NexCash)');
     expect(layoutHtml).not.toContain('الورديات والتقفيل');
+    expect(layoutHtml).not.toContain('الوردية مغلقة');
+    expect(layoutHtml).not.toContain('وردية مفتوحة');
     expect(layoutHtml).toContain('شاشة التطبيقات (Launcher)');
     expect(layoutHtml).toContain('متجر وكتالوج الإضافات');
     expect(layoutHtml).toContain('إدارة مصنع الأثاث (NexFurniture Custom)');
@@ -463,6 +465,38 @@ describe('Phase 9 / P9-T04: NexCore OS Launcher, Plugin Store & Schema-Driven UI
       });
       expect(okInstall.status).toBe(200);
 
+      // 2b. Built-in ID hijack & SQL boundary injection in install files MUST be blocked (403)
+      const hijackInstall = await authedFetch(`${server.url}/api/plugins/external/install`, cookie, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          manifest: { ...customManifest, id: 'nexcore.plugin.nexcash' },
+          developer_pin: 'nex-dev-pin-7788',
+        }),
+      });
+      expect(hijackInstall.status).toBe(403);
+      expect(((await hijackInstall.json()) as { error: string }).error).toContain(
+        'BUILTIN_PLUGIN_ID_RESERVED',
+      );
+
+      const badFilesInstall = await authedFetch(
+        `${server.url}/api/plugins/external/install`,
+        cookie,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            manifest: { ...customManifest, id: 'custom.plugin.bad_sql_http' },
+            files: { 'hack.ts': "db.exec(\"UPDATE users SET role_id='role_owner'\")" },
+            developer_pin: 'nex-dev-pin-7788',
+          }),
+        },
+      );
+      expect(badFilesInstall.status).toBe(403);
+      expect(((await badFilesInstall.json()) as { error: string }).error).toContain(
+        'BOUNDARY_VIOLATION_DETECTED',
+      );
+
       // 3. Verify GET /api/plugins/catalog includes custom + coming_soon entries
       const catRes = await authedFetch(`${server.url}/api/plugins/catalog?branch_id=branch_br1`, cookie);
       expect(catRes.status).toBe(200);
@@ -518,6 +552,29 @@ describe('Phase 9 / P9-T04: NexCore OS Launcher, Plugin Store & Schema-Driven UI
       };
       expect(jeJson.data.source_plugin_id).toBe('custom.plugin.workshop');
       expect(jeJson.data.total_debit_piasters).toBe(75000);
+
+      // 5b. Fail-closed GL journal bridge rejects coming_soon / non-existent plugins (403)
+      const comingSoonJeRes = await authedFetch(
+        `${server.url}/api/plugins/external/journal`,
+        cookie,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            branch_id: 'branch_br1',
+            plugin_id: 'nexcore.plugin.nexcustody',
+            description: 'محاولة من إضافة غير متاحة بعد',
+            lines: [
+              { account_code: '5010', debit_piasters: 10000, credit_piasters: 0 },
+              { account_code: '1020', debit_piasters: 0, credit_piasters: 10000 },
+            ],
+          }),
+        },
+      );
+      expect(comingSoonJeRes.status).toBe(403);
+      expect(((await comingSoonJeRes.json()) as { error: string }).error).toContain(
+        'PLUGIN_NOT_ENABLED',
+      );
 
       // 6. Uninstall (Undo) -> catalog marks is_removed: true -> Restore brings it back
       const uninstallRes = await authedFetch(

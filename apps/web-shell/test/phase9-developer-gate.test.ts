@@ -202,4 +202,63 @@ describe('Phase 9 / P9-T02: Developer PIN Gate & HTTP Enforcement', () => {
       db.close();
     }
   });
+
+  it('defaults enforceDeveloperPin to fail-closed (true) when startWebShellServer options omit it', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexcore-devpin-default-'));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, 'default-fail-closed.sqlite');
+    const db = openDatabase({ dbPath });
+    seedCairoDemoDatabase(db);
+
+    const server = await startWebShellServer({
+      db,
+      dbPath,
+      pluginsDir: path.join(dir, 'plugins'),
+      port: 0,
+      host: '127.0.0.1',
+    });
+
+    try {
+      const loginRes = await fetch(`${server.url}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: 'user_manager_1', pin_code: '9988' }),
+      });
+      expect(loginRes.status).toBe(200);
+      const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+
+      const toggleRes = await authedFetch(`${server.url}/api/plugins/toggle`, cookie, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          branch_id: 'branch_br1',
+          plugin_id: 'nexcore.plugin.nexkitchen',
+          enabled: true,
+        }),
+      });
+      expect(toggleRes.status).toBe(403);
+      expect(((await toggleRes.json()) as { error: string }).error).toBe('DEVELOPER_PIN_REQUIRED');
+
+      const creatorRes = await authedFetch(`${server.url}/api/nexpilot/creator/build`, cookie, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          branch_id: 'branch_br1',
+          request: {
+            slug: 'default_blocked',
+            brand_name: 'BlockedDefault',
+            title_ar: 'إضافة مرفوضة',
+            description_ar: 'يجب أن تفشل بدون رقم PIN المطور',
+          },
+        }),
+      });
+      expect(creatorRes.status).toBe(403);
+      expect(((await creatorRes.json()) as { error: string }).error).toContain(
+        'DEVELOPER_PIN_REQUIRED',
+      );
+    } finally {
+      await server.close();
+      db.close();
+    }
+  });
 });

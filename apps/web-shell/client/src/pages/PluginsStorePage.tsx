@@ -411,8 +411,8 @@ export function PluginsStorePage(props: {
             </label>
             <input
               type="password"
-              inputMode="numeric"
-              maxLength={8}
+              inputMode="text"
+              maxLength={64}
               autoFocus
               value={devPin}
               onChange={(e) => setDevPin(e.target.value)}

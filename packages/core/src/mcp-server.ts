@@ -160,18 +160,31 @@ function authenticateBearerHeader(
   return authenticateMcpToken(provided, staticToken, db);
 }
 
+const MAX_MCP_BODY_BYTES = 1024 * 1024; // 1 MiB hard cap
+
 function assertBranchScope(
   auth: McpTokenAuthResult,
   rawArgs: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (auth.allBranches || !auth.branchId) {
-    return rawArgs;
-  }
-
   const branchKeys = ['branch_id', 'from_branch_id', 'to_branch_id'] as const;
   for (const key of branchKeys) {
+    if (!(key in rawArgs)) continue;
     const val = rawArgs[key];
-    if (typeof val === 'string' && val.trim().length > 0 && val.trim() !== auth.branchId) {
+    if (val !== undefined && val !== null && typeof val !== 'string') {
+      throw new McpGuardError(
+        'INVALID_BRANCH_SCOPE',
+        `'${key}' must be a string when supplied`,
+        400,
+        -32602,
+      );
+    }
+    if (
+      !auth.allBranches &&
+      auth.branchId &&
+      typeof val === 'string' &&
+      val.trim().length > 0 &&
+      val.trim() !== auth.branchId
+    ) {
       throw new McpGuardError(
         'BRANCH_SCOPE_DENIED',
         `Token is restricted to branch '${auth.branchId}' and cannot access '${val.trim()}' via '${key}'`,
@@ -181,6 +194,26 @@ function assertBranchScope(
     }
   }
 
+  return rawArgs;
+}
+
+function normalizeBranchScopedArgs(
+  auth: McpTokenAuthResult,
+  rawArgs: Record<string, unknown>,
+  toolName: string,
+): Record<string, unknown> {
+  assertBranchScope(auth, rawArgs);
+  if (auth.allBranches || !auth.branchId || toolName === 'system.ping') {
+    return rawArgs;
+  }
+  const existing = rawArgs['branch_id'];
+  if (
+    existing === undefined ||
+    existing === null ||
+    (typeof existing === 'string' && existing.trim().length === 0)
+  ) {
+    return { ...rawArgs, branch_id: auth.branchId };
+  }
   return rawArgs;
 }
 
@@ -207,7 +240,7 @@ function createScopedProposalRecord(
       : auth.tokenId
         ? `mcp_token:${auth.tokenId}`
         : 'nexpilot_mcp_agent';
-  const payload =
+  const rawPayload =
     typeof rawArgs['payload'] === 'object' &&
     rawArgs['payload'] !== null &&
     !Array.isArray(rawArgs['payload'])
@@ -217,13 +250,22 @@ function createScopedProposalRecord(
   if (!requestedBranch || !actionName) {
     throw new McpGuardError(
       'INVALID_PROPOSAL_INPUT',
-      'nexpilot.proposal.propose requires non-empty branch_id and action_name',
+      'nexpilot.proposal.propose/create requires non-empty branch_id and action_name',
       400,
       -32602,
     );
   }
 
-  assertBranchScope(auth, payload);
+  assertBranchScope(auth, rawPayload);
+  const payload =
+    !auth.allBranches &&
+    auth.branchId &&
+    'branch_id' in rawPayload &&
+    (rawPayload['branch_id'] === undefined ||
+      rawPayload['branch_id'] === null ||
+      (typeof rawPayload['branch_id'] === 'string' && rawPayload['branch_id'].trim().length === 0))
+      ? { ...rawPayload, branch_id: requestedBranch }
+      : rawPayload;
 
   const proposalId = `prop_${crypto.randomUUID()}`;
   const dryPreview = executeRegisteredAction(actionName, payload, {
@@ -283,6 +325,63 @@ function createScopedProposalRecord(
   return proposalRecord;
 }
 
+function listScopedProposalRecords(
+  db: DatabaseSync,
+  auth: McpTokenAuthResult,
+  rawArgs: Record<string, unknown>,
+): { proposals: Array<Record<string, unknown>> } {
+  assertBranchScope(auth, rawArgs);
+
+  const requestedBranch =
+    !auth.allBranches && auth.branchId
+      ? auth.branchId
+      : typeof rawArgs['branch_id'] === 'string' && rawArgs['branch_id'].trim().length > 0
+        ? rawArgs['branch_id'].trim()
+        : null;
+  const statusFilter =
+    typeof rawArgs['status'] === 'string' && rawArgs['status'].trim().length > 0
+      ? rawArgs['status'].trim()
+      : null;
+  const rawLimit = typeof rawArgs['limit'] === 'number' ? Math.trunc(rawArgs['limit']) : 50;
+  const limit = Math.max(1, Math.min(200, Number.isFinite(rawLimit) ? rawLimit : 50));
+
+  const rows = (
+    requestedBranch
+      ? db
+          .prepare(
+            `SELECT value_json FROM settings
+             WHERE key LIKE 'nexpilot_proposal:%' AND branch_id = ?
+             ORDER BY updated_at DESC`,
+          )
+          .all(requestedBranch)
+      : db
+          .prepare(
+            `SELECT value_json FROM settings
+             WHERE key LIKE 'nexpilot_proposal:%'
+             ORDER BY updated_at DESC`,
+          )
+          .all()
+  ) as Array<{ value_json: string }>;
+
+  const proposals: Array<Record<string, unknown>> = [];
+  for (const row of rows) {
+    try {
+      const parsed = JSON.parse(row.value_json) as Record<string, unknown>;
+      if (statusFilter && parsed['status'] !== statusFilter) {
+        continue;
+      }
+      proposals.push(parsed);
+      if (proposals.length >= limit) {
+        break;
+      }
+    } catch {
+      // Ignore malformed proposal JSON
+    }
+  }
+
+  return { proposals };
+}
+
 function buildMcpToolList(): Array<{
   name: string;
   description: string;
@@ -298,14 +397,34 @@ function buildMcpToolList(): Array<{
     inputSchema: { type: 'object' as const, additionalProperties: true },
   }));
 
-  if (!registered.some((t) => t.name === 'nexpilot.proposal.propose')) {
-    registered.push({
+  const proposalTools = [
+    {
       name: 'nexpilot.proposal.propose',
       description:
         'Validates a proposed write action via dry-run ROLLBACK and stores a pending approval draft for Owner/Manager PIN authorization.',
       isWrite: false,
       inputSchema: { type: 'object' as const, additionalProperties: true },
-    });
+    },
+    {
+      name: 'nexpilot.proposal.create',
+      description:
+        'Creates a validated Dry-Run proposal draft pending Owner/Manager PIN authorization (alias of nexpilot.proposal.propose).',
+      isWrite: false,
+      inputSchema: { type: 'object' as const, additionalProperties: true },
+    },
+    {
+      name: 'nexpilot.proposal.list',
+      description:
+        'Lists branch-scoped NexPilot proposals (strictly constrained to the authenticated MCP token branch scope).',
+      isWrite: false,
+      inputSchema: { type: 'object' as const, additionalProperties: true },
+    },
+  ];
+
+  for (const pt of proposalTools) {
+    if (!registered.some((t) => t.name === pt.name)) {
+      registered.push(pt);
+    }
   }
 
   return registered;
@@ -432,10 +551,10 @@ export function handleMcpJsonRpcRequest(
         : {};
 
     try {
-      assertBranchScope(ctx.auth, rawArgs);
+      const scopedArgs = normalizeBranchScopedArgs(ctx.auth, rawArgs, name);
 
-      if (name === 'nexpilot.proposal.propose') {
-        const proposalRecord = createScopedProposalRecord(ctx.db, ctx.auth, rawArgs);
+      if (name === 'nexpilot.proposal.propose' || name === 'nexpilot.proposal.create') {
+        const proposalRecord = createScopedProposalRecord(ctx.db, ctx.auth, scopedArgs);
         return {
           jsonrpc: '2.0',
           id,
@@ -447,19 +566,24 @@ export function handleMcpJsonRpcRequest(
         };
       }
 
+      if (name === 'nexpilot.proposal.list') {
+        const listed = listScopedProposalRecords(ctx.db, ctx.auth, scopedArgs);
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(listed) }],
+            structuredContent: listed,
+            isError: false,
+          },
+        };
+      }
+
       const dryRun = params['dry_run'] === true;
       const idempotencyKey =
         typeof params['idempotency_key'] === 'string' ? params['idempotency_key'] : undefined;
 
-      const effectiveArgs =
-        !ctx.auth.allBranches &&
-        ctx.auth.branchId &&
-        rawArgs['branch_id'] === undefined &&
-        name !== 'system.ping'
-          ? { ...rawArgs, branch_id: ctx.auth.branchId }
-          : rawArgs;
-
-      const execResult = executeRegisteredAction(name, effectiveArgs, {
+      const execResult = executeRegisteredAction(name, scopedArgs, {
         db: ctx.db,
         actorType: 'ai_agent',
         dryRun,
@@ -691,34 +815,47 @@ export function startMcpStdioServer(options: McpStdioOptions): { close: () => vo
   return { close };
 }
 
-function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    req.on('data', (chunk: Buffer) => {
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString('utf8').trim();
-      if (!raw) {
-        resolve({});
-        return;
-      }
-      try {
-        resolve(JSON.parse(raw));
-      } catch (err) {
-        reject(err instanceof Error ? err : new Error(String(err)));
-      }
-    });
-    req.on('error', reject);
-  });
+async function readJsonBody(
+  req: http.IncomingMessage,
+  maxBytes = MAX_MCP_BODY_BYTES,
+): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  for await (const chunk of req) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer);
+    totalBytes += buf.length;
+    if (totalBytes > maxBytes) {
+      throw new McpGuardError(
+        'PAYLOAD_TOO_LARGE',
+        `Request body exceeds maximum size (${maxBytes} bytes)`,
+        413,
+        -32600,
+      );
+    }
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) {
+    return {};
+  }
+  return JSON.parse(raw) as unknown;
 }
 
-function sendJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
+function sendJson(
+  res: http.ServerResponse,
+  statusCode: number,
+  body: unknown,
+  closeConnection = false,
+): void {
   const payload = JSON.stringify(body);
-  res.writeHead(statusCode, {
+  const headers: Record<string, string | number> = {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(payload),
-  });
+  };
+  if (closeConnection) {
+    headers['Connection'] = 'close';
+  }
+  res.writeHead(statusCode, headers);
   res.end(payload);
 }
 
@@ -766,6 +903,19 @@ export function createMcpHttpServer(options: McpServeOptions): http.Server {
         })
         .catch((err: unknown) => {
           const message = err instanceof Error ? err.message : String(err);
+          if (err instanceof McpGuardError) {
+            sendJson(
+              res,
+              err.httpStatus,
+              {
+                jsonrpc: '2.0',
+                id: null,
+                error: { code: err.rpcCode, message },
+              },
+              err.httpStatus === 413,
+            );
+            return;
+          }
           sendJson(res, 400, {
             jsonrpc: '2.0',
             id: null,
@@ -779,7 +929,7 @@ export function createMcpHttpServer(options: McpServeOptions): http.Server {
     if (reqUrl.pathname === '/tools/list' && (req.method === 'GET' || req.method === 'POST')) {
       sendJson(res, 200, {
         ok: true,
-        tools: listRegisteredActions(),
+        tools: buildMcpToolList(),
       });
       return;
     }
@@ -810,26 +960,25 @@ export function createMcpHttpServer(options: McpServeOptions): http.Server {
               ? (body['arguments'] as Record<string, unknown>)
               : {};
 
-          assertBranchScope(auth, rawArgs);
+          const scopedArgs = normalizeBranchScopedArgs(auth, rawArgs, name);
 
-          if (name === 'nexpilot.proposal.propose') {
-            const proposal = createScopedProposalRecord(db, auth, rawArgs);
+          if (name === 'nexpilot.proposal.propose' || name === 'nexpilot.proposal.create') {
+            const proposal = createScopedProposalRecord(db, auth, scopedArgs);
             sendJson(res, 200, { ok: true, action: name, proposal });
+            return;
+          }
+
+          if (name === 'nexpilot.proposal.list') {
+            const listed = listScopedProposalRecords(db, auth, scopedArgs);
+            sendJson(res, 200, { ok: true, action: name, ...listed });
             return;
           }
 
           const idempotencyKey =
             typeof body['idempotency_key'] === 'string' ? body['idempotency_key'] : undefined;
           const dryRun = typeof body['dry_run'] === 'boolean' ? body['dry_run'] : false;
-          const effectiveArgs =
-            !auth.allBranches &&
-            auth.branchId &&
-            rawArgs['branch_id'] === undefined &&
-            name !== 'system.ping'
-              ? { ...rawArgs, branch_id: auth.branchId }
-              : rawArgs;
 
-          const result = executeRegisteredAction(name, effectiveArgs, {
+          const result = executeRegisteredAction(name, scopedArgs, {
             db,
             actorType: 'ai_agent',
             idempotencyKey,
@@ -845,7 +994,7 @@ export function createMcpHttpServer(options: McpServeOptions): http.Server {
               : message.startsWith('RBAC_DENIED:')
                 ? 403
                 : 400;
-          sendJson(res, status, { ok: false, error: message });
+          sendJson(res, status, { ok: false, error: message }, status === 413);
         });
       return;
     }

@@ -141,7 +141,8 @@ export function PilotPage(props: {
     if (!approvingProposal) return;
     setProposalBusy(true);
     try {
-      await apiPost(`/api/proposals/${encodeURIComponent(approvingProposal.proposal_id)}/approve`, {
+      await apiPost('/api/proposals/approve', {
+        proposal_id: approvingProposal.proposal_id,
         approver_user_id: approval.approverUserId,
         approver_pin: approval.pin,
         device_id: activeDeviceId,
@@ -162,9 +163,8 @@ export function PilotPage(props: {
     if (!rejectingProposal || !rejectReason.trim()) return;
     setProposalBusy(true);
     try {
-      await apiPost(`/api/proposals/${encodeURIComponent(rejectingProposal.proposal_id)}/reject`, {
-        reviewer_user_id: props.user.id,
-        device_id: activeDeviceId,
+      await apiPost('/api/proposals/reject', {
+        proposal_id: rejectingProposal.proposal_id,
         reason: rejectReason.trim(),
       });
       setRejectingProposal(null);

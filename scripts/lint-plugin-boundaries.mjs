@@ -133,6 +133,10 @@ async function main() {
       exclude: [],
     },
     {
+      dir: path.join(ROOT_DIR, 'packages', 'nexpilot', 'src'),
+      exclude: [],
+    },
+    {
       dir: path.join(ROOT_DIR, 'apps', 'web-shell', 'src'),
       exclude: ['demo-seed.ts'],
     },

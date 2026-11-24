@@ -520,19 +520,21 @@ export function AppLayout(props: {
               {props.bootstrap.data_mode === 'demo' ? 'بيانات تجريبية' : 'بيانات شركتك'}
             </span>
 
-            {/* Shift Indicator */}
-            <button
-              type="button"
-              onClick={() => props.onNavigate('shifts')}
-              className={`hidden items-center gap-1.5 rounded-[var(--radius-pill)] border px-2.5 py-1 text-xs font-semibold sm:inline-flex ${
-                props.bootstrap.open_shift
-                  ? 'border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]'
-                  : 'border-[var(--outline-strong)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]'
-              }`}
-            >
-              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-              {props.bootstrap.open_shift ? 'وردية مفتوحة' : 'الوردية مغلقة'}
-            </button>
+            {/* Shift Indicator (visible only when NexCash is enabled) */}
+            {isCashEnabled ? (
+              <button
+                type="button"
+                onClick={() => props.onNavigate('shifts')}
+                className={`hidden items-center gap-1.5 rounded-[var(--radius-pill)] border px-2.5 py-1 text-xs font-semibold sm:inline-flex ${
+                  props.bootstrap.open_shift
+                    ? 'border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]'
+                    : 'border-[var(--outline-strong)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]'
+                }`}
+              >
+                <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                {props.bootstrap.open_shift ? 'وردية مفتوحة' : 'الوردية مغلقة'}
+              </button>
+            ) : null}
 
             {/* Branch Switcher */}
             <div className="flex min-h-[34px] items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1">

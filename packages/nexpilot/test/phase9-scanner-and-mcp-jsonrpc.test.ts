@@ -15,6 +15,8 @@ import { applySchemaAndSeeds, openDatabase } from '@nexcore/database';
 import {
   LocalAgentScanner,
   createDefaultProviderRegistry,
+  hasUnsafeWindowsShimArg,
+  resolveNpmCmdShimToNodeScript,
   sanitizeSubprocessEnv,
 } from '../src/index.js';
 
@@ -30,7 +32,7 @@ afterEach(() => {
 });
 
 describe('Phase 9 / P9-T05: Windows CLI Scanner, Subprocess Env Sanitizer, JSON-RPC 2.0 MCP & Branch Tokens', () => {
-  it('scans Windows shims safely, strips all kernel secrets from subprocess env, and registers Phase 12 model slot', () => {
+  it('scans Windows shims safely, strips all kernel secrets from subprocess env, and registers Phase 12 model slot', async () => {
     const homeDir = 'C:\\Users\\Founder';
     const appDataDir = 'C:\\Users\\Founder\\AppData\\Roaming';
     const existingFiles = new Set<string>([
@@ -108,6 +110,42 @@ describe('Phase 9 / P9-T05: Windows CLI Scanner, Subprocess Env Sanitizer, JSON-
     expect(localModel?.kind).toBe('local_trained_model');
     expect(localModel?.detect().installed).toBe(false);
     expect(localModel?.checkAuthStatus().status).toBe('not_installed');
+
+    // P1-5: Windows .cmd shim safe Node script resolution, metachar rejection & stdin prompt delivery
+    const shimTarget = path.resolve(path.join(appDataDir, 'npm', 'node_modules', 'pkg', 'cli.js'));
+    const resolvedShim = resolveNpmCmdShimToNodeScript(
+      path.join(appDataDir, 'npm', 'claude.cmd'),
+      () => `@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe"  "%dp0%\\node_modules\\pkg\\cli.js" %*\r\n)\r\n`,
+      (p) => path.normalize(p) === path.normalize(shimTarget),
+    );
+    expect(resolvedShim).toEqual({
+      nodeExe: process.execPath,
+      scriptPath: shimTarget,
+    });
+    expect(hasUnsafeWindowsShimArg('hello & calc.exe')).toBe(true);
+    expect(hasUnsafeWindowsShimArg('safe_arg_123')).toBe(false);
+
+    let capturedArgs: readonly string[] = [];
+    let capturedStdin: string | undefined;
+    const turnScanner = new LocalAgentScanner({
+      platform: 'win32',
+      env: rawProcessEnv,
+      homeDir,
+      appDataDir,
+      pathExists: (target) => existingFiles.has(path.normalize(target)),
+      runCommand: (_exe, args, opt) => {
+        capturedArgs = args;
+        capturedStdin = opt.stdinText;
+        return { ok: true, stdout: 'clean-reply', stderr: '', exitCode: 0 };
+      },
+    });
+    const claudeAdapter = createDefaultProviderRegistry(turnScanner).get('claude');
+    const turnRes = await claudeAdapter?.runTurn({
+      prompt: 'summarize & calc.exe | dir %TEMP%',
+    });
+    expect(turnRes?.ok).toBe(true);
+    expect(capturedArgs).toEqual(['-p']);
+    expect(capturedStdin).toBe('summarize & calc.exe | dir %TEMP%');
   });
 
   it('speaks JSON-RPC 2.0 over both Stdio (newline + Content-Length) and HTTP /mcp with branch-scoped revocable tokens', async () => {
@@ -223,6 +261,8 @@ describe('Phase 9 / P9-T05: Windows CLI Scanner, Subprocess Env Sanitizer, JSON-
       const tools = (listResp?.result as { tools: Array<{ name: string }> }).tools;
       expect(tools.some((t) => t.name === 'core.audit.list')).toBe(true);
       expect(tools.some((t) => t.name === 'nexpilot.proposal.propose')).toBe(true);
+      expect(tools.some((t) => t.name === 'nexpilot.proposal.create')).toBe(true);
+      expect(tools.some((t) => t.name === 'nexpilot.proposal.list')).toBe(true);
 
       const okCallResp = receivedResponses.find((r) => r.id === 4);
       expect(okCallResp?.error).toBeUndefined();
@@ -286,6 +326,106 @@ describe('Phase 9 / P9-T05: Windows CLI Scanner, Subprocess Env Sanitizer, JSON-
         expect(wrongBranchHttp.status).toBe(200);
         const wrongBranchJson = (await wrongBranchHttp.json()) as JsonRpcResponseObject;
         expect(wrongBranchJson.error?.message).toContain('BRANCH_SCOPE_DENIED');
+
+        // P1-4: empty/null branch_id MUST still normalize to token's bound branchId & restrict nexpilot.proposal.list
+        const emptyBranchRes = await fetch(`${baseUrl}/mcp`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${tokenBr1}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 'h_empty',
+            method: 'tools/call',
+            params: { name: 'core.audit.list', arguments: { branch_id: '', limit: 10 } },
+          }),
+        });
+        expect(emptyBranchRes.status).toBe(200);
+        const emptyBranchJson = (await emptyBranchRes.json()) as JsonRpcResponseObject;
+        expect(emptyBranchJson.error).toBeUndefined();
+
+        const createdBr1Prop = await fetch(`${baseUrl}/mcp`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${tokenBr1}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 'h_prop_create',
+            method: 'tools/call',
+            params: {
+              name: 'nexpilot.proposal.create',
+              arguments: {
+                branch_id: '',
+                action_name: 'core.branch.create',
+                summary_ar: 'اقتراح فرع 1',
+                payload: {
+                  organization_id: 'org_default',
+                  code: 'BR_MCP_SCOPED',
+                  name: 'فرع تجريبي',
+                  is_local_server: 0,
+                },
+              },
+            },
+          }),
+        });
+        expect(createdBr1Prop.status).toBe(200);
+        expect(((await createdBr1Prop.json()) as JsonRpcResponseObject).error).toBeUndefined();
+
+        // Seed a second proposal belonging to branch_nasr directly
+        db.prepare(
+          `INSERT INTO settings (key, branch_id, value_json, updated_at)
+           VALUES ('nexpilot_proposal:prop_nasr_other', 'branch_nasr', ?, '2026-01-01T00:00:00Z')`,
+        ).run(
+          JSON.stringify({
+            proposal_id: 'prop_nasr_other',
+            branch_id: 'branch_nasr',
+            status: 'pending_approval',
+          }),
+        );
+
+        const listProposalsRes = await fetch(`${baseUrl}/mcp`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${tokenBr1}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 'h_prop_list',
+            method: 'tools/call',
+            params: { name: 'nexpilot.proposal.list', arguments: { branch_id: null } },
+          }),
+        });
+        expect(listProposalsRes.status).toBe(200);
+        const listPropRpc = (await listProposalsRes.json()) as JsonRpcResponseObject;
+        expect(listPropRpc.error).toBeUndefined();
+        const listedProposals = (
+          listPropRpc.result as {
+            structuredContent: { proposals: Array<{ proposal_id: string; branch_id: string }> };
+          }
+        ).structuredContent.proposals;
+        expect(listedProposals.length).toBeGreaterThanOrEqual(1);
+        expect(listedProposals.every((p) => p.branch_id === 'branch_br1')).toBe(true);
+        expect(listedProposals.some((p) => p.proposal_id === 'prop_nasr_other')).toBe(false);
+
+        // P1-4: Oversized > 1 MiB MCP body MUST be rejected with HTTP 413
+        const bigBodyRes = await fetch(`${baseUrl}/mcp`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${tokenBr1}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 'h_big',
+            method: 'ping',
+            params: { pad: 'x'.repeat(1024 * 1024 + 256) },
+          }),
+        });
+        expect(bigBodyRes.status).toBe(413);
 
         // Revoke tokenBr1 -> HTTP /mcp immediately returns 401
         coreMcpTokenRevokeAction.execute(

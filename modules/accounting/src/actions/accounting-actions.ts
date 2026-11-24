@@ -281,6 +281,15 @@ export interface JournalPostFromPluginOutput extends PostedJournalResult {
   source_plugin_id: string;
 }
 
+const DEFAULT_ENABLED_BUILTIN_PLUGINS: ReadonlySet<string> = new Set([
+  'nexcore.plugin.nexcash',
+  'nexcore.plugin.nexstock',
+  'nexcore.plugin.nexbooks',
+  'nexcore.plugin.nexcrm',
+  'nexcore.plugin.nexpulse',
+  'nexcore.plugin.nexpilot',
+]);
+
 export const accountingJournalPostFromPluginAction = defineAction<
   JournalPostFromPluginInput,
   JournalPostFromPluginOutput
@@ -402,24 +411,29 @@ export const accountingJournalPostFromPluginAction = defineAction<
     };
   },
   handler(ctx, input) {
-    // 1. Verify plugin is not disabled for this branch in settings
+    // 1. Fail-closed verification: require explicit active plugin_state OR default-enabled core plugin
     const stateRow = ctx.db
       .prepare('SELECT value_json FROM settings WHERE key = ? AND branch_id = ?')
       .get(`plugin_state:${input.plugin_id}`, input.branch_id) as { value_json: string } | undefined;
 
     if (stateRow) {
+      let parsed: { is_enabled?: boolean; is_installed?: boolean } | null = null;
       try {
-        const parsed = JSON.parse(stateRow.value_json) as { is_enabled?: boolean };
-        if (parsed.is_enabled === false) {
-          throw new Error(
-            `PLUGIN_NOT_ENABLED: plugin '${input.plugin_id}' is disabled for branch '${input.branch_id}'`,
-          );
-        }
-      } catch (err) {
-        if (err instanceof Error && err.message.startsWith('PLUGIN_NOT_ENABLED')) {
-          throw err;
-        }
+        parsed = JSON.parse(stateRow.value_json) as { is_enabled?: boolean; is_installed?: boolean };
+      } catch {
+        throw new Error(
+          `PLUGIN_NOT_ENABLED: invalid state for plugin '${input.plugin_id}' on branch '${input.branch_id}'`,
+        );
       }
+      if (!parsed || parsed.is_enabled !== true || parsed.is_installed === false) {
+        throw new Error(
+          `PLUGIN_NOT_ENABLED: plugin '${input.plugin_id}' is disabled or uninstalled for branch '${input.branch_id}'`,
+        );
+      }
+    } else if (!DEFAULT_ENABLED_BUILTIN_PLUGINS.has(input.plugin_id)) {
+      throw new Error(
+        `PLUGIN_NOT_ENABLED: plugin '${input.plugin_id}' is not installed or enabled for branch '${input.branch_id}'`,
+      );
     }
 
     // 2. Post balanced journal entry via kernel engine

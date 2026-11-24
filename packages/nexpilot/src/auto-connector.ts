@@ -128,6 +128,7 @@ function upsertJsonMcpConfig(params: {
   command: string;
   args: readonly string[];
   branchId: string;
+  token: string;
 }): void {
   let root: Record<string, unknown> = {};
   if (fs.existsSync(params.configPath)) {
@@ -152,6 +153,7 @@ function upsertJsonMcpConfig(params: {
       command: [params.command, ...params.args],
       environment: {
         NEXCORE_BRANCH_ID: params.branchId,
+        NEXCORE_MCP_TOKEN: params.token,
       },
       enabled: true,
     };
@@ -161,6 +163,7 @@ function upsertJsonMcpConfig(params: {
       args: [...params.args],
       env: {
         NEXCORE_BRANCH_ID: params.branchId,
+        NEXCORE_MCP_TOKEN: params.token,
       },
     };
   }
@@ -208,6 +211,7 @@ function upsertCodexTomlConfig(params: {
   command: string;
   args: readonly string[];
   branchId: string;
+  token: string;
 }): void {
   fs.mkdirSync(path.dirname(params.configPath), { recursive: true });
   const existing = fs.existsSync(params.configPath)
@@ -222,6 +226,7 @@ function upsertCodexTomlConfig(params: {
     '',
     '[mcp_servers.nexcore_erp.env]',
     `NEXCORE_BRANCH_ID = "${escapeTomlString(params.branchId)}"`,
+    `NEXCORE_MCP_TOKEN = "${escapeTomlString(params.token)}"`,
     NEXCORE_TOML_END,
   ].join('\n');
 
@@ -303,7 +308,6 @@ export class AgentAutoConnector {
       this.nexcoreCliPath,
       'mcp',
       'stdio',
-      `--token=${issued.token}`,
       `--branch-id=${input.branchId}`,
     ];
 
@@ -313,6 +317,7 @@ export class AgentAutoConnector {
         command: this.nodeExecutable,
         args: mcpArgs,
         branchId: input.branchId,
+        token: issued.token,
       });
     } else {
       upsertJsonMcpConfig({
@@ -322,6 +327,7 @@ export class AgentAutoConnector {
         command: this.nodeExecutable,
         args: mcpArgs,
         branchId: input.branchId,
+        token: issued.token,
       });
     }
 
@@ -342,6 +348,7 @@ export class AgentAutoConnector {
       connected_at: new Date().toISOString(),
     };
 
+    db.prepare('DELETE FROM settings WHERE key = ?').run(`${CONN_SETTINGS_PREFIX}${input.agentId}`);
     db.prepare(
       `INSERT INTO settings (key, branch_id, value_json, updated_at)
        VALUES (?, ?, ?, ?)

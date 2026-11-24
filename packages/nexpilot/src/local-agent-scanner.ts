@@ -187,6 +187,41 @@ export interface ScannedAgentInfo {
   supportsAutoConnect: boolean;
 }
 
+export const UNSAFE_WINDOWS_SHIM_ARG_RE = /[&|<>^%\r\n"!`]/;
+
+export function hasUnsafeWindowsShimArg(arg: string): boolean {
+  return UNSAFE_WINDOWS_SHIM_ARG_RE.test(arg);
+}
+
+/**
+ * Resolves an npm-generated `.cmd` shim on Windows to its underlying Node entrypoint script
+ * so CLI invocations bypass `cmd.exe /c` completely (`shell: false`).
+ */
+export function resolveNpmCmdShimToNodeScript(
+  cmdPath: string,
+  readFileFn: (target: string) => string = (target) => fs.readFileSync(target, 'utf8'),
+  existsFn: (target: string) => boolean = (target) => fs.existsSync(target),
+): { nodeExe: string; scriptPath: string } | null {
+  try {
+    if (!/\.(cmd|bat)$/i.test(cmdPath)) {
+      return null;
+    }
+    const raw = readFileFn(cmdPath);
+    const match = /(?:%dp0%|%~dp0)[\\/]+([^"\r\n]+\.(?:js|mjs|cjs))/i.exec(raw);
+    if (!match?.[1]) {
+      return null;
+    }
+    const relTarget = match[1].replace(/[\\/]+/g, path.sep);
+    const scriptPath = path.resolve(path.dirname(cmdPath), relTarget);
+    if (!existsFn(scriptPath)) {
+      return null;
+    }
+    return { nodeExe: process.execPath, scriptPath };
+  } catch {
+    return null;
+  }
+}
+
 function defaultRunCommand(
   executablePath: string,
   args: readonly string[],
@@ -198,12 +233,40 @@ function defaultRunCommand(
     const isWinShim =
       platform === 'win32' && /\.(cmd|bat)$/i.test(executablePath);
     if (isWinShim) {
+      const resolvedNodeShim = resolveNpmCmdShimToNodeScript(executablePath);
+      if (resolvedNodeShim) {
+        const proc = spawnSync(resolvedNodeShim.nodeExe, [resolvedNodeShim.scriptPath, ...args], {
+          env: options.env,
+          input: options.stdinText,
+          encoding: 'utf8',
+          timeout,
+          shell: false,
+          windowsHide: true,
+        });
+        return {
+          ok: proc.status === 0,
+          stdout: proc.stdout ?? '',
+          stderr: proc.stderr ?? '',
+          exitCode: proc.status ?? 1,
+        };
+      }
+
+      if (hasUnsafeWindowsShimArg(executablePath) || args.some((arg) => hasUnsafeWindowsShimArg(arg))) {
+        return {
+          ok: false,
+          stdout: '',
+          stderr: 'UNSAFE_WINDOWS_SHIM_ARGUMENT: shell metacharacters rejected for .cmd/.bat shim',
+          exitCode: 1,
+        };
+      }
+
       const comSpec = options.env['ComSpec'] ?? process.env['ComSpec'] ?? 'cmd.exe';
       const proc = spawnSync(comSpec, ['/d', '/s', '/c', executablePath, ...args], {
         env: options.env,
         input: options.stdinText,
         encoding: 'utf8',
         timeout,
+        shell: false,
         windowsHide: true,
       });
       return {
@@ -488,7 +551,9 @@ export class CliAgentProviderAdapter implements NexPilotProviderAdapter {
 
   public runTurn(request: NexPilotTurnRequest): Promise<NexPilotTurnResult> {
     const start = Date.now();
-    const res = this.scanner.executeAgentCommand(this.id, ['-p', request.prompt], {
+    // Pass prompt via stdin (never raw CLI argv) to eliminate shell-shim argument injection
+    const res = this.scanner.executeAgentCommand(this.id, ['-p'], {
+      stdinText: request.prompt,
       timeoutMs: request.timeoutMs ?? 15000,
     });
     return Promise.resolve({

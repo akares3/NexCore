@@ -14,7 +14,7 @@ flowchart TD
   Store -->|"POST /api/plugins/{toggle,preset,external/*}"| DevGate["Developer PIN Gate (LocalDeveloperPinProvider Argon2id 5/10/15)"]
   PilotUI -->|"POST /api/nexpilot/creator/build"| DevGate
   PilotUI -->|"GET/POST /api/nexpilot/agents/{,connect,disconnect}"| AutoConn["AgentAutoConnector + LocalAgentScanner (.bak Backups + nexcore-erp Skills)"]
-  PilotUI -->|"POST /api/proposals/:id/approve"| OwnerGate["Dry-Run + Owner PIN Proposal Gate"]
+  PilotUI -->|"POST /api/proposals/approve"| OwnerGate["Dry-Run + Owner PIN Proposal Gate"]
 
   subgraph Governance["Layer 2: Entitlement & Security Gates"]
     DevGate

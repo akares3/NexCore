@@ -94,6 +94,24 @@ export interface RunningWebShellServer {
   close: () => Promise<void>;
 }
 
+function isPluginActiveForBranch(
+  pluginManager: NexCorePluginManager,
+  db: DatabaseSync,
+  branchId: string,
+  pluginId: string,
+): boolean {
+  const entry = pluginManager.listCatalogWithStatus(db, branchId).find((c) => c.id === pluginId);
+  if (!entry) {
+    return false;
+  }
+  return (
+    entry.is_installed &&
+    !entry.is_removed &&
+    entry.availability !== 'coming_soon' &&
+    entry.is_enabled
+  );
+}
+
 const MIME_BY_EXT: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -1669,7 +1687,7 @@ export async function startWebShellServer(
           ? path.dirname(path.resolve(options.dbPath))
           : undefined,
     });
-  const enforceDeveloperPin = Boolean(options.enforceDeveloperPin);
+  const enforceDeveloperPin = options.enforceDeveloperPin ?? true;
   const agentScanner = options.agentScanner ?? new LocalAgentScanner();
   const autoConnector =
     options.autoConnector ??
@@ -2145,6 +2163,24 @@ export async function startWebShellServer(
               });
               return;
             }
+          }
+        }
+
+        if (actionName === 'accounting.journal.postFromPlugin') {
+          const targetPluginId =
+            typeof rawPayload['plugin_id'] === 'string' ? rawPayload['plugin_id'].trim() : '';
+          const targetBranchId = resolveEffectiveBranchId(
+            db,
+            typeof rawPayload['branch_id'] === 'string' && rawPayload['branch_id'].trim()
+              ? rawPayload['branch_id'].trim()
+              : defaultBranchId,
+          );
+          if (!targetPluginId || !isPluginActiveForBranch(pluginManager, db, targetBranchId, targetPluginId)) {
+            sendJson(res, 403, {
+              ok: false,
+              error: `PLUGIN_NOT_ENABLED: plugin '${targetPluginId}' is not installed or enabled for branch '${targetBranchId}'`,
+            });
+            return;
           }
         }
 
@@ -3253,26 +3289,51 @@ export async function startWebShellServer(
         }
 
         const rawManifest = body['manifest'];
-        if (typeof rawManifest !== 'object' || rawManifest === null) {
+        if (typeof rawManifest !== 'object' || rawManifest === null || Array.isArray(rawManifest)) {
           sendJson(res, 400, { ok: false, error: 'manifest is required' });
           return;
         }
-        const files =
-          typeof body['files'] === 'object' && body['files'] !== null
-            ? (body['files'] as Record<string, string>)
-            : undefined;
+        const rawFiles = body['files'];
+        let files: Record<string, string> | undefined;
+        if (rawFiles !== undefined) {
+          if (typeof rawFiles !== 'object' || rawFiles === null || Array.isArray(rawFiles)) {
+            sendJson(res, 400, { ok: false, error: 'INVALID_PLUGIN_FILES: files must be a JSON object' });
+            return;
+          }
+          files = {};
+          for (const [relPath, fileVal] of Object.entries(rawFiles as Record<string, unknown>)) {
+            if (typeof fileVal !== 'string') {
+              sendJson(res, 400, {
+                ok: false,
+                error: `INVALID_PLUGIN_FILE_CONTENT: '${relPath}' must be a string`,
+              });
+              return;
+            }
+            files[relPath] = fileVal;
+          }
+        }
 
-        const installed = pluginManager.installExternalPlugin(
-          rawManifest as ExternalPluginManifest,
-          { files, overwrite: true },
-        );
-        const catalog = pluginManager.listCatalogWithStatus(db, branchId);
-        sendJson(res, 200, {
-          ok: true,
-          installed: installed.manifest,
-          catalog,
-          ui_slots: harness.getActiveUiSlots(db, branchId),
-        });
+        try {
+          const installed = pluginManager.installExternalPlugin(
+            rawManifest as ExternalPluginManifest,
+            { files, overwrite: body['overwrite'] === true, db, branchId },
+          );
+          const catalog = pluginManager.listCatalogWithStatus(db, branchId);
+          sendJson(res, 200, {
+            ok: true,
+            installed: installed.manifest,
+            catalog,
+            ui_slots: harness.getActiveUiSlots(db, branchId),
+          });
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isSecurityBlock =
+            msg.startsWith('BOUNDARY_VIOLATION_DETECTED') ||
+            msg.startsWith('BUILTIN_PLUGIN_ID_RESERVED') ||
+            msg.startsWith('MANIFEST_OVERWRITE_FORBIDDEN') ||
+            msg.startsWith('PATH_TRAVERSAL_DETECTED');
+          sendJson(res, isSecurityBlock ? 403 : 400, { ok: false, error: msg });
+        }
         return;
       }
 
@@ -3312,7 +3373,7 @@ export async function startWebShellServer(
           }
         }
 
-        const uninstalled = pluginManager.uninstallExternalPlugin(pluginId);
+        const uninstalled = pluginManager.uninstallExternalPlugin(pluginId, { db, branchId });
         const catalog = pluginManager.listCatalogWithStatus(db, branchId);
         sendJson(res, 200, {
           ok: true,
@@ -3360,7 +3421,7 @@ export async function startWebShellServer(
           }
         }
 
-        const restored = pluginManager.restoreExternalPlugin(pluginId);
+        const restored = pluginManager.restoreExternalPlugin(pluginId, { db, branchId });
         const catalog = pluginManager.listCatalogWithStatus(db, branchId);
         sendJson(res, 200, {
           ok: true,
@@ -3372,11 +3433,22 @@ export async function startWebShellServer(
         return;
       }
 
-      if (method === 'GET' && pathname.startsWith('/api/plugins/external/') && pathname.endsWith('/store')) {
-        const parts = pathname.split('/');
-        const pluginId = parts[4];
+      const externalStoreMatch = /^\/api\/plugins\/external\/([^/]+)\/store$/.exec(pathname);
+      if (externalStoreMatch && method === 'GET') {
+        const pluginId = decodeURIComponent(externalStoreMatch[1] ?? '').trim();
         if (!pluginId) {
           sendJson(res, 400, { ok: false, error: 'plugin_id is required' });
+          return;
+        }
+        const branchId = resolveEffectiveBranchId(
+          db,
+          reqUrl.searchParams.get('branch_id') ?? defaultBranchId,
+        );
+        if (!isPluginActiveForBranch(pluginManager, db, branchId, pluginId)) {
+          sendJson(res, 403, {
+            ok: false,
+            error: `PLUGIN_NOT_ENABLED: plugin '${pluginId}' is not installed or enabled`,
+          });
           return;
         }
         const storeKey = reqUrl.searchParams.get('key') ?? 'store';
@@ -3385,16 +3457,32 @@ export async function startWebShellServer(
         return;
       }
 
-      if (method === 'POST' && pathname.startsWith('/api/plugins/external/') && pathname.endsWith('/store')) {
-        const parts = pathname.split('/');
-        const pluginId = parts[4];
+      if (externalStoreMatch && method === 'POST') {
+        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
+        const pluginId = decodeURIComponent(externalStoreMatch[1] ?? '').trim();
         if (!pluginId) {
           sendJson(res, 400, { ok: false, error: 'plugin_id is required' });
           return;
         }
         const body = await readJsonBody(req);
-        const storeKey = reqUrl.searchParams.get('key') ?? (typeof body['key'] === 'string' ? body['key'] : 'store');
-        const data = (typeof body['data'] === 'object' && body['data'] !== null ? body['data'] : body) as Record<string, unknown>;
+        const branchId = resolveEffectiveBranchId(
+          db,
+          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+            ? body['branch_id'].trim()
+            : defaultBranchId,
+        );
+        if (!isPluginActiveForBranch(pluginManager, db, branchId, pluginId)) {
+          sendJson(res, 403, {
+            ok: false,
+            error: `PLUGIN_NOT_ENABLED: plugin '${pluginId}' is not installed or enabled`,
+          });
+          return;
+        }
+        const storeKey =
+          reqUrl.searchParams.get('key') ?? (typeof body['key'] === 'string' ? body['key'] : 'store');
+        const data = (
+          typeof body['data'] === 'object' && body['data'] !== null ? body['data'] : body
+        ) as Record<string, unknown>;
         pluginManager.writePluginStore(pluginId, data, storeKey);
         sendJson(res, 200, { ok: true, plugin_id: pluginId, store: data });
         return;
@@ -3409,6 +3497,14 @@ export async function startWebShellServer(
             ? body['branch_id'].trim()
             : defaultBranchId,
         );
+        const pluginId = typeof body['plugin_id'] === 'string' ? body['plugin_id'].trim() : '';
+        if (!pluginId || !isPluginActiveForBranch(pluginManager, db, branchId, pluginId)) {
+          sendJson(res, 403, {
+            ok: false,
+            error: `PLUGIN_NOT_ENABLED: plugin '${pluginId}' is not installed or enabled for branch '${branchId}'`,
+          });
+          return;
+        }
         const actorId = session.userId;
         const deviceId =
           typeof body['device_id'] === 'string' && body['device_id'].trim()
@@ -3423,7 +3519,7 @@ export async function startWebShellServer(
           'accounting.journal.postFromPlugin',
           {
             branch_id: branchId,
-            plugin_id: body['plugin_id'],
+            plugin_id: pluginId,
             description: body['description'],
             lines: body['lines'],
             entry_date: body['entry_date'],
@@ -3445,6 +3541,7 @@ export async function startWebShellServer(
 
       // 11c. NexPilot Local CLI Agents Auto-Connector & Developer Plugin Creator
       if (method === 'GET' && pathname === '/api/nexpilot/agents') {
+        requireRole(session.roleCode, ['owner', 'manager']);
         const probe = reqUrl.searchParams.get('probe') === '1';
         const agents = agentScanner.scanAll({ probeVersion: probe });
         const connections = autoConnector.listConnections(db);
@@ -3466,13 +3563,27 @@ export async function startWebShellServer(
           sendJson(res, 400, { ok: false, error: 'Unsupported agent_id for auto-connect' });
           return;
         }
+        const allBranches = body['all_branches'] === true;
+        if (allBranches && session.roleCode !== 'owner') {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'OWNER_ROLE_REQUIRED_FOR_ALL_BRANCHES',
+          });
+          return;
+        }
         const branchId = resolveEffectiveBranchId(
           db,
           typeof body['branch_id'] === 'string' && body['branch_id'].trim()
             ? body['branch_id'].trim()
             : defaultBranchId,
         );
-        const allBranches = body['all_branches'] === true;
+        if (session.roleCode !== 'owner' && session.branchId && branchId !== session.branchId) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'CROSS_BRANCH_CONNECT_DENIED',
+          });
+          return;
+        }
         const deviceId =
           typeof body['device_id'] === 'string' && body['device_id'].trim()
             ? body['device_id'].trim()

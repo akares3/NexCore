@@ -153,7 +153,11 @@ export class LocalDeveloperPinProvider implements PluginEntitlementProvider {
   }
 
   private loadState(): StoredDeveloperGateState {
-    if (this.inMemoryOnly && this.inMemoryState) {
+    if (this.inMemoryState && (this.inMemoryOnly || !this.gateFilePath)) {
+      return this.inMemoryState;
+    }
+
+    if (this.inMemoryState) {
       return this.inMemoryState;
     }
 
@@ -203,7 +207,7 @@ export class LocalDeveloperPinProvider implements PluginEntitlementProvider {
       fs.mkdirSync(path.dirname(this.gateFilePath), { recursive: true });
       fs.writeFileSync(this.gateFilePath, JSON.stringify(state, null, 2), 'utf8');
     } catch {
-      // In read-only environments, fall back to in-memory state
+      // In read-only environments, fall back to in-memory state so lockouts persist
       this.inMemoryState = { ...state };
     }
   }

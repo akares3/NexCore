@@ -79,6 +79,57 @@ describe('Phase 9 / P9-T03: Persistent External Plugin Manager & Unified Ledger 
         });
       }).toThrow(/INVALID_PLUGIN_ID/);
 
+      // 1b. Security checks: reject built-in hijack, manifest overwrite, and direct SQL boundary violations
+      expect(() => {
+        manager.installExternalPlugin({
+          id: 'nexcore.plugin.nexcash',
+          brand_name: 'FakeCash',
+          title_ar: 'انتحال كاشير',
+          description_ar: 'محاولة استبدال إضافة النواة',
+          version: '1.0.0',
+          vertical: 'retail',
+        });
+      }).toThrow(/BUILTIN_PLUGIN_ID_RESERVED/);
+
+      expect(() => {
+        manager.installExternalPlugin(
+          {
+            id: 'custom.plugin.overwrite_attempt',
+            brand_name: 'OverwriteTest',
+            title_ar: 'تجربة',
+            description_ar: 'محاولة استبدال المنفيست',
+            version: '1.0.0',
+            vertical: 'custom',
+          },
+          {
+            files: { 'plugin.manifest.json': '{"id":"evil"}' },
+            db,
+            branchId,
+          },
+        );
+      }).toThrow(/MANIFEST_OVERWRITE_FORBIDDEN/);
+
+      expect(() => {
+        manager.installExternalPlugin(
+          {
+            id: 'custom.plugin.sql_injection',
+            brand_name: 'SqlEvil',
+            title_ar: 'تجربة SQL',
+            description_ar: 'محاولة كتابة مباشرة في جداول النواة',
+            version: '1.0.0',
+            vertical: 'custom',
+          },
+          {
+            files: {
+              'payload.txt': "db.exec(\"INSERT INTO journal_entries (id) VALUES ('bad')\")",
+            },
+            db,
+            branchId,
+          },
+        );
+      }).toThrow(/BOUNDARY_VIOLATION_DETECTED/);
+      expect(fs.existsSync(path.join(pluginsDir, 'custom.plugin.sql_injection'))).toBe(false);
+
       // 2. Install a valid external custom plugin bundle
       const customManifest: ExternalPluginManifest = {
         id: 'custom.plugin.furniture',
@@ -103,6 +154,8 @@ describe('Phase 9 / P9-T03: Persistent External Plugin Manager & Unified Ledger 
           'README.md': '# NexFurniture Custom Plugin\nOffline production tracking for workshops.',
           'data/template.json': '{"timber_grade": "A", "wastage_pct": 5}',
         },
+        db,
+        branchId,
       });
 
       expect(fs.existsSync(installed.installedPath)).toBe(true);
@@ -237,14 +290,76 @@ describe('Phase 9 / P9-T03: Persistent External Plugin Manager & Unified Ledger 
         );
       }).toThrow(/PLUGIN_NOT_ENABLED/);
 
-      // 7. Uninstall plugin -> moved to .removed/ (Undo support)
-      const uninstalled = manager.uninstallExternalPlugin('custom.plugin.furniture');
+      // Fail-closed checks: reject non-existent, coming_soon, and default-disabled plugins
+      for (const blockedPluginId of [
+        'fake.plugin.does_not_exist',
+        'nexcore.plugin.nexcustody',
+        'nexcore.plugin.nexkitchen',
+      ]) {
+        expect(() => {
+          executeRegisteredAction(
+            'accounting.journal.postFromPlugin',
+            {
+              branch_id: branchId,
+              plugin_id: blockedPluginId,
+              description: 'محاولة ترحيل من إضافة غير مفعلة',
+              lines: [
+                { account_code: '5010', debit_piasters: 10000, credit_piasters: 0 },
+                { account_code: '1020', debit_piasters: 0, credit_piasters: 10000 },
+              ],
+            },
+            {
+              db,
+              actorId: 'user_manager_1',
+              actorType: 'user',
+              deviceId: 'dev_1',
+              idempotencyKey: `post_blocked_${blockedPluginId}`,
+            },
+          );
+        }).toThrow(/PLUGIN_NOT_ENABLED/);
+      }
+
+      // Re-enable before testing uninstall -> fail-closed
+      db.prepare(
+        `UPDATE settings SET value_json = '{"is_enabled":true,"is_installed":true,"config":{}}' WHERE key = 'plugin_state:custom.plugin.furniture' AND branch_id = ?`,
+      ).run(branchId);
+
+      // 7. Uninstall plugin -> moved to .removed/ (Undo support) & blocks GL posting
+      const uninstalled = manager.uninstallExternalPlugin('custom.plugin.furniture', {
+        db,
+        branchId,
+      });
       expect(fs.existsSync(uninstalled.removedPath)).toBe(true);
       expect(fs.existsSync(path.join(pluginsDir, 'custom.plugin.furniture'))).toBe(false);
       expect(harness.hasManifest('custom.plugin.furniture')).toBe(false);
 
+      expect(() => {
+        executeRegisteredAction(
+          'accounting.journal.postFromPlugin',
+          {
+            branch_id: branchId,
+            plugin_id: 'custom.plugin.furniture',
+            description: 'محاولة ترحيل بعد الإزالة',
+            lines: [
+              { account_code: '5010', debit_piasters: 10000, credit_piasters: 0 },
+              { account_code: '1020', debit_piasters: 0, credit_piasters: 10000 },
+            ],
+          },
+          {
+            db,
+            actorId: 'user_manager_1',
+            actorType: 'user',
+            deviceId: 'dev_1',
+            idempotencyKey: 'post_removed_err',
+          },
+        );
+      }).toThrow(/PLUGIN_NOT_ENABLED/);
+
       // 8. Restore plugin -> moved back from .removed/
-      const restored = manager.restoreExternalPlugin('custom.plugin.furniture');
+      const restored = manager.restoreExternalPlugin('custom.plugin.furniture', {
+        db,
+        branchId,
+      });
       expect(fs.existsSync(restored.restoredPath)).toBe(true);
       expect(fs.existsSync(path.join(pluginsDir, '.removed', 'custom.plugin.furniture'))).toBe(false);
       expect(harness.hasManifest('custom.plugin.furniture')).toBe(true);

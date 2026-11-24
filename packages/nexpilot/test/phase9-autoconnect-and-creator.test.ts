@@ -110,11 +110,37 @@ describe('Phase 9 / P9-T07 & P9-T08: 1-Click Auto-Connector & Developer Plugin C
       const nexcoreClaude = claudeParsed.mcpServers['nexcore-erp'];
       expect(nexcoreClaude).toBeDefined();
       expect(nexcoreClaude?.env?.['NEXCORE_BRANCH_ID']).toBe('branch_br1');
+      expect(nexcoreClaude?.args.some((a) => a.startsWith('--token='))).toBe(false);
 
-      const tokenArg = nexcoreClaude?.args.find((a) => a.startsWith('--token='));
-      expect(tokenArg).toBeDefined();
-      const rawToken = (tokenArg ?? '').slice('--token='.length);
+      let rawToken = nexcoreClaude?.env?.['NEXCORE_MCP_TOKEN'] ?? '';
       expect(rawToken.startsWith('nxm_')).toBe(true);
+
+      // Reconnecting to another branch cleans previous branch connection rows cleanly (1 row total)
+      db.prepare(
+        `INSERT INTO branches (id, organization_id, code, name, is_local_server, is_active, created_at)
+         VALUES ('branch_nasr', 'org_default', 'BR-NASR', 'فرع مدينة نصر', 0, 1, '2026-01-01T00:00:00Z')`,
+      ).run();
+      connector.connectAgent(db, {
+        agentId: 'claude',
+        branchId: 'branch_nasr',
+        issuerUserId: 'user_owner_default',
+        deviceId: 'device_srv_br1',
+      });
+      const reconnConn = connector.connectAgent(db, {
+        agentId: 'claude',
+        branchId: 'branch_br1',
+        issuerUserId: 'user_owner_default',
+        deviceId: 'device_srv_br1',
+      });
+      const claudeRows = db
+        .prepare("SELECT COUNT(*) AS cnt FROM settings WHERE key = 'nexpilot_agent_conn:claude'")
+        .get() as { cnt: number };
+      expect(claudeRows.cnt).toBe(1);
+      const claudeReconnParsed = JSON.parse(fs.readFileSync(claudeConfigPath, 'utf8')) as {
+        mcpServers: Record<string, { env?: Record<string, string> }>;
+      };
+      rawToken = claudeReconnParsed.mcpServers['nexcore-erp']?.env?.['NEXCORE_MCP_TOKEN'] ?? '';
+      expect(reconnConn.token_id).toBeTruthy();
 
       // Verify SKILL.md + all 4 playbooks were installed natively
       expect(fs.existsSync(path.join(claudeConn.skill_dir, 'SKILL.md'))).toBe(true);
@@ -182,7 +208,7 @@ describe('Phase 9 / P9-T07 & P9-T08: 1-Click Auto-Connector & Developer Plugin C
           reason: 'p9_t07_disconnect',
         });
         expect(claudeDisc.disconnected).toBe(true);
-        expect(claudeDisc.revoked_token_id).toBe(claudeConn.token_id);
+        expect(claudeDisc.revoked_token_id).toBe(reconnConn.token_id);
         expect(fs.existsSync(claudeDisc.backup_path ?? '')).toBe(true);
         expect(fs.existsSync(claudeConn.skill_dir)).toBe(false);
 

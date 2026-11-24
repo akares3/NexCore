@@ -387,6 +387,8 @@ export class NexPilotPluginCreator {
       const installed = this.pluginManager.installExternalPlugin(card.manifest, {
         files: bundleFiles,
         overwrite: params.overwrite ?? false,
+        db,
+        branchId: params.branchId,
       });
 
       const catalog = this.pluginManager.listCatalogWithStatus(db, params.branchId);
@@ -423,7 +425,10 @@ export class NexPilotPluginCreator {
       throw new Error(entitlement.reason || 'DEVELOPER_PIN_REQUIRED');
     }
 
-    const res = this.pluginManager.uninstallExternalPlugin(params.pluginId);
+    const res = this.pluginManager.uninstallExternalPlugin(params.pluginId, {
+      db,
+      branchId: params.branchId,
+    });
     return {
       removedPath: res.removedPath,
       catalog: this.pluginManager.listCatalogWithStatus(db, params.branchId),
@@ -451,7 +456,10 @@ export class NexPilotPluginCreator {
       throw new Error(entitlement.reason || 'DEVELOPER_PIN_REQUIRED');
     }
 
-    const res = this.pluginManager.restoreExternalPlugin(params.pluginId);
+    const res = this.pluginManager.restoreExternalPlugin(params.pluginId, {
+      db,
+      branchId: params.branchId,
+    });
     return {
       ...res,
       catalog: this.pluginManager.listCatalogWithStatus(db, params.branchId),

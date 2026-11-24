@@ -233,6 +233,47 @@ describe('Phase 9 / WP 9.5: Web Shell Pilot APIs, Creator + GL Posting & UI Rout
         okJson.catalog.some((c) => c.id === 'custom.plugin.stone_quarry' && c.is_installed),
       ).toBe(true);
 
+      // 2b. RBAC & Privilege Escalation Guards (P1-2)
+      const cashierLogin = await fetch(`${server.url}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: 'user_cashier_1', pin_code: '1234' }),
+      });
+      expect(cashierLogin.status).toBe(200);
+      const cashierCookie = (cashierLogin.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+
+      const cashierAgentsRes = await authedFetch(
+        `${server.url}/api/nexpilot/agents?probe=0`,
+        cashierCookie,
+      );
+      expect(cashierAgentsRes.status).toBe(403);
+
+      const cashierStoreRes = await authedFetch(
+        `${server.url}/api/plugins/external/custom.plugin.stone_quarry/store`,
+        cashierCookie,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ data: { tampered: true } }),
+        },
+      );
+      expect(cashierStoreRes.status).toBe(403);
+
+      // Manager MUST NOT mint owner-wide all_branches tokens
+      const mgrAllBranchRes = await authedFetch(
+        `${server.url}/api/nexpilot/agents/connect`,
+        cookie,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ agent_id: 'claude', branch_id: 'branch_br1', all_branches: true }),
+        },
+      );
+      expect(mgrAllBranchRes.status).toBe(403);
+      expect(((await mgrAllBranchRes.json()) as { error: string }).error).toBe(
+        'OWNER_ROLE_REQUIRED_FOR_ALL_BRANCHES',
+      );
+
       // 3. Post balanced GL entry from the newly created plugin via Unified Ledger Bridge
       const journalRes = await authedFetch(`${server.url}/api/plugins/external/journal`, cookie, {
         method: 'POST',
@@ -271,6 +312,24 @@ describe('Phase 9 / WP 9.5: Web Shell Pilot APIs, Creator + GL Posting & UI Rout
       });
       expect(uninstOk.status).toBe(200);
 
+      // Store read & write MUST fail-closed (403) while external plugin is uninstalled
+      const storeWhileRemovedGet = await authedFetch(
+        `${server.url}/api/plugins/external/custom.plugin.stone_quarry/store`,
+        cookie,
+      );
+      expect(storeWhileRemovedGet.status).toBe(403);
+
+      const storeWhileRemovedPost = await authedFetch(
+        `${server.url}/api/plugins/external/custom.plugin.stone_quarry/store`,
+        cookie,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ data: { blocked: true } }),
+        },
+      );
+      expect(storeWhileRemovedPost.status).toBe(403);
+
       const restoreOk = await authedFetch(`${server.url}/api/plugins/external/restore`, cookie, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -281,6 +340,69 @@ describe('Phase 9 / WP 9.5: Web Shell Pilot APIs, Creator + GL Posting & UI Rout
         }),
       });
       expect(restoreOk.status).toBe(200);
+
+      // 4b. Live Proposal Approve & Reject endpoints matching PilotPage.tsx (P1-3)
+      const createPropApprove = await authedFetch(`${server.url}/api/proposals/create`, cookie, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          branch_id: 'branch_br1',
+          action_name: 'inventory.warehouse.create',
+          summary_ar: 'إنشاء مخزن فرعي via Pilot',
+          payload: {
+            branch_id: 'branch_br1',
+            code: 'WH-PILOT-1',
+            name: 'مخزن Pilot التجريبي',
+            is_primary: 0,
+          },
+        }),
+      });
+      expect(createPropApprove.status).toBe(200);
+      const propApproveJson = (await createPropApprove.json()) as {
+        proposal: { proposal_id: string };
+      };
+
+      const approveHttpRes = await authedFetch(`${server.url}/api/proposals/approve`, cookie, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          proposal_id: propApproveJson.proposal.proposal_id,
+          approver_user_id: 'user_owner_default',
+          approver_pin: '0000',
+          reason: 'موافق عليه عبر NexPilot',
+        }),
+      });
+      expect(approveHttpRes.status).toBe(200);
+
+      const createPropReject = await authedFetch(`${server.url}/api/proposals/create`, cookie, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          branch_id: 'branch_br1',
+          action_name: 'inventory.warehouse.create',
+          summary_ar: 'مقترح مرفوض',
+          payload: {
+            branch_id: 'branch_br1',
+            code: 'WH-PILOT-2',
+            name: 'مخزن مرفوض',
+            is_primary: 0,
+          },
+        }),
+      });
+      expect(createPropReject.status).toBe(200);
+      const propRejectJson = (await createPropReject.json()) as {
+        proposal: { proposal_id: string };
+      };
+
+      const rejectHttpRes = await authedFetch(`${server.url}/api/proposals/reject`, cookie, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          proposal_id: propRejectJson.proposal.proposal_id,
+          reason: 'مرفوض بعد المراجعة',
+        }),
+      });
+      expect(rejectHttpRes.status).toBe(200);
 
       // 5. UI Routing & SSR Render of PilotPage
       expect(ROUTE_LABELS_AR.pilot).toBeTruthy();
