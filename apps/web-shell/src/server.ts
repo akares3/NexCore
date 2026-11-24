@@ -15,12 +15,14 @@ import {
 import { openDatabase } from '@nexcore/database';
 import type { StockTransferRecord } from '@nexcore/inventory';
 import {
+  LocalDeveloperPinProvider,
   NexCorePluginHarness,
   approveAndExecuteProposal,
   createDryRunProposal,
   listCustomerSummaries,
   listProposals,
   rejectProposal,
+  type PluginEntitlementProvider,
   type VerticalPresetName,
 } from '@nexcore/plugin-harness';
 import {
@@ -66,6 +68,9 @@ export interface WebShellServerOptions {
   publicDir?: string;
   sessionStore?: InMemorySessionStore;
   onResetDatabase?: (mode: 'empty' | 'demo', orgName?: string, branchName?: string) => DatabaseSync;
+  enforceDeveloperPin?: boolean;
+  developerPinProvider?: PluginEntitlementProvider;
+  allowLegacyTestBypass?: boolean;
 }
 
 export interface RunningWebShellServer {
@@ -1629,6 +1634,15 @@ export async function startWebShellServer(
   const dbRef: { current: DatabaseSync } = { current: options.db };
   const sessionStore = options.sessionStore ?? new InMemorySessionStore();
   const harness = new NexCorePluginHarness();
+  const entitlementProvider: PluginEntitlementProvider =
+    options.developerPinProvider ??
+    new LocalDeveloperPinProvider({
+      nexcoreHome:
+        options.dbPath && options.dbPath !== ':memory:'
+          ? path.dirname(path.resolve(options.dbPath))
+          : undefined,
+    });
+  const enforceDeveloperPin = Boolean(options.enforceDeveloperPin);
   let cloudTransport = new InMemoryCloudSyncTransport();
   let syncEngine = new CloudSyncEngine({
     db: dbRef.current,
@@ -3061,6 +3075,25 @@ export async function startWebShellServer(
             ? body['branch_id'].trim()
             : defaultBranchId,
         );
+        if (enforceDeveloperPin) {
+          const developerPin =
+            typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
+          const entitlement = await entitlementProvider.verifyEntitlement({
+            branchId,
+            developerPin,
+            actorId: session.userId,
+            allowTestBypass: options.allowLegacyTestBypass,
+          });
+          if (!entitlement.allowed) {
+            sendJson(res, 403, {
+              ok: false,
+              error: entitlement.reason || 'DEVELOPER_PIN_REQUIRED',
+              message_ar: 'تفعيل أو تعديل الإضافات يتطلب رقم PIN المطور الخاص بـ NexSolutions',
+              lockout_remaining_ms: entitlement.lockoutRemainingMs,
+            });
+            return;
+          }
+        }
         const presetRaw = typeof body['preset'] === 'string' ? body['preset'].trim() : '';
         if (presetRaw !== 'retail' && presetRaw !== 'fnb' && presetRaw !== 'hybrid') {
           sendJson(res, 400, { ok: false, error: 'preset must be retail, fnb, or hybrid' });
@@ -3101,6 +3134,26 @@ export async function startWebShellServer(
         if (!pluginId) {
           sendJson(res, 400, { ok: false, error: 'plugin_id is required' });
           return;
+        }
+        if (enforceDeveloperPin) {
+          const developerPin =
+            typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
+          const entitlement = await entitlementProvider.verifyEntitlement({
+            branchId,
+            pluginId,
+            developerPin,
+            actorId: session.userId,
+            allowTestBypass: options.allowLegacyTestBypass,
+          });
+          if (!entitlement.allowed) {
+            sendJson(res, 403, {
+              ok: false,
+              error: entitlement.reason || 'DEVELOPER_PIN_REQUIRED',
+              message_ar: 'تفعيل أو تعديل الإضافات يتطلب رقم PIN المطور الخاص بـ NexSolutions',
+              lockout_remaining_ms: entitlement.lockoutRemainingMs,
+            });
+            return;
+          }
         }
         const actorId = session.userId;
         const deviceId =

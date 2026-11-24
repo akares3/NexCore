@@ -37,6 +37,7 @@ async function main(): Promise<void> {
     backupDir: path.resolve(path.dirname(dbPath), 'backups'),
     host,
     port,
+    enforceDeveloperPin: true,
   });
   const lanIps = getLanIpv4Addresses();
 

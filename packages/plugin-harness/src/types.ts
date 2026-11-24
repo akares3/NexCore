@@ -1,11 +1,79 @@
-export type PluginVertical = 'core' | 'retail' | 'fnb' | 'crm' | 'owner' | 'ai';
+export type PluginVertical =
+  | 'core'
+  | 'retail'
+  | 'fnb'
+  | 'crm'
+  | 'owner'
+  | 'ai'
+  | 'custody'
+  | 'contracting'
+  | 'manufacturing'
+  | 'custom';
 
 export type PluginUiSlotKind =
   | 'sidebar_route'
   | 'pos_toolbar'
   | 'pos_checkout_panel'
   | 'dashboard_widget'
-  | 'settings_panel';
+  | 'settings_panel'
+  | 'launcher_tile';
+
+export type PluginAvailability = 'installed' | 'builtin' | 'coming_soon';
+
+export interface PluginUiFieldDefinition {
+  name: string;
+  label_ar: string;
+  label_en?: string;
+  type: 'text' | 'number' | 'date' | 'select' | 'boolean' | 'currency_piasters';
+  required?: boolean;
+  options?: Array<{ label_ar: string; value: string }>;
+}
+
+export interface PluginUiKpiDefinition {
+  key: string;
+  title_ar: string;
+  title_en?: string;
+  format?: 'number' | 'currency_egp' | 'percent';
+}
+
+export interface PluginUiActionDefinition {
+  action_id: string;
+  label_ar: string;
+  action_name?: string;
+  post_to_journal?: boolean;
+  requires_confirmation?: boolean;
+}
+
+export interface PluginUiSchema {
+  version: '1.0';
+  kpis?: PluginUiKpiDefinition[];
+  fields?: PluginUiFieldDefinition[];
+  actions?: PluginUiActionDefinition[];
+  primary_table_name?: string;
+}
+
+export interface PluginEntitlementContext {
+  branchId: string;
+  pluginId?: string;
+  developerPin?: string;
+  deviceId?: string;
+  actorId?: string;
+  allowTestBypass?: boolean;
+}
+
+export interface PluginEntitlementResult {
+  allowed: boolean;
+  reason?: string;
+  lockoutRemainingMs?: number;
+  tier?: 'none' | 'tier_5_attempts' | 'tier_10_attempts' | 'tier_15_attempts';
+}
+
+export interface PluginEntitlementProvider {
+  id: string;
+  verifyEntitlement: (
+    ctx: PluginEntitlementContext,
+  ) => Promise<PluginEntitlementResult> | PluginEntitlementResult;
+}
 
 export type KernelModuleId = 'inventory' | 'accounting' | 'pos' | 'kds';
 
@@ -30,6 +98,10 @@ export interface NexCorePluginManifest {
   actions: readonly string[];
   ui_slots: readonly PluginUiSlotDescriptor[];
   default_enabled: boolean;
+  availability?: PluginAvailability;
+  icon?: string;
+  ui_schema?: PluginUiSchema;
+  client_entry?: string;
 }
 
 export interface PluginRuntimeStatus {

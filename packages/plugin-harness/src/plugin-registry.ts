@@ -49,6 +49,8 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       },
     ],
     default_enabled: true,
+    availability: 'builtin',
+    icon: 'cashier',
   },
   {
     id: 'nexcore.plugin.nexstock',
@@ -87,6 +89,8 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       },
     ],
     default_enabled: true,
+    availability: 'builtin',
+    icon: 'inventory',
   },
   {
     id: 'nexcore.plugin.nexbooks',
@@ -116,6 +120,8 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       },
     ],
     default_enabled: true,
+    availability: 'builtin',
+    icon: 'ledger',
   },
   {
     id: 'nexcore.plugin.nexcrm',
@@ -124,7 +130,7 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     description_ar: 'بحث بآخر 4 أرقام موبايل، سجل المشتريات، تصنيف VIP، نقاط الولاء، وإرسال الفاتورة عبر WhatsApp.',
     version: '1.0.0',
     vertical: 'crm',
-    requires: ['nexcore.plugin.nexcash'],
+    requires: [],
     actions: ['crm.customer.upsert', 'crm.customer.lookup'],
     ui_slots: [
       {
@@ -144,6 +150,8 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       },
     ],
     default_enabled: true,
+    availability: 'builtin',
+    icon: 'users',
   },
   {
     id: 'nexcore.plugin.nexkitchen',
@@ -181,6 +189,8 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       },
     ],
     default_enabled: false,
+    availability: 'builtin',
+    icon: 'utensils',
   },
   {
     id: 'nexcore.plugin.nexpulse',
@@ -202,6 +212,8 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       },
     ],
     default_enabled: true,
+    availability: 'builtin',
+    icon: 'activity',
   },
   {
     id: 'nexcore.plugin.nexpilot',
@@ -223,6 +235,50 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       },
     ],
     default_enabled: true,
+    availability: 'builtin',
+    icon: 'bot',
+  },
+  {
+    id: 'nexcore.plugin.nexcustody',
+    brand_name: 'NexCustody',
+    title_ar: 'العهد والخزائن والخدمات',
+    description_ar: 'إدارة العهد الشخصية والخزائن الرئيسية والفرعية وتسويات الموردين والخدمات (مستوحى من TheBridgeACC).',
+    version: '0.1.0',
+    vertical: 'custody',
+    requires: ['nexcore.plugin.nexbooks'],
+    actions: [],
+    ui_slots: [],
+    default_enabled: false,
+    availability: 'coming_soon',
+    icon: 'wallet',
+  },
+  {
+    id: 'nexcore.plugin.nexcontracting',
+    brand_name: 'NexContracting',
+    title_ar: 'المقاولات والمشاريع',
+    description_ar: 'مستخلصات المقاولين، مقاولي الباطن، عهد المهندسين، ومتابعة تكاليف المشاريع ومراكز التكلفة.',
+    version: '0.1.0',
+    vertical: 'contracting',
+    requires: ['nexcore.plugin.nexbooks'],
+    actions: [],
+    ui_slots: [],
+    default_enabled: false,
+    availability: 'coming_soon',
+    icon: 'building',
+  },
+  {
+    id: 'nexcore.plugin.nexfurniture',
+    brand_name: 'NexFurniture',
+    title_ar: 'الموبيليا والتصنيع',
+    description_ar: 'أوامر تشغيل الورش، خامات الأخشاب والأقمشة، تسليمات المعارض، والربط المخزني والمالي بالقطعة.',
+    version: '0.1.0',
+    vertical: 'manufacturing',
+    requires: ['nexcore.plugin.nexstock', 'nexcore.plugin.nexbooks'],
+    actions: [],
+    ui_slots: [],
+    default_enabled: false,
+    availability: 'coming_soon',
+    icon: 'hammer',
   },
 ];
 
@@ -396,6 +452,9 @@ export class NexCorePluginHarness {
     }
 
     if (enabled) {
+      if (manifest.availability === 'coming_soon') {
+        throw new Error(`PLUGIN_NOT_AVAILABLE: plugin '${pluginId}' is marked as coming soon`);
+      }
       for (const reqId of manifest.requires) {
         if (!this.isPluginEnabled(db, branchId, reqId)) {
           throw new Error(

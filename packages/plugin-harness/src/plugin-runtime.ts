@@ -46,6 +46,10 @@ export const DEFAULT_CAPABILITY_SEAMS: ReadonlyArray<{ name: string; description
     name: 'sessionStore',
     description: 'Authenticated web-shell session persistence capability seam',
   },
+  {
+    name: 'pluginEntitlement',
+    description: 'Developer entitlement and PIN verification capability seam for plugin management',
+  },
 ];
 
 export interface PluginContext {
