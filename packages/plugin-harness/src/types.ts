@@ -104,6 +104,45 @@ export interface NexCorePluginManifest {
   client_entry?: string;
 }
 
+export interface ExternalPluginManifest {
+  id: string;
+  brand_name: string;
+  title_ar: string;
+  description_ar: string;
+  version: string;
+  vertical: PluginVertical;
+  requires?: readonly string[];
+  actions?: readonly string[];
+  ui_slots?: readonly PluginUiSlotDescriptor[];
+  default_enabled?: boolean;
+  availability?: PluginAvailability;
+  icon?: string;
+  ui_schema?: PluginUiSchema;
+  client_entry?: string;
+  author?: string;
+  created_at?: string;
+}
+
+export interface CatalogPluginItem {
+  id: string;
+  brand_name: string;
+  title_ar: string;
+  description_ar: string;
+  version: string;
+  vertical: PluginVertical;
+  icon?: string;
+  availability: PluginAvailability;
+  is_installed: boolean;
+  is_enabled: boolean;
+  is_external: boolean;
+  is_removed: boolean;
+  requires: readonly string[];
+  ui_slots: readonly PluginUiSlotDescriptor[];
+  ui_schema?: PluginUiSchema;
+  client_entry?: string;
+  updated_at?: string | null;
+}
+
 export interface PluginRuntimeStatus {
   manifest: NexCorePluginManifest;
   branch_id: string;

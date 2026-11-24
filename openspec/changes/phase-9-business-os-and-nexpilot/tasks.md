@@ -5,18 +5,18 @@
 ---
 
 ## `WP 9.1` — Business OS Kernel, Decoupled Catalog & `Developer PIN Gate`
-- [ ] Extend `packages/plugin-harness/src/types.ts` (`PluginVertical`, `PluginUiSlotKind` + `'launcher_tile'`, `PluginAvailability`, `ui_schema?`, `client_entry?`, `PluginEntitlementProvider`).
-- [ ] Add `'pluginEntitlement'` CapabilitySeam in `packages/plugin-harness/src/plugin-runtime.ts`.
-- [ ] Create `packages/plugin-harness/src/developer-gate.ts` (`LocalDeveloperPinProvider` using `Argon2id` + independent `5/10/15` lockout, zero hash exposure via API).
-- [ ] Decouple `nexcore.plugin.nexcrm` from `nexcore.plugin.nexcash` and add `coming_soon` catalog entries (`nexcustody`, `nexcontracting`, `nexfurniture`) in `packages/plugin-harness/src/plugin-registry.ts`.
-- [ ] Enforce `developer_pin` (`403 DEVELOPER_PIN_REQUIRED`) on `/api/plugins/toggle` and `/api/plugins/preset` in `apps/web-shell/src/server.ts`.
-- [ ] Add & pass tests `P9-T01` (decoupled `NexCash`/`NexCRM`) and `P9-T02` (`Owner PIN` blocked / `Developer PIN` accepted); run `pnpm typecheck && pnpm lint && pnpm test`.
+- [x] Extend `packages/plugin-harness/src/types.ts` (`PluginVertical`, `PluginUiSlotKind` + `'launcher_tile'`, `PluginAvailability`, `ui_schema?`, `client_entry?`, `PluginEntitlementProvider`).
+- [x] Add `'pluginEntitlement'` CapabilitySeam in `packages/plugin-harness/src/plugin-runtime.ts`.
+- [x] Create `packages/plugin-harness/src/developer-gate.ts` (`LocalDeveloperPinProvider` using `Argon2id` + independent `5/10/15` lockout, zero hash exposure via API).
+- [x] Decouple `nexcore.plugin.nexcrm` from `nexcore.plugin.nexcash` and add `coming_soon` catalog entries (`nexcustody`, `nexcontracting`, `nexfurniture`) in `packages/plugin-harness/src/plugin-registry.ts`.
+- [x] Enforce `developer_pin` (`403 DEVELOPER_PIN_REQUIRED`) on `/api/plugins/toggle` and `/api/plugins/preset` in `apps/web-shell/src/server.ts`.
+- [x] Add & pass tests `P9-T01` (decoupled `NexCash`/`NexCRM`) and `P9-T02` (`Owner PIN` blocked / `Developer PIN` accepted); run `pnpm typecheck && pnpm lint && pnpm test`.
 
 ## `WP 9.2` — Persistent External Plugin Manager & Unified Ledger Bridge
-- [ ] Create `packages/plugin-harness/src/plugin-manager.ts` (`installExternalPlugin`, `uninstallExternalPlugin` -> `.removed/` for `Undo`, `restoreExternalPlugin`, `listCatalogWithStatus`, isolated per-plugin store, strict `path.resolve()` traversal guard).
-- [ ] Register `accounting.journal.postFromPlugin` in `modules/accounting` validating active plugin status, valid GL codes, `Number.isInteger` piasters (`SUM(debit) === SUM(credit) > 0`), `idempotency_key`, and `audit_logs` source plugin metadata.
-- [ ] Update `THIRD_PARTY_NOTICES.md` for `deepseek-harness` (`plugin-manager`, `creation-recommendations` — MIT) clean-room attribution.
-- [ ] Add & pass test `P9-T03`; run `pnpm typecheck && pnpm lint && pnpm lint:boundaries && pnpm test`.
+- [x] Create `packages/plugin-harness/src/plugin-manager.ts` (`installExternalPlugin`, `uninstallExternalPlugin` -> `.removed/` for `Undo`, `restoreExternalPlugin`, `listCatalogWithStatus`, isolated per-plugin store, strict `path.resolve()` traversal guard).
+- [x] Register `accounting.journal.postFromPlugin` in `modules/accounting` validating active plugin status, valid GL codes, `Number.isInteger` piasters (`SUM(debit) === SUM(credit) > 0`), `idempotency_key`, and `audit_logs` source plugin metadata.
+- [x] Update `THIRD_PARTY_NOTICES.md` for `deepseek-harness` (`plugin-manager`, `creation-recommendations` — MIT) clean-room attribution.
+- [x] Add & pass test `P9-T03`; run `pnpm typecheck && pnpm lint && pnpm lint:boundaries && pnpm test`.
 
 ## `WP 9.3` — `NexCore OS Launcher`, Plugin Store & `Schema-Driven UI`
 - [ ] Extend `packages/ui/src/router.ts` (`'launcher'` `/`, `'plugins'` `/plugins`, `'plugin'` `/plugin/:pluginId`, breadcrumbs & RTL labels).

@@ -282,7 +282,7 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
   },
 ];
 
-interface StoredPluginState {
+export interface StoredPluginState {
   is_enabled: boolean;
   config: Record<string, unknown>;
 }
@@ -386,6 +386,18 @@ export class NexCorePluginHarness {
       throw new Error(`PLUGIN_ALREADY_REGISTERED: '${manifest.id}'`);
     }
     this.manifests.set(manifest.id, manifest);
+  }
+
+  public unregisterManifest(pluginId: string): boolean {
+    return this.manifests.delete(pluginId);
+  }
+
+  public hasManifest(pluginId: string): boolean {
+    return this.manifests.has(pluginId);
+  }
+
+  public getAllManifests(): NexCorePluginManifest[] {
+    return Array.from(this.manifests.values());
   }
 
   public getManifest(pluginId: string): NexCorePluginManifest | undefined {

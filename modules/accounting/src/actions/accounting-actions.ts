@@ -16,6 +16,7 @@ import {
   verifyAccountingChartIntegrity,
   type AccountType,
   type JournalLineInput,
+  type PostedJournalResult,
   type SubledgerEntityType,
 } from '../tax-and-rounding.js';
 
@@ -258,6 +259,186 @@ export const accountingJournalPostAction = defineAction<JournalPostInput, Journa
     return {
       ...posted,
       reversal_of_entry_id: input.reversal_of_entry_id ?? null,
+    };
+  },
+});
+
+// ============================================================
+// #31b accounting.journal.postFromPlugin (Phase 9 Business OS)
+// ============================================================
+export interface JournalPostFromPluginInput {
+  branch_id: string;
+  plugin_id: string;
+  description: string;
+  entry_date?: string;
+  period_id?: string;
+  reference_type?: string;
+  reference_id?: string;
+  lines: JournalLineInput[];
+}
+
+export interface JournalPostFromPluginOutput extends PostedJournalResult {
+  source_plugin_id: string;
+}
+
+export const accountingJournalPostFromPluginAction = defineAction<
+  JournalPostFromPluginInput,
+  JournalPostFromPluginOutput
+>({
+  name: 'accounting.journal.postFromPlugin',
+  module: 'accounting',
+  permissionCode: 'accounting.journal.post',
+  description: 'Post a balanced double-entry journal entry originated from an active external or builtin plugin',
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'journal_entry',
+  validate(raw) {
+    const obj = asRecord(raw, 'accounting.journal.postFromPlugin');
+    const branchId = requireString(obj, 'branch_id', 'accounting.journal.postFromPlugin');
+    const pluginId = requireString(obj, 'plugin_id', 'accounting.journal.postFromPlugin');
+    const description = requireString(obj, 'description', 'accounting.journal.postFromPlugin');
+
+    if (!pluginId.trim()) {
+      throw new Error('accounting.journal.postFromPlugin requires non-empty plugin_id');
+    }
+
+    const rawLines = obj['lines'];
+    if (rawLines === undefined) {
+      throw new Error('accounting.journal.postFromPlugin requires lines array');
+    }
+    const arr = parseArrayInput(rawLines, 'lines', 'accounting.journal.postFromPlugin');
+    if (arr.length < 2) {
+      throw new Error('accounting.journal.postFromPlugin requires at least 2 lines');
+    }
+
+    let totalDebit = 0;
+    let totalCredit = 0;
+
+    const parsedLines = arr.map((item, idx) => {
+      const rec = asRecord(item, `accounting.journal.postFromPlugin.lines[${idx}]`);
+      const accountId = optionalString(rec, 'account_id');
+      const accountCode = optionalString(rec, 'account_code');
+      const systemRole = optionalString(rec, 'system_role');
+      if (!accountId && !accountCode && !systemRole) {
+        throw new Error(
+          `accounting.journal.postFromPlugin.lines[${idx}] requires account_id, account_code, or system_role`,
+        );
+      }
+      const subType = optionalString(rec, 'subledger_entity_type');
+      if (subType && !VALID_SUBLEDGER_TYPES.has(subType as SubledgerEntityType)) {
+        throw new Error(`Invalid subledger_entity_type: ${subType}`);
+      }
+      const debitPiasters =
+        rec['debit_piasters'] === undefined
+          ? 0
+          : requireInt(rec, 'debit_piasters', `accounting.journal.postFromPlugin.lines[${idx}]`);
+      const creditPiasters =
+        rec['credit_piasters'] === undefined
+          ? 0
+          : requireInt(rec, 'credit_piasters', `accounting.journal.postFromPlugin.lines[${idx}]`);
+
+      if (!Number.isInteger(debitPiasters) || debitPiasters < 0) {
+        throw new Error(`accounting.journal.postFromPlugin.lines[${idx}].debit_piasters must be a non-negative integer`);
+      }
+      if (!Number.isInteger(creditPiasters) || creditPiasters < 0) {
+        throw new Error(`accounting.journal.postFromPlugin.lines[${idx}].credit_piasters must be a non-negative integer`);
+      }
+      if (debitPiasters > 0 && creditPiasters > 0) {
+        throw new Error(`accounting.journal.postFromPlugin.lines[${idx}] cannot have both debit > 0 and credit > 0`);
+      }
+      if (debitPiasters === 0 && creditPiasters === 0) {
+        throw new Error(`accounting.journal.postFromPlugin.lines[${idx}] must have either debit > 0 or credit > 0`);
+      }
+
+      totalDebit += debitPiasters;
+      totalCredit += creditPiasters;
+
+      return {
+        account_id: accountId,
+        account_code: accountCode,
+        system_role: systemRole,
+        subledger_entity_type: (subType as SubledgerEntityType | undefined) ?? null,
+        subledger_entity_id: optionalString(rec, 'subledger_entity_id') ?? null,
+        debit_piasters: debitPiasters,
+        credit_piasters: creditPiasters,
+        memo: optionalString(rec, 'memo') ?? null,
+      };
+    });
+
+    if (totalDebit <= 0 || totalDebit !== totalCredit) {
+      throw new Error(
+        `UNBALANCED_JOURNAL_ENTRY: debits (${totalDebit}) must equal credits (${totalCredit}) and be > 0`,
+      );
+    }
+
+    return {
+      branch_id: branchId,
+      plugin_id: pluginId,
+      period_id: optionalString(obj, 'period_id'),
+      entry_date: optionalString(obj, 'entry_date'),
+      description,
+      reference_type: optionalString(obj, 'reference_type'),
+      reference_id: optionalString(obj, 'reference_id'),
+      lines: parsedLines,
+    };
+  },
+  getEntityId(_input, output) {
+    return output.journal_entry_id;
+  },
+  buildOutboxEvent(_input, output) {
+    return {
+      eventType: 'accounting.plugin_journal_posted',
+      aggregateType: 'journal_entry',
+      aggregateId: output.journal_entry_id,
+      payload: {
+        journal_entry_id: output.journal_entry_id,
+        entry_number: output.entry_number,
+        branch_id: output.branch_id,
+        period_id: output.period_id,
+        total_debit_piasters: output.total_debit_piasters,
+        source_plugin_id: output.source_plugin_id,
+      },
+    };
+  },
+  handler(ctx, input) {
+    // 1. Verify plugin is not disabled for this branch in settings
+    const stateRow = ctx.db
+      .prepare('SELECT value_json FROM settings WHERE key = ? AND branch_id = ?')
+      .get(`plugin_state:${input.plugin_id}`, input.branch_id) as { value_json: string } | undefined;
+
+    if (stateRow) {
+      try {
+        const parsed = JSON.parse(stateRow.value_json) as { is_enabled?: boolean };
+        if (parsed.is_enabled === false) {
+          throw new Error(
+            `PLUGIN_NOT_ENABLED: plugin '${input.plugin_id}' is disabled for branch '${input.branch_id}'`,
+          );
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith('PLUGIN_NOT_ENABLED')) {
+          throw err;
+        }
+      }
+    }
+
+    // 2. Post balanced journal entry via kernel engine
+    const entryDate = input.entry_date ?? todayIsoDate();
+    const posted = postBalancedJournalEntry(ctx.db, {
+      branchId: input.branch_id,
+      periodId: input.period_id,
+      entryDate,
+      description: `[${input.plugin_id}] ${input.description}`,
+      referenceType: input.reference_type ?? 'plugin',
+      referenceId: input.reference_id ?? input.plugin_id,
+      idempotencyKey: ctx.dryRun ? `dry_${ctx.idempotencyKey}` : ctx.idempotencyKey,
+      createdBy: ctx.actorId ?? 'user_owner_default',
+      lines: input.lines,
+    });
+
+    return {
+      ...posted,
+      source_plugin_id: input.plugin_id,
     };
   },
 });

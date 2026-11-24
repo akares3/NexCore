@@ -80,6 +80,7 @@ export interface CashRoundingResult {
 
 export interface JournalLineInput {
   account_id?: string;
+  account_code?: string;
   system_role?: string;
   subledger_entity_type?: SubledgerEntityType | null;
   subledger_entity_id?: string | null;
@@ -175,6 +176,24 @@ export function getAccountById(db: DatabaseSync, accountId: string): AccountRow 
 
   if (!row || row.is_active !== 1) {
     throw new Error(`ACCOUNT_NOT_FOUND_OR_INACTIVE: id='${accountId}'`);
+  }
+  return row;
+}
+
+/**
+ * Resolves an active account row by code or falls back cleanly with an explicit error.
+ */
+export function getAccountByCode(db: DatabaseSync, code: string): AccountRow {
+  const row = db
+    .prepare(
+      `SELECT id, code, name, account_type, system_role, is_active
+       FROM accounts
+       WHERE code = ?`,
+    )
+    .get(code) as AccountRow | undefined;
+
+  if (!row || row.is_active !== 1) {
+    throw new Error(`ACCOUNT_NOT_FOUND_OR_INACTIVE: code='${code}'`);
   }
   return row;
 }
@@ -620,12 +639,14 @@ export function postBalancedJournalEntry(
 
     const account = line.account_id
       ? getAccountById(db, line.account_id)
-      : line.system_role
-        ? getAccountBySystemRole(db, line.system_role)
-        : null;
+      : line.account_code
+        ? getAccountByCode(db, line.account_code)
+        : line.system_role
+          ? getAccountBySystemRole(db, line.system_role)
+          : null;
 
     if (!account) {
-      throw new Error(`line[${idx}] must specify account_id or system_role`);
+      throw new Error(`line[${idx}] must specify account_id, account_code, or system_role`);
     }
 
     totalDebit += line.debit_piasters;
