@@ -125,6 +125,35 @@ describe('Phase 9 / P9-T06: AI Read-Only Enforcement (403) & Dry-Run -> Owner PI
           .get() as { cnt: number };
         expect(beforeBranches.cnt).toBe(0);
 
+        // 2b. Attempting to propose Developer-PIN-gated plugin/module toggle over MCP MUST fail
+        for (const gatedAction of ['core.plugin.toggle', 'core.module.toggle'] as const) {
+          const gatedRes = await fetch(`${baseUrl}/mcp`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${issued.data.token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: `gated_${gatedAction}`,
+              method: 'tools/call',
+              params: {
+                name: 'nexpilot.proposal.create',
+                arguments: {
+                  branch_id: 'branch_br1',
+                  action_name: gatedAction,
+                  summary_ar: 'محاولة تفعيل إضافة بدون PIN المطور',
+                  payload: { branch_id: 'branch_br1', is_enabled: 1 },
+                },
+              },
+            }),
+          });
+          expect(gatedRes.status).toBe(200);
+          const gatedJson = (await gatedRes.json()) as JsonRpcResponseObject;
+          expect(gatedJson.error?.code).toBe(-32003);
+          expect(gatedJson.error?.message).toContain('DEVELOPER_PIN_REQUIRED');
+        }
+
         // 3. Propose write cleanly via nexpilot.proposal.propose (Dry-Run + ROLLBACK)
         const proposeRes = await fetch(`${baseUrl}/mcp`, {
           method: 'POST',

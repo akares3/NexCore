@@ -107,7 +107,10 @@ describe('Phase 9 / P9-T02: Developer PIN Gate & HTTP Enforcement', () => {
     expect(rNew.allowed).toBe(true);
   });
 
-  it('enforces developer PIN on /api/plugins/toggle and /api/plugins/preset over HTTP', async () => {
+  it(
+    'enforces developer PIN on /api/plugins/toggle and /api/plugins/preset over HTTP',
+    { timeout: 60000 },
+    async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexcore-devpin-http-'));
     tempDirs.push(dir);
     const dbPath = path.join(dir, 'test-http.sqlite');
@@ -197,13 +200,35 @@ describe('Phase 9 / P9-T02: Developer PIN Gate & HTTP Enforcement', () => {
       const presetJson = (await presetValidPin.json()) as { ok: boolean; active_preset: string };
       expect(presetJson.ok).toBe(true);
       expect(presetJson.active_preset).toBe('retail');
+
+      // 5. Branch setup with preset 'fnb' succeeds 200 when valid developer_pin is supplied
+      const branchSetupOk = await authedFetch(`${server.url}/api/branches/setup`, cookie, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'فرع مطعم مصر الجديدة',
+          code: 'BR-FNB-OK',
+          preset: 'fnb',
+          developer_pin: 'nex-dev-pin-7788',
+        }),
+      });
+      expect(branchSetupOk.status).toBe(200);
+      const branchSetupJson = (await branchSetupOk.json()) as {
+        ok: boolean;
+        branch: { id: string; code: string };
+      };
+      expect(branchSetupJson.ok).toBe(true);
+      expect(branchSetupJson.branch.code).toBe('BR-FNB-OK');
     } finally {
       await server.close();
       db.close();
     }
   });
 
-  it('defaults enforceDeveloperPin to fail-closed (true) when startWebShellServer options omit it', async () => {
+  it(
+    'defaults enforceDeveloperPin to fail-closed (true) and blocks core.plugin.toggle/core.module.toggle/proposal/branch-setup bypasses',
+    { timeout: 60000 },
+    async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexcore-devpin-default-'));
     tempDirs.push(dir);
     const dbPath = path.join(dir, 'default-fail-closed.sqlite');
@@ -256,6 +281,85 @@ describe('Phase 9 / P9-T02: Developer PIN Gate & HTTP Enforcement', () => {
       expect(((await creatorRes.json()) as { error: string }).error).toContain(
         'DEVELOPER_PIN_REQUIRED',
       );
+
+      // Login as owner (PIN 0000) to confirm Owner PIN / role cannot bypass Developer PIN gate
+      const ownerLogin = await fetch(`${server.url}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: 'user_owner_default', pin_code: '0000' }),
+      });
+      expect(ownerLogin.status).toBe(200);
+      const ownerCookie = (ownerLogin.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+
+      // Direct POST /api/action core.plugin.toggle & core.module.toggle -> 403 DEVELOPER_PIN_REQUIRED
+      for (const blockedAction of ['core.plugin.toggle', 'core.module.toggle'] as const) {
+        const actionBypass = await authedFetch(`${server.url}/api/action`, ownerCookie, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: blockedAction,
+            payload:
+              blockedAction === 'core.plugin.toggle'
+                ? {
+                    branch_id: 'branch_br1',
+                    plugin_id: 'nexcore.plugin.nexcustody',
+                    is_enabled: 1,
+                  }
+                : {
+                    branch_id: 'branch_br1',
+                    module_id: 'kds',
+                    is_enabled: 1,
+                  },
+          }),
+        });
+        expect(actionBypass.status).toBe(403);
+        expect(((await actionBypass.json()) as { error: string }).error).toBe(
+          'DEVELOPER_PIN_REQUIRED',
+        );
+      }
+
+      // Proposal Gate core.plugin.toggle / core.module.toggle -> 403 DEVELOPER_PIN_REQUIRED
+      const proposalBypass = await authedFetch(`${server.url}/api/proposals/create`, ownerCookie, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          branch_id: 'branch_br1',
+          action_name: 'core.plugin.toggle',
+          summary_ar: 'محاولة تفعيل إضافة عبر مقترح بدون PIN المطور',
+          payload: {
+            branch_id: 'branch_br1',
+            plugin_id: 'nexcore.plugin.nexkitchen',
+            is_enabled: 1,
+          },
+        }),
+      });
+      expect(proposalBypass.status).toBe(403);
+      expect(((await proposalBypass.json()) as { error: string }).error).toContain(
+        'DEVELOPER_PIN_REQUIRED',
+      );
+
+      // Branch setup with preset 'fnb' without developer_pin -> 403 DEVELOPER_PIN_REQUIRED and no DB branch created
+      const branchSetupBlocked = await authedFetch(
+        `${server.url}/api/branches/setup`,
+        ownerCookie,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: 'فرع مطعم بدون تصريح',
+            code: 'BR-FNB-NO-PIN',
+            preset: 'fnb',
+          }),
+        },
+      );
+      expect(branchSetupBlocked.status).toBe(403);
+      expect(((await branchSetupBlocked.json()) as { error: string }).error).toBe(
+        'DEVELOPER_PIN_REQUIRED',
+      );
+      const blockedBranchRow = db
+        .prepare("SELECT id FROM branches WHERE code = 'BR-FNB-NO-PIN'")
+        .get();
+      expect(blockedBranchRow).toBeUndefined();
     } finally {
       await server.close();
       db.close();

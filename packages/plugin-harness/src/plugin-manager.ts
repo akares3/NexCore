@@ -111,6 +111,29 @@ export class NexCorePluginManager {
     if (!db) return;
     const key = `plugin_state:${pluginId}`;
     const now = new Date().toISOString();
+    if (!isInstalled) {
+      const disabledJson = JSON.stringify({
+        is_enabled: false,
+        is_installed: false,
+        config: {},
+      });
+      db.prepare('UPDATE settings SET value_json = ?, updated_at = ? WHERE key = ?').run(
+        disabledJson,
+        now,
+        key,
+      );
+      if (branchId) {
+        db.prepare(
+          `INSERT INTO settings (key, branch_id, value_json, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(key, branch_id) DO UPDATE SET
+             value_json = excluded.value_json,
+             updated_at = excluded.updated_at`,
+        ).run(key, branchId, disabledJson, now);
+      }
+      return;
+    }
+
     if (branchId) {
       const stateJson = JSON.stringify({
         is_enabled: isEnabled,
@@ -124,20 +147,6 @@ export class NexCorePluginManager {
            value_json = excluded.value_json,
            updated_at = excluded.updated_at`,
       ).run(key, branchId, stateJson, now);
-      return;
-    }
-
-    if (!isInstalled) {
-      const disabledJson = JSON.stringify({
-        is_enabled: false,
-        is_installed: false,
-        config: {},
-      });
-      db.prepare('UPDATE settings SET value_json = ?, updated_at = ? WHERE key = ?').run(
-        disabledJson,
-        now,
-        key,
-      );
     }
   }
 
@@ -177,7 +186,11 @@ export class NexCorePluginManager {
           throw new Error(`INVALID_PLUGIN_FILE_CONTENT: file '${relPath}' must be a string`);
         }
         const targetPath = resolveSafePath(pluginDir, relPath);
-        if (path.resolve(targetPath) === manifestPath) {
+        if (
+          path.resolve(targetPath).toLowerCase() === manifestPath.toLowerCase() ||
+          (path.dirname(path.resolve(targetPath)).toLowerCase() === path.resolve(pluginDir).toLowerCase() &&
+            path.basename(targetPath).toLowerCase() === 'plugin.manifest.json')
+        ) {
           throw new Error(
             'MANIFEST_OVERWRITE_FORBIDDEN: plugin.manifest.json cannot be overwritten via files',
           );
@@ -334,6 +347,14 @@ export class NexCorePluginManager {
         try {
           const raw = fs.readFileSync(manifestFile, 'utf8');
           const parsed = JSON.parse(raw) as ExternalPluginManifest;
+          if (
+            !parsed ||
+            typeof parsed.id !== 'string' ||
+            parsed.id !== entry.name ||
+            BUILTIN_PLUGIN_IDS.has(parsed.id)
+          ) {
+            continue;
+          }
           list.push(parsed);
         } catch {
           // Ignore invalid or corrupted plugin files cleanly
@@ -361,6 +382,14 @@ export class NexCorePluginManager {
         try {
           const raw = fs.readFileSync(manifestFile, 'utf8');
           const parsed = JSON.parse(raw) as ExternalPluginManifest;
+          if (
+            !parsed ||
+            typeof parsed.id !== 'string' ||
+            parsed.id !== entry.name ||
+            BUILTIN_PLUGIN_IDS.has(parsed.id)
+          ) {
+            continue;
+          }
           list.push(parsed);
         } catch {
           // Ignore invalid or corrupted plugin files cleanly

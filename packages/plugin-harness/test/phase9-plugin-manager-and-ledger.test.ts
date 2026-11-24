@@ -112,6 +112,27 @@ describe('Phase 9 / P9-T03: Persistent External Plugin Manager & Unified Ledger 
       expect(() => {
         manager.installExternalPlugin(
           {
+            id: 'custom.plugin.overwrite_case',
+            brand_name: 'OverwriteCase',
+            title_ar: 'تجربة أحرف',
+            description_ar: 'محاولة تجاوز التحقق بحالة الأحرف على ويندوز',
+            version: '1.0.0',
+            vertical: 'custom',
+          },
+          {
+            files: { 'PLUGIN.MANIFEST.JSON': '{"id":"nexcore.plugin.nexcash"}' },
+            db,
+            branchId,
+          },
+        );
+      }).toThrow(/MANIFEST_OVERWRITE_FORBIDDEN/);
+      expect(
+        manager.listExternalPlugins().some((p) => p.id === 'custom.plugin.overwrite_case'),
+      ).toBe(false);
+
+      expect(() => {
+        manager.installExternalPlugin(
+          {
             id: 'custom.plugin.sql_injection',
             brand_name: 'SqlEvil',
             title_ar: 'تجربة SQL',
@@ -319,12 +340,22 @@ describe('Phase 9 / P9-T03: Persistent External Plugin Manager & Unified Ledger 
         }).toThrow(/PLUGIN_NOT_ENABLED/);
       }
 
-      // Re-enable before testing uninstall -> fail-closed
+      // Re-enable before testing multi-branch uninstall -> fail-closed across ALL branches
       db.prepare(
         `UPDATE settings SET value_json = '{"is_enabled":true,"is_installed":true,"config":{}}' WHERE key = 'plugin_state:custom.plugin.furniture' AND branch_id = ?`,
       ).run(branchId);
 
-      // 7. Uninstall plugin -> moved to .removed/ (Undo support) & blocks GL posting
+      // Seed a second branch where custom.plugin.furniture was also enabled
+      db.prepare(
+        `INSERT INTO branches (id, organization_id, code, name, is_local_server, is_active, created_at)
+         VALUES ('branch_br2', 'org_default', 'BR2', 'الفرع الثاني', 0, 1, '2026-01-01T00:00:00Z')`,
+      ).run();
+      db.prepare(
+        `INSERT INTO settings (key, branch_id, value_json, updated_at)
+         VALUES ('plugin_state:custom.plugin.furniture', 'branch_br2', '{"is_enabled":true,"is_installed":true,"config":{}}', '2026-01-01T00:00:00Z')`,
+      ).run();
+
+      // 7. Uninstall plugin -> moved to .removed/ (Undo support) & blocks GL posting on ALL branches
       const uninstalled = manager.uninstallExternalPlugin('custom.plugin.furniture', {
         db,
         branchId,
@@ -333,27 +364,42 @@ describe('Phase 9 / P9-T03: Persistent External Plugin Manager & Unified Ledger 
       expect(fs.existsSync(path.join(pluginsDir, 'custom.plugin.furniture'))).toBe(false);
       expect(harness.hasManifest('custom.plugin.furniture')).toBe(false);
 
-      expect(() => {
-        executeRegisteredAction(
-          'accounting.journal.postFromPlugin',
-          {
-            branch_id: branchId,
-            plugin_id: 'custom.plugin.furniture',
-            description: 'محاولة ترحيل بعد الإزالة',
-            lines: [
-              { account_code: '5010', debit_piasters: 10000, credit_piasters: 0 },
-              { account_code: '1020', debit_piasters: 0, credit_piasters: 10000 },
-            ],
-          },
-          {
-            db,
-            actorId: 'user_manager_1',
-            actorType: 'user',
-            deviceId: 'dev_1',
-            idempotencyKey: 'post_removed_err',
-          },
-        );
-      }).toThrow(/PLUGIN_NOT_ENABLED/);
+      const br2StateRow = db
+        .prepare(
+          "SELECT value_json FROM settings WHERE key = 'plugin_state:custom.plugin.furniture' AND branch_id = 'branch_br2'",
+        )
+        .get() as { value_json: string } | undefined;
+      expect(br2StateRow).toBeDefined();
+      const br2State = JSON.parse(br2StateRow?.value_json ?? '{}') as {
+        is_enabled?: boolean;
+        is_installed?: boolean;
+      };
+      expect(br2State.is_enabled).toBe(false);
+      expect(br2State.is_installed).toBe(false);
+
+      for (const targetBranch of [branchId, 'branch_br2']) {
+        expect(() => {
+          executeRegisteredAction(
+            'accounting.journal.postFromPlugin',
+            {
+              branch_id: targetBranch,
+              plugin_id: 'custom.plugin.furniture',
+              description: 'محاولة ترحيل بعد الإزالة',
+              lines: [
+                { account_code: '5010', debit_piasters: 10000, credit_piasters: 0 },
+                { account_code: '1020', debit_piasters: 0, credit_piasters: 10000 },
+              ],
+            },
+            {
+              db,
+              actorId: 'user_manager_1',
+              actorType: 'user',
+              deviceId: 'dev_1',
+              idempotencyKey: `post_removed_err_${targetBranch}`,
+            },
+          );
+        }).toThrow(/PLUGIN_NOT_ENABLED/);
+      }
 
       // 8. Restore plugin -> moved back from .removed/
       const restored = manager.restoreExternalPlugin('custom.plugin.furniture', {

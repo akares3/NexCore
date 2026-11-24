@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import {
   createEncryptedBackup,
   restoreEncryptedBackup,
@@ -823,6 +824,23 @@ export interface McpTokenIssueOutput {
   created_at: string;
 }
 
+function resolveActorRoleAndBranch(
+  db: DatabaseSync,
+  actorId: string | null,
+): { role_code: string; branch_id: string | null } | null {
+  if (!actorId) return null;
+  const row = db
+    .prepare(
+      `SELECT r.code AS role_code, u.branch_id AS branch_id
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE u.id = ?
+       LIMIT 1`,
+    )
+    .get(actorId) as { role_code: string; branch_id: string | null } | undefined;
+  return row ?? null;
+}
+
 export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpTokenIssueOutput>({
   name: 'core.mcpToken.issue',
   module: 'core',
@@ -850,6 +868,21 @@ export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpToken
   },
   getEntityId: (_input, output) => output.token_id,
   handler: (ctx, input) => {
+    let effectiveIssuedBy = input.issued_by_user_id;
+    if (ctx.actorType === 'user' && ctx.actorId) {
+      const actor = resolveActorRoleAndBranch(ctx.db, ctx.actorId);
+      if (!actor) {
+        throw new Error('RBAC_DENIED: unknown issuing user');
+      }
+      if (input.all_branches && actor.role_code !== 'owner') {
+        throw new Error('RBAC_DENIED: OWNER_ROLE_REQUIRED_FOR_ALL_BRANCHES');
+      }
+      if (actor.role_code !== 'owner' && actor.branch_id && input.branch_id !== actor.branch_id) {
+        throw new Error('RBAC_DENIED: CROSS_BRANCH_TOKEN_DENIED');
+      }
+      effectiveIssuedBy = ctx.actorId;
+    }
+
     const tokenId = `mcp_${crypto.randomUUID()}`;
     const rawToken = `nxm_${crypto.randomBytes(24).toString('hex')}`;
     const tokenHash = sha256Hex(rawToken);
@@ -865,7 +898,7 @@ export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpToken
           id, token_hash, branch_id, issued_by_user_id, expires_at, revoked_at, revoke_reason, created_at
         ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)`,
       )
-      .run(tokenId, tokenHash, input.branch_id, input.issued_by_user_id, expiresAt, createdAt);
+      .run(tokenId, tokenHash, input.branch_id, effectiveIssuedBy, expiresAt, createdAt);
 
     if (allBranches || label !== null) {
       ctx.db
@@ -927,7 +960,23 @@ export const coreMcpTokenListAction = defineAction<
   },
   getEntityId: () => 'mcp_tokens_list',
   handler: (ctx, input) => {
-    const rows = input.branch_id
+    let restrictedBranchId = input.branch_id;
+    let excludeAllBranches = false;
+    if (ctx.actorType === 'user' && ctx.actorId) {
+      const actor = resolveActorRoleAndBranch(ctx.db, ctx.actorId);
+      if (!actor) {
+        throw new Error('RBAC_DENIED: unknown actor');
+      }
+      if (actor.role_code !== 'owner' && actor.branch_id) {
+        if (input.branch_id && input.branch_id !== actor.branch_id) {
+          throw new Error('RBAC_DENIED: CROSS_BRANCH_TOKEN_DENIED');
+        }
+        restrictedBranchId = actor.branch_id;
+        excludeAllBranches = true;
+      }
+    }
+
+    const rows = restrictedBranchId
       ? (ctx.db
           .prepare(
             `SELECT id, branch_id, issued_by_user_id, expires_at, revoked_at, revoke_reason, created_at
@@ -935,7 +984,7 @@ export const coreMcpTokenListAction = defineAction<
              WHERE branch_id = ?
              ORDER BY created_at DESC`,
           )
-          .all(input.branch_id) as Array<{
+          .all(restrictedBranchId) as Array<{
           id: string;
           branch_id: string;
           issued_by_user_id: string;
@@ -973,16 +1022,18 @@ export const coreMcpTokenListAction = defineAction<
       }
     }
 
-    return {
-      tokens: rows.map((r) => {
+    const tokens = rows
+      .map((r) => {
         const meta = metaById.get(r.id);
         return {
           ...r,
           all_branches: Boolean(meta?.all_branches),
           label: meta?.label ?? null,
         };
-      }),
-    };
+      })
+      .filter((t) => !(excludeAllBranches && t.all_branches));
+
+    return { tokens };
   },
 });
 
@@ -1016,10 +1067,33 @@ export const coreMcpTokenRevokeAction = defineAction<McpTokenRevokeInput, McpTok
   getEntityId: (input) => input.token_id,
   handler: (ctx, input) => {
     const existing = ctx.db
-      .prepare('SELECT id FROM mcp_tokens WHERE id = ?')
-      .get(input.token_id) as { id: string } | undefined;
+      .prepare('SELECT id, branch_id FROM mcp_tokens WHERE id = ?')
+      .get(input.token_id) as { id: string; branch_id: string } | undefined;
     if (!existing) {
       throw new Error(`MCP token not found: ${input.token_id}`);
+    }
+    if (ctx.actorType === 'user' && ctx.actorId) {
+      const actor = resolveActorRoleAndBranch(ctx.db, ctx.actorId);
+      if (!actor) {
+        throw new Error('RBAC_DENIED: unknown actor');
+      }
+      if (actor.role_code !== 'owner') {
+        const metaRow = ctx.db
+          .prepare('SELECT value_json FROM settings WHERE key = ? LIMIT 1')
+          .get(`mcp_token_meta:${existing.id}`) as { value_json: string } | undefined;
+        let allBranches = false;
+        if (metaRow) {
+          try {
+            const parsed = JSON.parse(metaRow.value_json) as { all_branches?: boolean };
+            allBranches = Boolean(parsed.all_branches);
+          } catch {
+            // ignore invalid metadata
+          }
+        }
+        if (allBranches || (actor.branch_id && existing.branch_id !== actor.branch_id)) {
+          throw new Error('RBAC_DENIED: CROSS_BRANCH_TOKEN_DENIED');
+        }
+      }
     }
     const revokedAt = new Date().toISOString();
     ctx.db

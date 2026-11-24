@@ -55,7 +55,10 @@ async function authedFetch(
 }
 
 describe('Phase 9 / WP 9.5: Web Shell Pilot APIs, Creator + GL Posting & UI Route', () => {
-  it('connects/disconnects CLI agents, enforces Developer PIN on plugin creator, posts balanced GL from created plugin, and renders PilotPage', async () => {
+  it(
+    'connects/disconnects CLI agents, enforces Developer PIN on plugin creator, posts balanced GL from created plugin, and renders PilotPage',
+    { timeout: 60000 },
+    async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexcore-p9-pilot-web-'));
     tempDirs.push(dir);
 
@@ -273,6 +276,96 @@ describe('Phase 9 / WP 9.5: Web Shell Pilot APIs, Creator + GL Posting & UI Rout
       expect(((await mgrAllBranchRes.json()) as { error: string }).error).toBe(
         'OWNER_ROLE_REQUIRED_FOR_ALL_BRANCHES',
       );
+
+      // Manager MUST NOT escalate via POST /api/action core.mcpToken.issue (all_branches or cross-branch)
+      const mgrActionAllBranches = await authedFetch(`${server.url}/api/action`, cookie, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'core.mcpToken.issue',
+          payload: {
+            branch_id: 'branch_nasr',
+            ttl_hours: 4,
+            all_branches: true,
+            issued_by_user_id: 'user_owner_default',
+          },
+        }),
+      });
+      expect(mgrActionAllBranches.status).toBe(403);
+      expect(((await mgrActionAllBranches.json()) as { error: string }).error).toContain(
+        'RBAC_DENIED',
+      );
+
+      const mgrActionCrossBranch = await authedFetch(`${server.url}/api/action`, cookie, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'core.mcpToken.issue',
+          payload: {
+            branch_id: 'branch_nasr',
+            ttl_hours: 4,
+            all_branches: false,
+            issued_by_user_id: 'user_owner_default',
+          },
+        }),
+      });
+      expect(mgrActionCrossBranch.status).toBe(403);
+      expect(((await mgrActionCrossBranch.json()) as { error: string }).error).toContain(
+        'CROSS_BRANCH_TOKEN_DENIED',
+      );
+
+      // Owner connects Codex across all_branches -> manager MUST NOT see or disconnect/overwrite it
+      const ownerLoginRes = await fetch(`${server.url}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: 'user_owner_default', pin_code: '0000' }),
+      });
+      expect(ownerLoginRes.status).toBe(200);
+      const ownerCookie = (ownerLoginRes.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+
+      const ownerConnectCodex = await authedFetch(
+        `${server.url}/api/nexpilot/agents/connect`,
+        ownerCookie,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ agent_id: 'codex', branch_id: 'branch_br1', all_branches: true }),
+        },
+      );
+      expect(ownerConnectCodex.status).toBe(200);
+
+      const mgrListAgents = await authedFetch(`${server.url}/api/nexpilot/agents?probe=0`, cookie);
+      expect(mgrListAgents.status).toBe(200);
+      const mgrListJson = (await mgrListAgents.json()) as {
+        connections: Array<{ agent_id: string }>;
+      };
+      expect(mgrListJson.connections.some((c) => c.agent_id === 'codex')).toBe(false);
+
+      const mgrDisconnectOwnerCodex = await authedFetch(
+        `${server.url}/api/nexpilot/agents/disconnect`,
+        cookie,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ agent_id: 'codex' }),
+        },
+      );
+      expect(mgrDisconnectOwnerCodex.status).toBe(403);
+      expect(((await mgrDisconnectOwnerCodex.json()) as { error: string }).error).toBe(
+        'CROSS_BRANCH_DISCONNECT_DENIED',
+      );
+
+      // Owner cleanly disconnects codex before cleanup
+      const ownerDiscCodex = await authedFetch(
+        `${server.url}/api/nexpilot/agents/disconnect`,
+        ownerCookie,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ agent_id: 'codex' }),
+        },
+      );
+      expect(ownerDiscCodex.status).toBe(200);
 
       // 3. Post balanced GL entry from the newly created plugin via Unified Ledger Bridge
       const journalRes = await authedFetch(`${server.url}/api/plugins/external/journal`, cookie, {

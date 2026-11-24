@@ -400,7 +400,10 @@ describe('Phase 9 / P9-T04: NexCore OS Launcher, Plugin Store & Schema-Driven UI
     expect(pluginHtml).toContain('ترحيل قيد لـ NexBooks');
   });
 
-  it('serves /api/plugins/catalog, enforces Developer PIN on external install/uninstall/restore, isolates store, and posts balanced GL over HTTP', async () => {
+  it(
+    'serves /api/plugins/catalog, enforces Developer PIN on external install/uninstall/restore, isolates store, and posts balanced GL over HTTP',
+    { timeout: 60000 },
+    async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexcore-p9-t04-http-'));
     tempDirs.push(dir);
     const dbPath = path.join(dir, 'p9-t04.sqlite');

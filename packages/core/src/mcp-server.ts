@@ -255,6 +255,14 @@ function createScopedProposalRecord(
       -32602,
     );
   }
+  if (actionName === 'core.plugin.toggle' || actionName === 'core.module.toggle') {
+    throw new McpGuardError(
+      'DEVELOPER_PIN_REQUIRED',
+      'Plugin and module entitlement changes require Developer PIN and cannot be proposed via MCP',
+      403,
+      -32003,
+    );
+  }
 
   assertBranchScope(auth, rawPayload);
   const payload =
@@ -673,6 +681,17 @@ export function createJsonRpcStreamFramer(onMessage: (parsed: unknown) => void, 
             separatorLen = 2;
           }
           if (headerEnd === -1) {
+            if (buffer.length > MAX_MCP_BODY_BYTES) {
+              buffer = Buffer.alloc(0);
+              onParseError?.(
+                new McpGuardError(
+                  'MCP_PAYLOAD_TOO_LARGE',
+                  `MCP frame header exceeds maximum allowed size (${MAX_MCP_BODY_BYTES} bytes)`,
+                  413,
+                  -32600,
+                ),
+              );
+            }
             return;
           }
 
@@ -685,6 +704,18 @@ export function createJsonRpcStreamFramer(onMessage: (parsed: unknown) => void, 
           }
 
           const contentLength = Number.parseInt(match[1], 10);
+          if (contentLength > MAX_MCP_BODY_BYTES) {
+            buffer = Buffer.alloc(0);
+            onParseError?.(
+              new McpGuardError(
+                'MCP_PAYLOAD_TOO_LARGE',
+                `MCP payload exceeds maximum allowed size (${MAX_MCP_BODY_BYTES} bytes)`,
+                413,
+                -32600,
+              ),
+            );
+            return;
+          }
           const bodyStart = headerEnd + separatorLen;
           if (buffer.length < bodyStart + contentLength) {
             return;
@@ -703,7 +734,30 @@ export function createJsonRpcStreamFramer(onMessage: (parsed: unknown) => void, 
         // 2. Standard newline-delimited JSON-RPC framing (MCP 2024-11-05)
         const newlineIdx = buffer.indexOf('\n');
         if (newlineIdx === -1) {
+          if (buffer.length > MAX_MCP_BODY_BYTES) {
+            buffer = Buffer.alloc(0);
+            onParseError?.(
+              new McpGuardError(
+                'MCP_PAYLOAD_TOO_LARGE',
+                `MCP payload exceeds maximum allowed size (${MAX_MCP_BODY_BYTES} bytes)`,
+                413,
+                -32600,
+              ),
+            );
+          }
           return;
+        }
+        if (newlineIdx > MAX_MCP_BODY_BYTES) {
+          buffer = buffer.subarray(newlineIdx + 1);
+          onParseError?.(
+            new McpGuardError(
+              'MCP_PAYLOAD_TOO_LARGE',
+              `MCP payload exceeds maximum allowed size (${MAX_MCP_BODY_BYTES} bytes)`,
+              413,
+              -32600,
+            ),
+          );
+          continue;
         }
 
         const line = buffer.subarray(0, newlineIdx).toString('utf8').trim();

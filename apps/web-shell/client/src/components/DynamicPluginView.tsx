@@ -64,7 +64,11 @@ function DynamicPluginInner(props: {
   const loadPluginData = async (): Promise<void> => {
     setLoading(true);
     try {
-      const data = await readPluginStoreApi(props.pluginId);
+      const data = await readPluginStoreApi(
+        props.pluginId,
+        undefined,
+        props.bootstrap.active_branch_id,
+      );
       setStoreData(data);
     } catch {
       setStoreData({});
@@ -75,7 +79,7 @@ function DynamicPluginInner(props: {
 
   useEffect(() => {
     void loadPluginData();
-  }, [props.pluginId]);
+  }, [props.pluginId, props.bootstrap.active_branch_id]);
 
   const records = useMemo<PluginRecordRow[]>(() => {
     const raw = storeData['records'];
@@ -167,7 +171,12 @@ function DynamicPluginInner(props: {
         records: nextRecords,
         total_records: nextRecords.length,
       };
-      await writePluginStoreApi(props.pluginId, nextStore);
+      await writePluginStoreApi(
+        props.pluginId,
+        nextStore,
+        undefined,
+        props.bootstrap.active_branch_id,
+      );
       setStoreData(nextStore);
       setRecordModalOpen(false);
       props.notify('success', 'تم حفظ السجل في المخزن المعزول للإضافة بنجاح');
@@ -206,7 +215,12 @@ function DynamicPluginInner(props: {
         posted_journals_count: updatedCount,
         last_journal_piasters: piasters,
       };
-      await writePluginStoreApi(props.pluginId, nextStore);
+      await writePluginStoreApi(
+        props.pluginId,
+        nextStore,
+        undefined,
+        props.bootstrap.active_branch_id,
+      );
       setStoreData(nextStore);
 
       props.notify('success', `تم ترحيل قيد يومية متوازن بمبلغ ${amountEgp} ج.م إلى NexBooks`);

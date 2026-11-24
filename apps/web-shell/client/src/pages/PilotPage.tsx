@@ -313,15 +313,17 @@ export function PilotPage(props: {
                 </div>
               </div>
             </div>
-            <label className="flex items-center gap-2 text-xs font-semibold text-[var(--ink-primary)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={scopeAllBranches}
-                onChange={(e) => setScopeAllBranches(e.target.checked)}
-                className="rounded border-[var(--outline-strong)]"
-              />
-              <span>سماح بقراءة كل الفروع (All Branches)</span>
-            </label>
+            {props.user.role_code === 'owner' ? (
+              <label className="flex items-center gap-2 text-xs font-semibold text-[var(--ink-primary)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={scopeAllBranches}
+                  onChange={(e) => setScopeAllBranches(e.target.checked)}
+                  className="rounded border-[var(--outline-strong)]"
+                />
+                <span>سماح بقراءة كل الفروع (All Branches)</span>
+              </label>
+            ) : null}
           </Card>
 
           {/* Local CLI Agents Cards */}

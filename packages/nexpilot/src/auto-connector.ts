@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -275,7 +276,7 @@ export class AgentAutoConnector {
             actorType: 'user',
             actorId: input.issuerUserId,
             deviceId: input.deviceId,
-            idempotencyKey: `mcp_revoke_rot_${input.agentId}_${Date.now()}`,
+            idempotencyKey: `mcp_revoke_rot_${input.agentId}_${crypto.randomUUID()}`,
           },
         );
       } catch {
@@ -297,7 +298,7 @@ export class AgentAutoConnector {
         actorType: 'user',
         actorId: input.issuerUserId,
         deviceId: input.deviceId,
-        idempotencyKey: `mcp_issue_${input.agentId}_${Date.now()}`,
+        idempotencyKey: `mcp_issue_${input.agentId}_${crypto.randomUUID()}`,
       },
     ).data as { token_id: string; token: string };
 
@@ -399,7 +400,7 @@ export class AgentAutoConnector {
             actorType: 'user',
             actorId: input.actorUserId,
             deviceId: input.deviceId,
-            idempotencyKey: `mcp_revoke_${input.agentId}_${Date.now()}`,
+            idempotencyKey: `mcp_revoke_${input.agentId}_${crypto.randomUUID()}`,
           },
         );
       } catch {

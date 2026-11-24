@@ -210,6 +210,9 @@ function mapErrorToHttpStatus(message: string): number {
   if (
     message.includes('FORBIDDEN') ||
     message.includes('RBAC_DENIED') ||
+    message.includes('DEVELOPER_PIN_REQUIRED') ||
+    message.includes('DEVELOPER_PIN_LOCKED_OUT') ||
+    message.includes('INVALID_DEVELOPER_PIN') ||
     message.includes('APPROVER_ROLE_FORBIDDEN') ||
     message.includes('REVIEWER_ROLE_FORBIDDEN') ||
     message.includes('APPROVER_PIN_INVALID') ||
@@ -2084,6 +2087,14 @@ export async function startWebShellServer(
           sendJson(res, 403, { ok: false, error: 'FORBIDDEN: استخدم مسار تسجيل الدخول المعتمد' });
           return;
         }
+        if (actionName === 'core.plugin.toggle' || actionName === 'core.module.toggle') {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'DEVELOPER_PIN_REQUIRED',
+            message_ar: 'تفعيل أو تعطيل الإضافات يتطلب رقم PIN المطور عبر متجر الإضافات المعتمد',
+          });
+          return;
+        }
 
         const rawPayload =
           typeof body['payload'] === 'object' && body['payload'] !== null
@@ -2227,6 +2238,33 @@ export async function startWebShellServer(
         const presetRaw = typeof body['preset'] === 'string' ? body['preset'].trim() : 'retail';
         const preset: VerticalPresetName =
           presetRaw === 'fnb' || presetRaw === 'hybrid' ? presetRaw : 'retail';
+
+        if (
+          enforceDeveloperPin &&
+          !options.allowLegacyTestBypass &&
+          (preset === 'fnb' || preset === 'hybrid') &&
+          !harness.isPluginEnabled(db, defaultBranchId, 'nexcore.plugin.nexkitchen')
+        ) {
+          const developerPin =
+            typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
+          const entitlement = await entitlementProvider.verifyEntitlement({
+            branchId: defaultBranchId,
+            pluginId: `preset:${preset}`,
+            developerPin,
+            actorId,
+            allowTestBypass: options.allowLegacyTestBypass,
+          });
+          if (!entitlement.allowed) {
+            sendJson(res, 403, {
+              ok: false,
+              error: entitlement.reason || 'DEVELOPER_PIN_REQUIRED',
+              message_ar:
+                'تفعيل باقة المطاعم/الهجين للفرع الجديد يتطلب رقم PIN المطور الخاص بـ NexSolutions',
+              lockout_remaining_ms: entitlement.lockoutRemainingMs,
+            });
+            return;
+          }
+        }
 
         const setupRes = executeRegisteredAction(
           'inventory.branch.setup',
@@ -3540,11 +3578,20 @@ export async function startWebShellServer(
       }
 
       // 11c. NexPilot Local CLI Agents Auto-Connector & Developer Plugin Creator
+      const filterVisibleConnections = (
+        conns: ReturnType<typeof autoConnector.listConnections>,
+      ): ReturnType<typeof autoConnector.listConnections> =>
+        session.roleCode === 'owner'
+          ? conns
+          : conns.filter(
+              (c) => !c.all_branches && (!session.branchId || c.branch_id === session.branchId),
+            );
+
       if (method === 'GET' && pathname === '/api/nexpilot/agents') {
         requireRole(session.roleCode, ['owner', 'manager']);
         const probe = reqUrl.searchParams.get('probe') === '1';
         const agents = agentScanner.scanAll({ probeVersion: probe });
-        const connections = autoConnector.listConnections(db);
+        const connections = filterVisibleConnections(autoConnector.listConnections(db));
         sendJson(res, 200, { ok: true, agents, connections });
         return;
       }
@@ -3584,6 +3631,18 @@ export async function startWebShellServer(
           });
           return;
         }
+        const existingConn = autoConnector.getConnection(db, agentIdRaw);
+        if (
+          session.roleCode !== 'owner' &&
+          existingConn &&
+          (existingConn.all_branches || (session.branchId && existingConn.branch_id !== session.branchId))
+        ) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'CROSS_BRANCH_CONNECT_DENIED',
+          });
+          return;
+        }
         const deviceId =
           typeof body['device_id'] === 'string' && body['device_id'].trim()
             ? body['device_id'].trim()
@@ -3599,7 +3658,7 @@ export async function startWebShellServer(
         sendJson(res, 200, {
           ok: true,
           connection,
-          connections: autoConnector.listConnections(db),
+          connections: filterVisibleConnections(autoConnector.listConnections(db)),
         });
         return;
       }
@@ -3618,6 +3677,18 @@ export async function startWebShellServer(
           sendJson(res, 400, { ok: false, error: 'Unsupported agent_id' });
           return;
         }
+        const existingConn = autoConnector.getConnection(db, agentIdRaw);
+        if (
+          session.roleCode !== 'owner' &&
+          existingConn &&
+          (existingConn.all_branches || (session.branchId && existingConn.branch_id !== session.branchId))
+        ) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'CROSS_BRANCH_DISCONNECT_DENIED',
+          });
+          return;
+        }
         const deviceId = resolveBranchDeviceId(db, defaultBranchId, defaultDeviceId);
         const result = autoConnector.disconnectAgent(db, {
           agentId: agentIdRaw,
@@ -3631,7 +3702,7 @@ export async function startWebShellServer(
         sendJson(res, 200, {
           ok: true,
           result,
-          connections: autoConnector.listConnections(db),
+          connections: filterVisibleConnections(autoConnector.listConnections(db)),
         });
         return;
       }
@@ -3691,9 +3762,13 @@ export async function startWebShellServer(
           });
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
-          const isDevPinErr =
-            msg.includes('DEVELOPER_PIN') || msg.includes('LOCKED_OUT');
-          sendJson(res, isDevPinErr ? 403 : 400, {
+          const isForbiddenErr =
+            msg.includes('DEVELOPER_PIN') ||
+            msg.includes('LOCKED_OUT') ||
+            msg.includes('BOUNDARY_VIOLATION_DETECTED') ||
+            msg.includes('BUILTIN_PLUGIN_ID_RESERVED') ||
+            msg.includes('MANIFEST_OVERWRITE_FORBIDDEN');
+          sendJson(res, isForbiddenErr ? 403 : 400, {
             ok: false,
             error: msg,
           });

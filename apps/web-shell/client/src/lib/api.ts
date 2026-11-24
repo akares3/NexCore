@@ -259,8 +259,16 @@ export async function restoreExternalPluginApi(params: {
   );
 }
 
-export async function readPluginStoreApi(pluginId: string, key?: string): Promise<Record<string, unknown>> {
-  const query = key ? `?key=${encodeURIComponent(key)}` : '';
+export async function readPluginStoreApi(
+  pluginId: string,
+  key?: string,
+  branchId?: string,
+): Promise<Record<string, unknown>> {
+  const params = new URLSearchParams();
+  if (key) params.set('key', key);
+  if (branchId) params.set('branch_id', branchId);
+  const queryStr = params.toString();
+  const query = queryStr ? `?${queryStr}` : '';
   const json = await apiGet<{ ok: boolean; store: Record<string, unknown> }>(
     `/api/plugins/external/${encodeURIComponent(pluginId)}/store${query}`,
   );
@@ -271,10 +279,11 @@ export async function writePluginStoreApi(
   pluginId: string,
   data: Record<string, unknown>,
   key?: string,
+  branchId?: string,
 ): Promise<void> {
   await apiPost<{ ok: boolean }>(
     `/api/plugins/external/${encodeURIComponent(pluginId)}/store`,
-    { data, key },
+    { data, key, branch_id: branchId },
   );
 }
 

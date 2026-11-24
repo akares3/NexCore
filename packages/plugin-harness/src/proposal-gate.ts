@@ -31,6 +31,10 @@ export interface RejectProposalInput {
 }
 
 const PROPOSAL_KEY_PREFIX = 'nexpilot_proposal:';
+const DEVELOPER_GATED_ACTIONS: ReadonlySet<string> = new Set([
+  'core.plugin.toggle',
+  'core.module.toggle',
+]);
 
 function loadProposalOrThrow(
   db: DatabaseSync,
@@ -197,6 +201,11 @@ export function createDryRunProposal(
   db: DatabaseSync,
   input: CreateDryRunProposalInput,
 ): DryRunProposalRecord {
+  if (DEVELOPER_GATED_ACTIONS.has(input.actionName.trim())) {
+    throw new Error(
+      'DEVELOPER_PIN_REQUIRED: plugin and module entitlement changes cannot be proposed or executed via Owner PIN proposals',
+    );
+  }
   const proposalId = `prop_${crypto.randomUUID()}`;
   const executionIdemKey = input.executionIdempotencyKey ?? `nexpilot_exec_${proposalId}`;
 
@@ -264,6 +273,11 @@ export function approveAndExecuteProposal(
   if (record.status !== 'pending_approval') {
     throw new Error(
       `PROPOSAL_NOT_PENDING: '${record.proposal_id}' already has status '${record.status}'`,
+    );
+  }
+  if (DEVELOPER_GATED_ACTIONS.has(record.action_name.trim())) {
+    throw new Error(
+      'DEVELOPER_PIN_REQUIRED: plugin and module entitlement changes cannot be proposed or executed via Owner PIN proposals',
     );
   }
 
