@@ -201,6 +201,43 @@
           "description": "Full offline Vite production build (apps/web-shell/dist/public) zero-CDN verification & zero-regression across Phase 0..7 suites"
         }
       ]
+    },
+    "9": {
+      "name": "Phase 9 — NexCore Business OS (Launcher, Store, Developer PIN, Plugin Manager & Unified Ledger) + NexPilot Engine (CLI Scanner, JSON-RPC 2.0 MCP, 1-Click Skills & Creator)",
+      "tests": [
+        {
+          "test_id": "P9-T01",
+          "description": "Decoupled NexCRM (enabled with NexBooks while NexCash & NexKitchen disabled) and full Business OS catalog including coming_soon verticals (nexcustody, nexcontracting, nexfurniture)"
+        },
+        {
+          "test_id": "P9-T02",
+          "description": "Developer PIN Gate (LocalDeveloperPinProvider Argon2id + independent 5/10/15 lockout) separated from Owner PIN and enforced with 403 DEVELOPER_PIN_REQUIRED on plugin toggle and preset endpoints"
+        },
+        {
+          "test_id": "P9-T03",
+          "description": "Persistent NexCorePluginManager (<NEXCORE_HOME>/plugins/<id>/ with traversal guard, isolated store.json, .removed/ Undo/Restore) and Unified Ledger Bridge (accounting.journal.postFromPlugin integer piasters balanced GL + audit attribution)"
+        },
+        {
+          "test_id": "P9-T04",
+          "description": "NexCore OS Launcher (/), Plugin Store (/plugins), Schema-Driven DynamicPluginView (/plugin/:id inside PluginErrorBoundary), and complete hiding of disabled modules from sidebar, routes, and Ctrl+K AwesomeBar"
+        },
+        {
+          "test_id": "P9-T05",
+          "description": "Windows-safe LocalAgentScanner (.cmd shims + sanitizeSubprocessEnv stripping NEXCORE_* secrets), Phase 12 LocalTrainedModelAdapter slot, standard JSON-RPC 2.0 MCP (stdio & /mcp HTTP), and branch-scoped revocable mcp_tokens"
+        },
+        {
+          "test_id": "P9-T06",
+          "description": "Strict AI read-only enforcement (immediate 403 RBAC_DENIED on direct ai_agent mutations) and Dry-Run preview -> Owner PIN approval -> audited user actor execution cycle"
+        },
+        {
+          "test_id": "P9-T07",
+          "description": "1-Click AgentAutoConnector preserving JSON (claude/gemini) and TOML (codex) user configs with timestamped .bak backups, copying nexcore-erp SKILL.md + 4 playbooks, issuing branch token, and clean disconnect revoking token immediately (401)"
+        },
+        {
+          "test_id": "P9-T08",
+          "description": "NexPilot Developer Plugin Creator enforcing Developer PIN, catalog duplicate detection, pre-install scanPluginDirectory static boundary guard rejecting direct protected SQL writes, live bundle install, balanced GL posting, and PIN-gated Undo/Restore"
+        }
+      ]
     }
   }
 }

@@ -37,10 +37,10 @@
 - [x] Add & pass tests `P9-T07` and `P9-T08`; run `pnpm verify && pnpm lint:boundaries`.
 
 ## `WP 9.6` — ADRs, Offline Diagrams & Official Phase 9 Acceptance Gate
-- [ ] Author `docs/adr/ADR-020-nexcore-business-os-plugin-manager-and-developer-gate.md`.
-- [ ] Author 100% offline `docs/diagrams/phase-9.mmd` and `docs/diagrams/phase-9.html` (zero external CDN fetches).
-- [ ] Append `P9-T01..P9-T08` to `feature_list.json` without modifying `Phase 0..8` entries.
-- [ ] Create `acceptance/phase-9/run` (`verify-signoff --phase 8`, `pnpm verify`, `pnpm docs:sync && pnpm docs:check`, `lint-forbidden.sh`, `lint-plugin-boundaries.mjs`, `Phase 0..8` non-regression, `P9-T01..P9-T08`, zero-CDN asset check, `acceptance-result.json`).
+- [x] Author `docs/adr/ADR-020-nexcore-business-os-plugin-manager-and-developer-gate.md`.
+- [x] Author 100% offline `docs/diagrams/phase-9.mmd` and `docs/diagrams/phase-9.html` (zero external CDN fetches).
+- [x] Append `P9-T01..P9-T08` to `feature_list.json` without modifying `Phase 0..8` entries.
+- [x] Create `acceptance/phase-9/run` (`verify-signoff --phase 8`, `pnpm verify`, `pnpm docs:sync && pnpm docs:check`, `lint-forbidden.sh`, `lint-plugin-boundaries.mjs`, `Phase 0..8` non-regression, `P9-T01..P9-T08`, zero-CDN asset check, `acceptance-result.json`).
 
 ---
 

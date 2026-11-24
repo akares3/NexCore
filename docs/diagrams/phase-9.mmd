@@ -1,0 +1,39 @@
+flowchart TD
+  Launcher["NexCore OS Launcher (/) & Ctrl+K AwesomeBar (Enabled Plugins Only)"]
+  Store["Plugin Store (/plugins) + Coming-Soon Verticals (NexCustody, NexContracting, NexFurniture)"]
+  DynUI["Hybrid Schema-Driven UI (/plugin/:id) + Phase 12 client_entry Slot inside PluginErrorBoundary"]
+  PilotUI["NexPilot Page (/pilot): Owner Copilot + Developer Studio"]
+
+  subgraph Presentation["Layer 1: 100% Offline Business OS Web Shell (Zero CDN)"]
+    Launcher
+    Store
+    DynUI
+    PilotUI
+  end
+
+  Store -->|"POST /api/plugins/{toggle,preset,external/*}"| DevGate["Developer PIN Gate (LocalDeveloperPinProvider Argon2id 5/10/15)"]
+  PilotUI -->|"POST /api/nexpilot/creator/build"| DevGate
+  PilotUI -->|"GET/POST /api/nexpilot/agents/{,connect,disconnect}"| AutoConn["AgentAutoConnector + LocalAgentScanner (.bak Backups + nexcore-erp Skills)"]
+  PilotUI -->|"POST /api/proposals/:id/approve"| OwnerGate["Dry-Run + Owner PIN Proposal Gate"]
+
+  subgraph Governance["Layer 2: Entitlement & Security Gates"]
+    DevGate
+    AutoConn
+    OwnerGate
+    Boundary["Static & Staging Boundary Guard (scanPluginDirectory — Zero Protected SQL)"]
+  end
+
+  DevGate --> PluginMgr["NexCorePluginManager (<NEXCORE_HOME>/plugins/<id>/ + .removed/ Undo + Isolated store.json)"]
+  DevGate --> Creator["NexPilotPluginCreator (Duplicate Check -> Scaffold -> Boundary Scan -> Install)"]
+  Creator --> Boundary
+  Creator --> PluginMgr
+  DynUI -->|"POST /api/plugins/external/journal"| LedgerBridge["Unified Ledger Bridge (accounting.journal.postFromPlugin — Balanced Piasters + Audit)"]
+
+  AutoConn -->|"Branch-Scoped Token + Config Upsert"| MCP["NexCore MCP Server (JSON-RPC 2.0 stdio & /mcp — 403 RBAC_DENIED on AI Writes)"]
+  MCP -->|"nexpilot.proposal.propose"| OwnerGate
+
+  subgraph Kernel["Layer 3: Protected 61-Table SQLite Kernel (Phase 0..8 Untouched)"]
+    LedgerBridge --> GL["35-Account NexBooks GL + 16 SQLite Triggers + audit_logs"]
+    OwnerGate --> Actions["defineAction Core Bus + Argon2id RBAC (7 Roles / 66 Permissions)"]
+    MCP --> Actions
+  end

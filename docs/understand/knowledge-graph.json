@@ -109,38 +109,45 @@
     },
     {
       "id": "plugin-harness",
-      "name_ar": "عقل الإضافات (Everything-is-a-Plugin)",
-      "name_en": "Plugin Runtime & Boundary Guard",
+      "name_ar": "عقل الإضافات ونظام التشغيل (Business OS)",
+      "name_en": "Plugin Runtime, Developer PIN & Persistent Manager",
       "layer": "Harness Layer",
       "status": "signed",
-      "phase": "7 (Manager UI P8)",
-      "summary_ar": "يسمح بتشغيل أو قفل أي وحدة (تجزئة أو كافيه/مطعم) بمرونة، مع حارس يمنع الإضافات من لمس الجداول الحساسة وعزل الأعطال.",
+      "phase": "7-8 Signed + Business OS P9",
+      "summary_ar": "يدير شاشة OS Launcher ومتجر الإضافات وقفل Developer PIN المنفصل ومدير الإضافات الدائم + الجسر المالي الموحد وعزل الأعطال.",
       "guardrails_ar": [
-        "ممنوع إغلاق إضافة مهمة طالما فيه إضافة شغالة معتمدة عليها",
+        "قفل المطور Developer PIN منفصل تماماً عن Owner PIN لتفعيل أو إزالة أي إضافة",
         "لو حصل خطأ في واجهة إضافة خارجية، ErrorBoundary يعزلها والكاشير يفضل شغال 100%",
-        "فحص آلي يمنع أي كود إضافة من الكتابة المباشرة في جداول الفلوس والمخزون"
+        "فحص آلي يمنع أي إضافة من الكتابة المباشرة في جداول الفلوس والمخزون عبر الجسر الموحد"
       ],
       "files": [
         "packages/plugin-harness/src/plugin-runtime.ts",
+        "packages/plugin-harness/src/developer-gate.ts",
+        "packages/plugin-harness/src/plugin-manager.ts",
         "packages/plugin-harness/src/boundary-guard.ts",
         "scripts/lint-plugin-boundaries.mjs"
       ]
     },
     {
       "id": "nexpilot",
-      "name_ar": "مساعد الذكاء الاصطناعي (NexPilot & MCP)",
-      "name_en": "NexPilot Agent Harness",
+      "name_ar": "مساعد الذكاء الاصطناعي واستوديو الإضافات (NexPilot & MCP)",
+      "name_en": "NexPilot Agent Harness, Auto-Connect & Creator",
       "layer": "AI Layer",
-      "status": "partial",
-      "phase": "7 Gate -> Phase 9 Full",
-      "summary_ar": "بوابة ذكاء اصطناعي آمنة (اليوم: مسودات بموافقة PIN؛ في المرحلة 9: كشف أدوات CLI الجهاز + سيرفر MCP + ربط بضغطة زر).",
+      "status": "implemented_pending_review",
+      "phase": "7 Gate + Phase 9 Implemented (Pending Review)",
+      "summary_ar": "يمسح أدوات CLI على الجهاز، يوفر سيرفر MCP JSON-RPC 2.0، يربط ويفصل المهارات بضغطة زر مع .bak، ويوفر استوديو توليد إضافات مقفول بـ Developer PIN.",
       "guardrails_ar": [
-        "الذكاء الاصطناعي للقراءة والتحليل فقط (role_ai_agent ممنوع من أي كتابة مباشرة)",
+        "الذكاء الاصطناعي للقراءة والتحليل فقط (role_ai_agent ممنوع من أي كتابة مباشرة بـ 403)",
         "أي تعديل يقترحه يتحفظ كمسودة Dry-Run وما يتنفذش أبداً إلا لما المالك يكتب الـ PIN بنفسه",
-        "أي رفض لمقترح بيتسجل بسبب وتاريخ في سجل التدقيق"
+        "استوديو المطور يفحص التكرار وحدود النواة قبل تثبيت أي إضافة جديدة ويدعم التراجع Undo/Restore"
       ],
       "files": [
-        "packages/plugin-harness/src/proposal-gate.ts"
+        "packages/plugin-harness/src/proposal-gate.ts",
+        "packages/nexpilot/src/local-agent-scanner.ts",
+        "packages/nexpilot/src/auto-connector.ts",
+        "packages/nexpilot/src/plugin-creator.ts",
+        "packages/core/src/mcp-server.ts",
+        "apps/web-shell/client/src/pages/PilotPage.tsx"
       ]
     },
     {

@@ -28,21 +28,21 @@
 
 ---
 
-## 🤖 Phase 9 (*المرحلة النشطة الحالية*) — `NexCore Business OS` + `NexPilot` ([phase-9-plan.md](./phases/phase-9-plan.md) · [ADR-015](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-015-nexpilot-agent-harness-mcp-and-skills.md) · ADR-020 *(يُكتب في WP 9.6)*)
+## 🤖 Phase 9 (*مكتملة التنفيذ `WP 9.1 → WP 9.6` — في انتظار المراجع المستقل*) — `NexCore Business OS` + `NexPilot` ([phase-9-plan.md](./phases/phase-9-plan.md) · [ADR-015](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-015-nexpilot-agent-harness-mcp-and-skills.md) · [ADR-020](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-020-nexcore-business-os-plugin-manager-and-developer-gate.md) · [phase-9.html](./diagrams/phase-9.html))
 
-**الجزء الأول — نظام تشغيل البيزنس (`WP 9.1 → 9.3`):**
+**الجزء الأول — نظام تشغيل البيزنس (`WP 9.1 → 9.3` ✅ منفّذ):**
 - شاشة **`NexCore Launcher`** (أيقونات الإضافات المفعّلة فقط) + **متجر وكتالوج الإضافات** (يعرض القطاعية القادمة: `NexCustody` العهد والخزائن بمرجعية `TheBridgeACC`، `NexContracting` المقاولات، `NexFurniture` الموبيليا كـ «متاح قريباً»).
 - فك ربط `NexCRM` عن `NexCash`، وإخفاء أي إضافة معطّلة كلياً من الواجهة و`Ctrl+K`.
 - **`Developer PIN Gate`** سري منفصل عن `Owner PIN` خلف بوابة `PluginEntitlementProvider` قابلة للترقية (كود تفعيل مرتبط بالجهاز / تفعيل عن بُعد في `Phase 12`).
 - **مدير إضافات دائم** (`Install / Undo / Restore` من `<NEXCORE_HOME>/plugins/`) بنمط `deepseek-harness` + **جسر القيد المالي الموحد** `accounting.journal.postFromPlugin` + واجهة هجينة `Schema-Driven UI` مع فتحة `client_entry` لـ `Phase 12`.
 
-**الجزء الثاني — `NexPilot` (`WP 9.4 → 9.5`):**
-- **محرك `packages/nexpilot` (Pure TypeScript MIT بدون `effect-ts`):** تكييف كود **`t3code`** لفك Windows `.cmd` shims واكتشاف وتشغيل CLI Agents الجهاز (`Claude Code`, `Codex`, `Gemini CLI`, `OpenCode`, `Antigravity`, `Ollama`) باشتراكات العميل الحالية وإنهاء نظيف لـ `processGroup` + فتحة `NexPilotProvider` Seam.
-- **سيرفر MCP قياسي (`JSON-RPC 2.0` عبر `stdio` وHTTP):** مكيّف من **`codegraph`** (`StdioTransport` + watchdogs) يكشف أدوات القراءة + `nexpilot.proposal.create/list` مع **توكنات مقيدة بنطاق الفروع** و**Strict Universal PIN Gate**.
-- **الربط بضغطة زر + حزمة `Skills`:** تكييف محرك **`codegraph/src/installer/targets/*`** وهياكل **`ponytail`** لتقديم زرار **«ربط تلقائي / فصل»** داخل شاشة `NexPilot` (ياخد Backup ← يثبّت حزمة `nexcore-erp` Skills ← يصدر Token ← يسجّل MCP في 15+ أداة بدون لمس JSON).
-- **استوديو المطور (`Dynamic Plugin Creator` — مقفول بـ `Developer PIN`):** بطاقة إنشاء بلجن (`Create / Undo / Restore`) بنمط `creation-recommendations` من `deepseek-harness`.
+**الجزء الثاني — `NexPilot` (`WP 9.4 → 9.5` ✅ منفّذ):**
+- **محرك `packages/nexpilot` (Pure TypeScript MIT بدون `effect-ts`):** تكييف كود **`t3code`** لفك Windows `.cmd` shims واكتشاف وتشغيل CLI Agents الجهاز (`Claude Code`, `Codex`, `Gemini CLI`, `OpenCode`, `Antigravity`, `Ollama`) باشتراكات العميل الحالية وعزل متغيرات الأسرار + فتحة `LocalTrainedModelAdapter` Seam لـ `Phase 12`.
+- **سيرفر MCP قياسي (`JSON-RPC 2.0` عبر `stdio` وHTTP):** مكيّف من **`codegraph`** يكشف أدوات القراءة + `nexpilot.proposal.propose/create/list` مع **توكنات مقيدة بنطاق الفروع** و**Strict Universal PIN Gate**.
+- **الربط بضغطة زر + حزمة `Skills`:** محرك `AgentAutoConnector` مع هياكل `nexcore-erp` (`SKILL.md` + 4 Playbooks) لتقديم **«ربط تلقائي / فصل»** داخل شاشة `NexPilot` (ياخد Backup `.bak` ← يثبّت المهارات ← يصدر Token ← يسجّل MCP في JSON وTOML، وعند الفصل يلغي التوكن بـ `401`).
+- **استوديو المطور (`Dynamic Plugin Creator` — مقفول بـ `Developer PIN`):** بطاقة إنشاء بلجن (`Duplicate Check -> Scaffold -> scanPluginDirectory -> Self-Check -> Install / Undo / Restore`).
 
-**الإغلاق (`WP 9.6`):** `ADR-020` + رسم أوفلاين + `acceptance/phase-9/run` + `pnpm docs:check` ← بوابة **`phase-9-accepted`**.
+**الإغلاق (`WP 9.6` ✅ منفّذ):** `ADR-020` + خريطة [`phase-9.html`](./diagrams/phase-9.html) + [`acceptance/phase-9/run`](../acceptance/phase-9/run) + `P9-T01..P9-T08` + `pnpm docs:check` ← في انتظار المراجع المستقل لبوابة **`phase-9-accepted`**.
 
 ---
 

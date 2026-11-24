@@ -2,7 +2,7 @@
 
 > **الشركة:** **NexSolutions**  
 > **المنصة الأساسية:** **NexCore** — نظام تشغيل بيزنس وإدارة موارد مؤسسية (`Business OS & Modular ERP`, `Everything-is-a-Plugin`, `Offline-First`, `Agent-Native`) مبني خصيصاً للسوق المصري ومتعدد القطاعات عبر الإضافات.  
-> **الحالة الموثّقة:** النواة والمرحلة الثامنة موقّعة ومختومة رسمياً (**`phase-0-accepted` → `phase-8-accepted`** على الكوميت `88c6dfa` — **61 جدول**، **16 قفل حماية `Triggers`**، **35 حساب محاسبي**، **7 أدوار**، **66 صلاحية**، جلسات `HttpOnly` محمية، هوية `Espresso-Fiori` في `packages/ui`، ومحرك `Everything-is-a-Plugin`)، والخطوة التالية هي **Phase 9 (`NexCore Business OS` + `NexPilot`)**.  
+> **الحالة الموثّقة:** النواة والمرحلة الثامنة موقّعة ومختومة رسمياً (**`phase-0-accepted` → `phase-8-accepted`** على الكوميت `88c6dfa` — **61 جدول**، **16 قفل حماية `Triggers`**، **35 حساب محاسبي**، **7 أدوار**، **66 صلاحية**، جلسات `HttpOnly` محمية، هوية `Espresso-Fiori` في `packages/ui`، ومحرك `Everything-is-a-Plugin`)؛ وتم **إكمال تنفيذ المرحلة التاسعة (`Phase 9 — NexCore Business OS + NexPilot`, `WP 9.1 → WP 9.6`)** واجتياز بوابة [`acceptance/phase-9/run`](../acceptance/phase-9/run) في انتظار التوقيع المستقل (`phase-9-accepted`).  
 > **لأي محادثة AI جديدة أو للمؤسس:** ابدأ من [OWNER_VISION.md](../OWNER_VISION.md) ثم [PROJECT_STATUS.md](../PROJECT_STATUS.md) أو افتح [خريطة الفهم التفاعلية (`nexcore-map.html`)](./nexcore-map.html).
 
 ---
@@ -31,14 +31,14 @@
 
 | المنتج / الـ Plugin | الوظيفة الأساسية | الحالة الفعلية اليوم |
 | :--- | :--- | :--- |
-| **NexCore** | النواة المركزية: الأمان (66 صلاحية)، سجل الرقابة (`Audit Log`)، النسخ الاحتياطي المشفّر (`AES-256-GCM`)، المزامنة السحابية، ونظام الـ `Plugin Harness`. | ✅ **موقّعة حتى `phase-7-accepted`** (`Everything-is-a-Plugin`, `lint-plugin-boundaries.mjs`, جلسات `HttpOnly`، و`Verify & Restore` في `Phase 10`) |
+| **NexCore** | النواة المركزية: الأمان (66 صلاحية)، سجل الرقابة (`Audit Log`)، النسخ الاحتياطي المشفّر (`AES-256-GCM`)، **شاشة `OS App Launcher`** + **متجر الإضافات** + **قفل المطور `Developer PIN Gate`** + **`Persistent Plugin Manager`**. | ✅ **النواة موقّعة حتى `phase-8-accepted` + إضافات `Business OS` منفّذة في `Phase 9`** *(بانتظار التوقيع المستقل)* |
 | **NexCash** | نقطة البيع والكاشير (`POS`): باركود، ألوان/مقاسات، فئات العملة المصرية (`200/100/50/20`)، قفل الأسعار، حدود الخصم، التقفيل الأعمى (`Blind Close`)، والطباعة الحرارية. | ✅ **موقّعة في `Phase 7`** (أمان الـ PIN، الوصفات، الإضافات، و12% خدمة صالة)؛ إعادة التصميم بـ `Espresso-Fiori` في **`Phase 8`**، والطابعة الإنتاجية في **`Phase 11`** |
 | **NexStock** | المخازن وتعدد الفروع والمشتريات: «كام قطعة وفي أنهي فرع؟»، الموردين، المشتريات بضريبة المدخلات، الجرد، تحويلات بخطوتين (إرسال ← استلام)، وتنبيهات النواقص. | ✅ **موقّعة في `Phase 7`** (ذرّية المشتريات والسداد مع GL، وقيد عجز التحويل `Stock-vs-GL Parity`) |
 | **NexBooks** | المحاسبة والضرائب والتقارير: شجرة الـ 35 حساب، القيود التلقائية، ضريبة `VAT`، المصروفات، تقفيل الشهر، وتصدير **Excel (`XLSX`) و`CSV` حقيقي** أوفلاين. | ✅ **مبنية وموقّعة**؛ إضافة تقارير `ERPNext` (`Balance Sheet`, `GL Detail`, `AR/AP Aging`, `Gross Profit`, `Ledger Preview`) في **`Phase 10`** |
 | **NexCRM** | إدارة العملاء والولاء البسيطة: بحث بآخر 4 أرقام موبايل، سجل المشتريات، تصنيف `VIP`، نقاط ولاء، ورابط `WhatsApp`. | ✅ **موقّعة في `Phase 7`** (توحيد شروط `VIP` والـ HMAC)؛ فلاتر ذكية وكارت `Timeline` بسيط (بإلهام `Twenty` بدون تعقيد B2B) في **`Phase 8`** |
 | **NexKitchen** | موديول اختياري للمطاعم والكافيهات: شاشة المطبخ والبار (`KDS`)، الطاولات، الريسبي بدقة الملي-قرش، إعادة التحضير (`Refire`)، وعهدة الطيارين (`COD`). | ✅ **مبني في النواة**؛ فتح واجهة الوصفات وخريطة الطاولات وعهدة الطيارين في **`Phase 10`** |
 | **NexPulse** | لوحة المالك على الموبايل (`Owner Mobile PWA`): متابعة المبيعات والورديات والضريبة وأرصدة مخازن كل الفروع بمطابقة **0 قرش فرق** + اعتماد مقترحات `NexPilot`. | 🟡 **المحرك الأوفلاين مبني**؛ الأيقونات والربط الحي `/pulse` بهوية `packages/ui` في **`Phase 10`** |
-| **NexPilot** | مساعد الذكاء الاصطناعي المحلي الآمن (`t3code` + `codegraph` + `ponytail`): اكتشاف وتشغيل CLI Agents الجهاز + سيرفر MCP قياسي (`JSON-RPC 2.0`) + `Skills` بضغطة زر + `Strict PIN Gate`. | 🟡 **بوابة `Dry-Run + PIN Gate` موقّعة (`Phase 7`)**؛ المحرك الكامل في **`Phase 9`** وفتحة النموذج الأوفلاين (`minimind`) في **`Phase 12`** |
+| **NexPilot** | مساعد الذكاء الاصطناعي المحلي الآمن (`t3code` + `codegraph` + `ponytail`): ماسح CLI Agents على Windows + سيرفر MCP قياسي (`JSON-RPC 2.0` عبر `stdio` و`/mcp`) + ربط بضغطة زر (`nexcore-erp Skills`) + `Strict PIN Gate` + **استوديو المطور** (`Creator`). | 🟢 **منفّذة بالكامل في `Phase 9`** (`ADR-015` · `ADR-020` — بانتظار التوقيع المستقل؛ مقبس النموذج الأوفلاين `minimind` جاهز لـ `Phase 12`) |
 
 ---
 
@@ -53,8 +53,9 @@
     - [ADR-017 — التوسع المستوحى من `ERPNext` (`Layer A` في `Phase 10` + `v2.6 Layer B` في `Phase 12`)](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-017-erpnext-inspired-erp-core-expansion.md)
     - [ADR-018 — تأمين الجلسات والذرّية ومعمارية `Everything-is-a-Plugin` (`Phase 7` — موقّعة)](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-018-phase7-harness-security-and-webshell.md)
     - [ADR-019 — نظام التصميم `packages/ui` (`Espresso-Fiori`) وتجربة `NexCRM` (`Phase 8` — موقّعة)](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-019-phase8-ui-package-and-nexcrm-ux.md)
+    - [ADR-020 — نظام تشغيل البيزنس `NexCore Business OS`، مدير الإضافات الدائم، بوابة `Developer PIN` ومحرك `NexPilot` (`Phase 9`)](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-020-nexcore-business-os-plugin-manager-and-developer-gate.md)
 - **المواصفات الحية (`OpenSpec`):** [openspec/specs/](file:///d:/Brave%20Downloads/NexCore/openspec/specs) و[openspec/config.yaml](file:///d:/Brave%20Downloads/NexCore/openspec/config.yaml).
-- **خطط المراحل وتقارير المراجع المستقل:** [docs/phases/](file:///d:/Brave%20Downloads/NexCore/docs/phases) و [docs/reviews/phase-8-review.md](file:///d:/Brave%20Downloads/NexCore/docs/reviews/phase-8-review.md).
-- **الخرائط المعمارية الأوفلاين:** [docs/diagrams/](file:///d:/Brave%20Downloads/NexCore/docs/diagrams) (من ضمنها [phase-8.html](file:///d:/Brave%20Downloads/NexCore/docs/diagrams/phase-8.html)) و[docs/nexcore-map.html](file:///d:/Brave%20Downloads/NexCore/docs/nexcore-map.html).
+- **خطط المراحل وتقارير المراجع المستقل:** [docs/phases/](file:///d:/Brave%20Downloads/NexCore/docs/phases) (من ضمنها [phase-9-plan.md](file:///d:/Brave%20Downloads/NexCore/docs/phases/phase-9-plan.md)) و [docs/reviews/phase-8-review.md](file:///d:/Brave%20Downloads/NexCore/docs/reviews/phase-8-review.md).
+- **الخرائط المعمارية الأوفلاين:** [docs/diagrams/](file:///d:/Brave%20Downloads/NexCore/docs/diagrams) (من ضمنها [phase-8.html](file:///d:/Brave%20Downloads/NexCore/docs/diagrams/phase-8.html) و [phase-9.html](file:///d:/Brave%20Downloads/NexCore/docs/diagrams/phase-9.html)) و[docs/nexcore-map.html](file:///d:/Brave%20Downloads/NexCore/docs/nexcore-map.html).
 - **الخطة التأسيسية المعتمدة (`v2.5`):** [nexcore_master_plan_v2.5.md](file:///d:/Brave%20Downloads/NexCore/nexcore_master_plan_v2.5.md).
 - **تاجات القبول الرسمية:** **`phase-0-accepted` ← `phase-8-accepted`** (تم التوقيع الرسمي عبر `antigravity-reviewer`).

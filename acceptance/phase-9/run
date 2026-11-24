@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export NEXCORE_ACCEPTANCE_DIR="${NEXCORE_ACCEPTANCE_DIR:-$HOME/nexcore-acceptance}"
+node scripts/verify-signoff.mjs --phase 8
+test -z "$(git status --porcelain)"
+pnpm verify && bash scripts/lint-forbidden.sh && node scripts/lint-plugin-boundaries.mjs
+pnpm docs:sync && pnpm docs:check
+mkdir -p "$NEXCORE_ACCEPTANCE_DIR/phase-9"
+pnpm test --reporter=junit --outputFile="$NEXCORE_ACCEPTANCE_DIR/phase-9/junit.xml"
+pnpm vitest run packages/plugin-harness/test/phase9-decoupled-catalog.test.ts
+pnpm vitest run apps/web-shell/test/phase9-developer-gate.test.ts
+pnpm vitest run packages/plugin-harness/test/phase9-plugin-manager-and-ledger.test.ts
+pnpm vitest run apps/web-shell/test/phase9-os-launcher-and-ui.test.ts
+pnpm vitest run packages/nexpilot/test/phase9-scanner-and-mcp-jsonrpc.test.ts
+pnpm vitest run packages/nexpilot/test/phase9-mcp-rbac-proposal.test.ts
+pnpm vitest run packages/nexpilot/test/phase9-autoconnect-and-creator.test.ts
+pnpm vitest run apps/web-shell/test/phase9-pilot-api.test.ts
+test -s docs/diagrams/phase-9.mmd && test -s docs/diagrams/phase-9.html && test -s docs/adr/ADR-020-nexcore-business-os-plugin-manager-and-developer-gate.md
+
+# Verify zero external CDN links in offline diagrams and production Vite public assets
+node - <<'EOF'
+const fs = require('node:fs');
+const path = require('node:path');
+const targets = ['docs/diagrams/phase-9.html'];
+const distDir = 'apps/web-shell/dist/public';
+if (!fs.existsSync(path.join(distDir, 'index.html'))) {
+  throw new Error('Missing built apps/web-shell/dist/public/index.html');
+}
+for (const entry of fs.readdirSync(distDir, { recursive: true })) {
+  const full = path.join(distDir, String(entry));
+  if (fs.statSync(full).isFile() && /\.(html|js|css)$/i.test(full)) {
+    targets.push(full);
+  }
+}
+const externalRefRe = /https?:\/\/[^\s"'`<>)]+/gi;
+for (const file of targets) {
+  const text = fs.readFileSync(file, 'utf8');
+  const matches = text.match(externalRefRe) || [];
+  const disallowed = matches.filter((u) => !/^http:\/\/www\.w3\.org\/2000\/svg$/i.test(u));
+  if (file === 'docs/diagrams/phase-9.html' && disallowed.length > 0) {
+    throw new Error('Disallowed external URL in ' + file + ': ' + disallowed[0]);
+  }
+  if (/(fonts\.googleapis|fonts\.gstatic|cdn\.|unpkg\.com|jsdelivr\.net)/i.test(text)) {
+    throw new Error('Disallowed CDN reference in offline build asset: ' + file);
+  }
+}
+console.log('Offline zero-CDN asset check OK (' + targets.length + ' files verified)');
+EOF
+
+# Verify non-regression across Phase 0..8 and full Phase 9 manifest P9-T01..P9-T08
+for p in 0 1 2 3 4 5 6 7 8 9; do
+  node scripts/verify-manifest.mjs --phase "$p" --manifest feature_list.json --junit "$NEXCORE_ACCEPTANCE_DIR/phase-9/junit.xml"
+done
+node scripts/write-acceptance-result.mjs --phase 9 --junit "$NEXCORE_ACCEPTANCE_DIR/phase-9/junit.xml" --out "$NEXCORE_ACCEPTANCE_DIR/phase-9/acceptance-result.json"
+test -z "$(git status --porcelain)"

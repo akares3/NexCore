@@ -1,7 +1,7 @@
 # NexCore ERP — الحالة الحية ونقطة الانطلاق الفورية (`PROJECT_STATUS`)
 
 > **أي AI Agent يفتح هذا المشروع من محادثة فاضية: اقرأ هذا الملف أولاً.**  
-> تاريخ التحديث: `2026-11-23` · المطور: **NexSolutions** · المالك/المؤسس: **غير مبرمج (يُخاطَب بالعربية المصرية البسيطة "من القشرة" وفق [AGENTS.md](./AGENTS.md))**
+> تاريخ التحديث: `2026-11-24` · المطور: **NexSolutions** · المالك/المؤسس: **غير مبرمج (يُخاطَب بالعربية المصرية البسيطة "من القشرة" وفق [AGENTS.md](./AGENTS.md))**
 
 ---
 
@@ -9,7 +9,7 @@
 
 - **آخر مرحلة موقّعة ومختومة رسمياً:** **`phase-8-accepted`** (التاجات المختومة والمتسلسلة: `phase-0-accepted` → `phase-8-accepted`).
 - **آخر كوميت ممهور للمرحلة 8:** `88c6dfa` (تقرير المراجع المستقل + توقيع `antigravity-reviewer` على `signoff.json`).
-- **المرحلة الحالية النشطة التالية:** **`Phase 9` — نظام تشغيل البيزنس `NexCore Business OS` (شاشة `Launcher` + متجر الإضافات + قفل المطور `Developer PIN` + مدير الإضافات الدائم بنمط `deepseek-harness` + فك ربط الكاشير) + محرك `NexPilot` (`t3code` + `codegraph` MCP + `ponytail` Skills + استوديو توليد الإضافات للمطور `ADR-020`)**، تليها `Phase 10 → Phase 12`.
+- **حالة المرحلة الحالية (`Phase 9`):** **مكتملة التنفيذ (`WP 9.1 → WP 9.6`) ومجتازة بوابة القبول `acceptance/phase-9/run` (`P9-T01..P9-T08`) وفي انتظار المراجع المستقل للتوقيع الرسمي (`phase-9-accepted`)** — وتشمل نظام تشغيل البيزنس `NexCore Business OS` (`OS Launcher` + متجر الإضافات + قفل المطور `Developer PIN` + مدير الإضافات الدائم بنمط `deepseek-harness` + فك ربط `NexCRM` عن الكاشير) + محرك `NexPilot` (`t3code` + `codegraph` MCP + `ponytail` Skills + استوديو توليد الإضافات للمطور [`ADR-020`](./docs/adr/ADR-020-nexcore-business-os-plugin-manager-and-developer-gate.md))، وتليها `Phase 10 → Phase 12`.
 - **قاعدة الحماية المطلقة:** المراحل المختومة **`Phase 0 → Phase 8`** محمية ولا يجوز تعديل كودها أو توقيعاتها؛ أي توسعة مستقبلية للجداول في `Phase 12` (`v2.6`) تكون بترقيات إضافية أمامية فقط (`Forward-Only Additive Migrations`) بدون المساس بـ **61 جدول** و**16 Trigger**.
 
 ---
@@ -24,10 +24,10 @@
 | **NexStock** (`modules/inventory`) | ✅ موقّع (`Phase 2, 7`) | تعدد فروع ومخازن، باركود ومقاسات وألوان (`SKU-per-Variant`)، وصفات بالملي-قرش، مشتريات وسداد ذرّي مع ضريبة المدخلات في نفس معاملة الـ GL، وتحويلات بين الفروع بخطوتين مع قيد هالك تلقائي عند العجز. |
 | **NexCash & NexKitchen** (`modules/pos`) | ✅ موقّع (`Phase 4, 7, 8`) | كاشير سريع بالكيبورد واللمس، تعدد دفع (كاش/كارت/محفظة/إنستاباي/طيار COD)، مرتجع بنفس وسيلة الدفع الأصلية، **تقفيل أعمى (`Blind Close`)**، حماية تعديل السعر والبيع تحت التكلفة للوصفات والتجزئة بـ **PIN المدير/المالك الفعلي**، خدمة صالة `12%` + `KDS`. |
 | **NexCRM** (`packages/plugin-harness`, `apps/web-shell`) | ✅ موقّع (`Phase 7, 8`) | بحث سريع بالاسم أو بآخر 4 أرقام موبايل (HMAC مخصص لكل داتابيز)، تصنيف `VIP` موحّد (`>= 2,000` جنيه أو `>= 5` طلبات)، نقاط ولاء، فلاتر سريعة بنقرة واحدة (الكل / VIP / غايبين > 30 يوم / آجل)، حساب مديونية مجمع في استعلام واحد، ودرج جانبي بخط زمني لمشتريات العميل ونقاطه ورابط واتساب فوري. |
-| **Plugin Runtime & Harness** (`packages/plugin-harness`) | ✅ موقّع (`Phase 7, 8`) | محرك **`Everything-is-a-Plugin`** (`deepseek-harness` MIT): تفعيل وتعطيل الإضافات، مدير الإضافات التفاعلي بشاشة الإعدادات، قفل التبعيات العكسية، `effect()` للتنظيف التلقائي، `CapabilitySeams`، حارس حدود SQL الآلي `lint-plugin-boundaries.mjs`، و`PluginErrorBoundary` لعزل أخطاء الشاشات. |
-| **Web Shell & Security** (`apps/web-shell`) | ✅ موقّع (`Phase 7, 8`) | 12 شاشة عربية RTL أوفلاين (`React + Vite`) بتوجيه عناوين URL وروابط عميقة وBreadcrumbs، جلسات **`HttpOnly`**، عزل تام من تزوير `actor_id` أو `approved_by`، حجب قيود اليومية عن الكاشير، حفظ وضع **الشركة الفاضية (`Day-1 Blank Company`)** بعد الريستارت، و`Owner-PIN Reset`. |
+| **Plugin Runtime & OS Launcher** (`packages/plugin-harness`, `apps/web-shell`) | 🟢 منفّذ (`Phase 9`, بانتظار المراجعة) | محرك **`Everything-is-a-Plugin`** الدائم على القرص (`Install/Undo/Restore` عبر `.removed/` + مخزن `store.json` معزول) + **شاشة `OS App Launcher`** + **متجر الإضافات** (مع `NexCustody` / `NexContracting` / `NexFurniture` قريباً) + **قفل المطور `Developer PIN`** المنفصل + **`Schema-Driven UI`** و**الجسر المالي الموحد** `accounting.journal.postFromPlugin`. |
+| **Web Shell & Security** (`apps/web-shell`) | ✅ موقّع (`Phase 7, 8`) | 12+ شاشة عربية RTL أوفلاين (`React + Vite`) بتوجيه عناوين URL وروابط عميقة (`/`, `/plugins`, `/plugin/:id`, `/pilot`)، جلسات **`HttpOnly`**، عزل تام من تزوير `actor_id` أو `approved_by`، حجب قيود اليومية عن الكاشير، بقاء **الشركة الفاضية (`Day-1 Blank Company`)**، واختفاء تام لأي إضافة معطّلة. |
 | **NexPulse & Sync** (`packages/sync-engine`, `apps/owner-pwa`) | ✅ موقّع (`Phase 6, 8`) | مزامنة سحابية بـ `idempotency_key` (`0` تكرار) ولوحة مالك بمطابقة **`0 قرش فرق`** مع مظهر Espresso-Fiori موحد. *(الاستضافة الحية `/pulse` وأيقونات PWA في `Phase 10`).* |
-| **NexPilot AI** (`packages/plugin-harness` / مستقبلاً `packages/nexpilot`) | 🟡 جسر مبدئي | بوابة مقترحات `Dry-Run + PIN Gate` (لا ينفذ AI أي كتابة من غير موافقة بالـ PIN). *(المحرك الكامل بـ `t3code` + `codegraph MCP` + `ponytail Skills` في `Phase 9`).* |
+| **NexPilot AI & Creator Studio** (`packages/nexpilot`, `packages/core`) | 🟢 منفّذ (`Phase 9`, بانتظار المراجعة) | ماسح أدوات CLI المحلي الآمن على Windows (`claude`, `codex`, `gemini`, `opencode`, `agy`, `ollama`) + سيرفر MCP قياسي `JSON-RPC 2.0` (`stdio` و`/mcp`) بتوكنات مقيدة بالفرع + **ربط وفصل بضغطة زر** (`nexcore-erp` Skills + `.bak` backups) + حظر كتابة AI بـ `403` + بوابة `Dry-Run + Owner PIN` + **استوديو المطور** المقفول بـ `Developer PIN` وفحص الحدود `scanPluginDirectory`. |
 
 ---
 
@@ -35,8 +35,8 @@
 
 1. **`Phase 8` — حزمة التصميم الموحدة `packages/ui` (`Espresso-Fiori`) + واجهة `NexCRM` المبسطة (`Twenty`-inspired):**
    - ✅ **تم إغلاقها وتوقيعها رسمياً (`phase-8-accepted`):** هوية هادئة وموحدة للـ 3 تطبيقات + وضع ليلي تلقائي WCAG 2.2 AA + كثافة `Cozy`/`Compact` + `Ctrl+K` Awesome Bar + `URL Routing` + شاشة مستند بـ `Connections & Timeline` + اختصارات الكاشير `F2/F4/F9/Esc` + فلاتر عملاء ذكية وكارت Timeline خفيف (بدون تعقيد B2B Deals/Pipelines).
-2. **`Phase 9` (المرحلة الحالية النشطة) — `NexCore Business OS` + `NexPilot` المتكامل (`ADR-015`, `ADR-020`):**
-   - تحويل الواجهة إلى شاشة `NexCore` الرئيسية (`OS App Launcher`) + متجر وكتالوج الإضافات + قفل المطور `Developer PIN` (القابل للترقية) + فك ربط `NexCRM` عن الكاشير + مدير الإضافات الدائم بنمط `deepseek-harness` مع الجسر المالي الموحد + كشف وتشغيل أدوات CLI على جهاز العميل (`t3code` MIT) + سيرفر MCP قياسي `JSON-RPC 2.0` (`codegraph` MIT) + ربط بضغطة زر مع حزمة `Skills` (`ponytail` MIT) + `Strict Universal PIN Gate` + استوديو المطور الهجين لتوليد الإضافات (`Creator Action Card`).
+2. **`Phase 9` (مكتملة التنفيذ `WP 9.1 → WP 9.6` — في انتظار المراجع المستقل) — `NexCore Business OS` + `NexPilot` ([`ADR-015`](./docs/adr/ADR-015-nexpilot-agent-harness-mcp-and-skills.md), [`ADR-020`](./docs/adr/ADR-020-nexcore-business-os-plugin-manager-and-developer-gate.md)):**
+   - ✅ تحويل الواجهة إلى شاشة `NexCore` الرئيسية (`OS App Launcher`) + متجر وكتالوج الإضافات + قفل المطور `Developer PIN` (القابل للترقية) + فك ربط `NexCRM` عن الكاشير + مدير الإضافات الدائم بنمط `deepseek-harness` مع الجسر المالي الموحد + كشف وتشغيل أدوات CLI على جهاز العميل (`t3code` MIT) + سيرفر MCP قياسي `JSON-RPC 2.0` (`codegraph` MIT) + ربط بضغطة زر مع حزمة `Skills` (`ponytail` MIT) + `Strict Universal PIN Gate` + استوديو المطور الهجين لتوليد الإضافات (`Creator Action Card`) + خريطة [`phase-9.html`](./docs/diagrams/phase-9.html) وبوابة [`acceptance/phase-9/run`](./acceptance/phase-9/run).
 3. **`Phase 10` — قدرات وتقارير `ERPNext Layer A` + `NexPulse /pulse` + `Verify & Restore` (`ADR-017`):**
    - إظهار شاشات الوصفات والطاولات وعهدة الطيارين والقيود اليدوية، `Ledger Preview` قبل الحفظ، تقارير `Balance Sheet` / `GL Detail` / `AR-AP Aging` / `Gross Profit` / `Stock-vs-GL Parity`، وتفعيل `/pulse` وفحص/استرجاع الباك أب.
 4. **`Phase 11` — تطبيق Windows دبل كليك + الطابعة الحرارية + `Supabase` (`ADR-014`):**
