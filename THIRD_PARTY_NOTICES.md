@@ -10,10 +10,11 @@ NexCore includes clean-room TypeScript adaptations inspired by or derived from p
 - **`Understand-Anything` (`D:\Brave Downloads\Gits\Understand-Anything`) — MIT License** (Copyright (c) 2026 Yuxiang Lin / Infinite Universe, Inc.): Domain knowledge-graph structure (`docs/understand/knowledge-graph.json`) and non-coder founder guided tour layout (`docs/nexcore-map.html`).
 - **`t3code` (`D:\Brave Downloads\Gits\t3code`) — MIT License** (Copyright (c) 2026 T3 Tools Inc.): Clean-room TypeScript pattern for `NexPilotProviderAdapter`, Windows-safe `.cmd`/`.exe` shim resolution, sanitized subprocess environment (`packages/nexpilot/src/local-agent-scanner.ts`, `provider-adapter.ts`), and `Phase 11` desktop lifecycle planning.
 - **`codegraph` (`D:\Brave Downloads\Gits\codegraph`) — MIT License** (Copyright (c) 2026 Colby Mchenry): Clean-room TypeScript pattern for standard MCP `JSON-RPC 2.0` (`StdioTransport` dual-framing + parent-PID watchdog in `packages/core/src/mcp-server.ts`) and local agent discovery.
+- **`twenty-agent-skills` inside `twenty` (`D:\Brave Downloads\Gits\twenty`) — MIT License** *(strictly separated from the AGPLv3 core server/front packages per root `twenty/LICENSE`)*: Clean-room skill manifest ergonomics for `packages/nexpilot/src/skills/nexcore-erp/` (`SKILL.md` + 4 Arabic/English ERP playbooks).
+- **`ponytail` (`D:\Brave Downloads\Gits\ponytail`) — MIT License** (Copyright (c) 2026 DietrichGebert): Clean-room TypeScript pattern for `packages/nexpilot/src/auto-connector.ts` multi-agent MCP/skill bundle auto-installation with timestamped config backups and clean disconnect/token revocation.
 
-## 2. Planned Phase 9–11 Permissive Attributions (Reserved)
-- **`twenty-agent-skills` inside `twenty` (`D:\Brave Downloads\Gits\twenty`) — MIT License** *(strictly separated from the AGPLv3 core server/front packages per root `twenty/LICENSE`)*: Skill manifest ergonomics reserved for `Phase 9` (`NexPilot` skills).
-- **`ponytail` (`D:\Brave Downloads\Gits\ponytail`) — MIT License** (Copyright (c) 2026 DietrichGebert): Reserved for `Phase 9` (`nexcore-erp` multi-agent skill bundle packaging layout).
+## 2. Planned Phase 10–12 Permissive Attributions (Reserved)
+- Future `Phase 10–12` clean-room references (local training weights, e-invoicing adapters, hardware desktop bridge) will be logged here strictly under license separation.
 
 ## 3. Strict Non-Copied Clean-Room References Only (Copyleft Isolation)
 - **`ERPNext` (`D:\Brave Downloads\Gits\erpnext`) — GNU GPLv3:** NO source code from ERPNext is copied or linked into NexCore; it serves strictly as an independent clean-room domain, accounting invariant, UX (`Espresso`) benchmark, and report specification reference written from scratch in TypeScript.

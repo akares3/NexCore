@@ -15,6 +15,12 @@ import {
 import { openDatabase } from '@nexcore/database';
 import type { StockTransferRecord } from '@nexcore/inventory';
 import {
+  AgentAutoConnector,
+  LocalAgentScanner,
+  NexPilotPluginCreator,
+  type PluginCreatorRequest,
+} from '@nexcore/nexpilot';
+import {
   LocalDeveloperPinProvider,
   NexCorePluginHarness,
   NexCorePluginManager,
@@ -75,6 +81,9 @@ export interface WebShellServerOptions {
   allowLegacyTestBypass?: boolean;
   pluginsDir?: string;
   pluginManager?: NexCorePluginManager;
+  agentScanner?: LocalAgentScanner;
+  autoConnector?: AgentAutoConnector;
+  pluginCreator?: NexPilotPluginCreator;
 }
 
 export interface RunningWebShellServer {
@@ -1661,6 +1670,21 @@ export async function startWebShellServer(
           : undefined,
     });
   const enforceDeveloperPin = Boolean(options.enforceDeveloperPin);
+  const agentScanner = options.agentScanner ?? new LocalAgentScanner();
+  const autoConnector =
+    options.autoConnector ??
+    new AgentAutoConnector({
+      backupsDir:
+        options.dbPath && options.dbPath !== ':memory:'
+          ? path.resolve(path.dirname(options.dbPath), 'agent-backups')
+          : path.join(os.tmpdir(), 'nexcore-agent-backups'),
+    });
+  const pluginCreator =
+    options.pluginCreator ??
+    new NexPilotPluginCreator({
+      pluginManager,
+      entitlementProvider,
+    });
   let cloudTransport = new InMemoryCloudSyncTransport();
   let syncEngine = new CloudSyncEngine({
     db: dbRef.current,
@@ -3416,6 +3440,153 @@ export async function startWebShellServer(
           },
         );
         sendJson(res, 200, { ok: true, data: postRes.data });
+        return;
+      }
+
+      // 11c. NexPilot Local CLI Agents Auto-Connector & Developer Plugin Creator
+      if (method === 'GET' && pathname === '/api/nexpilot/agents') {
+        const probe = reqUrl.searchParams.get('probe') === '1';
+        const agents = agentScanner.scanAll({ probeVersion: probe });
+        const connections = autoConnector.listConnections(db);
+        sendJson(res, 200, { ok: true, agents, connections });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/nexpilot/agents/connect') {
+        requireRole(session.roleCode, ['owner', 'manager']);
+        const body = await readJsonBody(req);
+        const agentIdRaw = typeof body['agent_id'] === 'string' ? body['agent_id'].trim() : '';
+        if (
+          agentIdRaw !== 'claude' &&
+          agentIdRaw !== 'codex' &&
+          agentIdRaw !== 'gemini' &&
+          agentIdRaw !== 'opencode' &&
+          agentIdRaw !== 'agy'
+        ) {
+          sendJson(res, 400, { ok: false, error: 'Unsupported agent_id for auto-connect' });
+          return;
+        }
+        const branchId = resolveEffectiveBranchId(
+          db,
+          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+            ? body['branch_id'].trim()
+            : defaultBranchId,
+        );
+        const allBranches = body['all_branches'] === true;
+        const deviceId =
+          typeof body['device_id'] === 'string' && body['device_id'].trim()
+            ? body['device_id'].trim()
+            : resolveBranchDeviceId(db, branchId, defaultDeviceId);
+
+        const connection = autoConnector.connectAgent(db, {
+          agentId: agentIdRaw,
+          branchId,
+          allBranches,
+          issuerUserId: session.userId,
+          deviceId,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          connection,
+          connections: autoConnector.listConnections(db),
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/nexpilot/agents/disconnect') {
+        requireRole(session.roleCode, ['owner', 'manager']);
+        const body = await readJsonBody(req);
+        const agentIdRaw = typeof body['agent_id'] === 'string' ? body['agent_id'].trim() : '';
+        if (
+          agentIdRaw !== 'claude' &&
+          agentIdRaw !== 'codex' &&
+          agentIdRaw !== 'gemini' &&
+          agentIdRaw !== 'opencode' &&
+          agentIdRaw !== 'agy'
+        ) {
+          sendJson(res, 400, { ok: false, error: 'Unsupported agent_id' });
+          return;
+        }
+        const deviceId = resolveBranchDeviceId(db, defaultBranchId, defaultDeviceId);
+        const result = autoConnector.disconnectAgent(db, {
+          agentId: agentIdRaw,
+          actorUserId: session.userId,
+          deviceId,
+          reason:
+            typeof body['reason'] === 'string' && body['reason'].trim()
+              ? body['reason'].trim()
+              : 'nexpilot_ui_disconnect',
+        });
+        sendJson(res, 200, {
+          ok: true,
+          result,
+          connections: autoConnector.listConnections(db),
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/nexpilot/creator/preview') {
+        requireRole(session.roleCode, ['owner', 'manager']);
+        const body = await readJsonBody(req);
+        const branchId = resolveEffectiveBranchId(
+          db,
+          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+            ? body['branch_id'].trim()
+            : defaultBranchId,
+        );
+        const requestObj =
+          typeof body['request'] === 'object' && body['request'] !== null
+            ? (body['request'] as PluginCreatorRequest)
+            : (body as unknown as PluginCreatorRequest);
+        const recommendation = pluginCreator.checkDuplicatesAndRecommend(db, branchId, requestObj);
+        const card = pluginCreator.buildCreationCard(requestObj);
+        sendJson(res, 200, { ok: true, recommendation, card });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/nexpilot/creator/build') {
+        requireRole(session.roleCode, ['owner', 'manager']);
+        const body = await readJsonBody(req);
+        const branchId = resolveEffectiveBranchId(
+          db,
+          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+            ? body['branch_id'].trim()
+            : defaultBranchId,
+        );
+        const developerPin =
+          typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
+        const requestObj =
+          typeof body['request'] === 'object' && body['request'] !== null
+            ? (body['request'] as PluginCreatorRequest)
+            : (body as unknown as PluginCreatorRequest);
+        try {
+          const built = await pluginCreator.createAndInstallPlugin(db, {
+            branchId,
+            developerPin,
+            request: requestObj,
+            actorId: session.userId,
+            overwrite: body['overwrite'] === true,
+            allowTestBypass: options.allowLegacyTestBypass || !enforceDeveloperPin,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            created: built.card,
+            installed_path: built.installedPath,
+            boundary_scan: built.boundaryScan,
+            self_checks: built.selfChecks,
+            catalog: built.catalog,
+            plugins: harness.listPlugins(db, branchId),
+            ui_slots: harness.getActiveUiSlots(db, branchId),
+          });
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isDevPinErr =
+            msg.includes('DEVELOPER_PIN') || msg.includes('LOCKED_OUT');
+          sendJson(res, isDevPinErr ? 403 : 400, {
+            ok: false,
+            error: msg,
+          });
+        }
         return;
       }
 

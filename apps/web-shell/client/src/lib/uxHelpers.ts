@@ -226,6 +226,8 @@ export function isRouteEnabledForBootstrap(
       return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexcrm');
     case 'accounting':
       return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexbooks');
+    case 'pilot':
+      return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexpilot');
     case 'plugin':
       if (!recordId) return false;
       return isBootstrapPluginEnabled(bootstrap, recordId);
@@ -247,6 +249,7 @@ export function getEnabledNavRoutes(
     'purchases',
     'customers',
     'accounting',
+    'pilot',
     'plugins',
     'settings',
   ];

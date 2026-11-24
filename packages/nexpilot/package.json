@@ -15,7 +15,7 @@
     "@nexcore/plugin-harness": "workspace:*"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node -e \"const fs=require('node:fs'),path=require('node:path');fs.cpSync(path.resolve('src/skills'),path.resolve('dist/skills'),{recursive:true});\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint --config ../../eslint.config.mjs src test"
   }

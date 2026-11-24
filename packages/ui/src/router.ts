@@ -2,6 +2,7 @@ export type AppRouteId =
   | 'launcher'
   | 'plugins'
   | 'plugin'
+  | 'pilot'
   | 'dashboard'
   | 'pos'
   | 'orders'
@@ -31,6 +32,7 @@ export const ROUTE_LABELS_AR: Record<AppRouteId, string> = {
   launcher: 'شاشة التطبيقات (Launcher)',
   plugins: 'متجر وكتالوج الإضافات',
   plugin: 'عرض الإضافة',
+  pilot: 'مساعد الأعمال (NexPilot)',
   dashboard: 'لوحة التحكم',
   pos: 'نقطة البيع (NexCash)',
   orders: 'الفواتير والمرتجعات',
@@ -48,6 +50,7 @@ const ROUTE_SECTION_LABELS_AR: Record<AppRouteId, string | null> = {
   launcher: null,
   plugins: 'النظام',
   plugin: 'الإضافات',
+  pilot: 'النظام',
   dashboard: null,
   pos: 'المبيعات',
   orders: 'المبيعات',
@@ -59,6 +62,11 @@ const ROUTE_SECTION_LABELS_AR: Record<AppRouteId, string | null> = {
   customers: 'العملاء والمالية',
   accounting: 'العملاء والمالية',
   settings: 'النظام',
+};
+
+const PILOT_TAB_LABELS_AR: Record<string, string> = {
+  copilot: 'مساعد المالك (Copilot)',
+  studio: 'استوديو المطور (Creator)',
 };
 
 const SETTINGS_TAB_LABELS_AR: Record<string, string> = {
@@ -81,6 +89,7 @@ const VALID_ROUTES: ReadonlySet<string> = new Set<AppRouteId>([
   'launcher',
   'plugins',
   'plugin',
+  'pilot',
   'dashboard',
   'pos',
   'orders',
@@ -98,6 +107,7 @@ const TAB_ROUTES: ReadonlySet<AppRouteId> = new Set<AppRouteId>([
   'settings',
   'accounting',
   'plugins',
+  'pilot',
 ]);
 const RECORD_ROUTES: ReadonlySet<AppRouteId> = new Set<AppRouteId>([
   'orders',
@@ -194,7 +204,11 @@ export function buildBreadcrumbs(
 
   if (parsed.tab) {
     const tabMap =
-      parsed.route === 'settings' ? SETTINGS_TAB_LABELS_AR : ACCOUNTING_TAB_LABELS_AR;
+      parsed.route === 'settings'
+        ? SETTINGS_TAB_LABELS_AR
+        : parsed.route === 'pilot'
+          ? PILOT_TAB_LABELS_AR
+          : ACCOUNTING_TAB_LABELS_AR;
     items.push({
       label: recordLabel ?? tabMap[parsed.tab] ?? parsed.tab,
       current: true,

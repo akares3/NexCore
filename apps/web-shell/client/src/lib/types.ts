@@ -10,6 +10,7 @@ export type NavRoute =
   | 'launcher'
   | 'plugins'
   | 'plugin'
+  | 'pilot'
   | 'dashboard'
   | 'pos'
   | 'orders'

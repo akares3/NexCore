@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import {
   BarChart3,
+  Bot,
   Boxes,
   Building2,
   ChefHat,
@@ -57,7 +58,7 @@ const SLOT_ROUTE_TO_NAV: Record<string, NavRoute> = {
   '/customers': 'customers',
   '/accounting': 'accounting',
   '/owner': 'dashboard',
-  '/pilot': 'settings',
+  '/pilot': 'pilot',
 };
 
 const THEME_LABELS_AR: Record<ThemePreference, string> = {
@@ -117,6 +118,7 @@ export function AppLayout(props: {
   const isStockEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexstock');
   const isCrmEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexcrm');
   const isBooksEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexbooks');
+  const isPilotEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexpilot');
 
   const externalPlugins = (props.bootstrap.catalog ?? []).filter(
     (c) => c.is_external && c.is_installed && !c.is_removed && c.is_enabled,
@@ -249,6 +251,14 @@ export function AppLayout(props: {
           icon: <Store className="h-4 w-4" aria-hidden="true" />,
         },
         {
+          key: 'pilot',
+          route: 'pilot',
+          label: 'مساعد الأعمال (NexPilot)',
+          icon: <Bot className="h-4 w-4" aria-hidden="true" />,
+          badge: pendingProposals > 0 ? pendingProposals : undefined,
+          hidden: !isPilotEnabled,
+        },
+        {
           key: 'settings',
           route: 'settings',
           label: 'الفروع والفريق والنسخ الاحتياطي',
@@ -262,6 +272,7 @@ export function AppLayout(props: {
   const routeTitles: Record<NavRoute, string> = {
     launcher: 'شاشة التطبيقات الرئيسية — NexCore Business OS',
     plugins: 'متجر وكتالوج الإضافات والتوسعات القطاعية',
+    pilot: 'مساعد الأعمال الذكي واستوديو المطور — NexPilot',
     plugin: 'تطبيق قطاعي متصل بالدفتر الموحد',
     dashboard: 'لوحة التحكم ومصدر البيانات',
     pos: 'نقطة البيع والكاشير — NexCash',

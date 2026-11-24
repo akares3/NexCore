@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import {
   BarChart3,
+  Bot,
   Boxes,
   ChefHat,
   Clock,
@@ -54,6 +55,10 @@ export function LauncherPage(props: {
   );
   const isKitchenEnabled = useMemo(
     () => props.bootstrap.plugins.some((p) => p.manifest.id === 'nexcore.plugin.nexkitchen' && p.is_enabled),
+    [props.bootstrap.plugins],
+  );
+  const isPilotEnabled = useMemo(
+    () => props.bootstrap.plugins.some((p) => p.manifest.id === 'nexcore.plugin.nexpilot' && p.is_enabled),
     [props.bootstrap.plugins],
   );
 
@@ -171,6 +176,19 @@ export function LauncherPage(props: {
       });
     }
 
+    if (isPilotEnabled) {
+      tiles.push({
+        id: 'core-nexpilot',
+        title: 'مساعد الأعمال والاستوديو',
+        brand: 'NexPilot',
+        description: 'ربط وكلاء الذكاء الاصطناعي المحليين وبناء إضافات جديدة بضغطة واحدة',
+        icon: <Bot className="h-6 w-6 text-indigo-600 dark:text-indigo-400" />,
+        badge: 'ذكاء اصطناعي',
+        badgeTone: 'info',
+        route: 'pilot',
+      });
+    }
+
     // System Settings
     tiles.push({
       id: 'core-settings',
@@ -185,6 +203,7 @@ export function LauncherPage(props: {
   }, [
     isCashEnabled,
     isKitchenEnabled,
+    isPilotEnabled,
     isStockEnabled,
     isCrmEnabled,
     isBooksEnabled,

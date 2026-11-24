@@ -48,6 +48,7 @@ import { KdsPage } from './pages/KdsPage';
 import { LauncherPage } from './pages/LauncherPage';
 import { LoginScreen } from './pages/LoginScreen';
 import { OrdersPage } from './pages/OrdersPage';
+import { PilotPage } from './pages/PilotPage';
 import { PluginsStorePage } from './pages/PluginsStorePage';
 import { PosPage } from './pages/PosPage';
 import { PurchasesPage } from './pages/PurchasesPage';
@@ -753,6 +754,18 @@ export function App(): JSX.Element {
               user={user}
               activeTab={parsedRoute.tab}
               onTabChange={(tab) => navigate({ route: 'accounting', tab })}
+              onNavigate={(target) => navigate(target)}
+              onRefresh={() => refreshBootstrap()}
+              notify={notify}
+            />
+          ) : null}
+
+          {route === 'pilot' && isRouteEnabledForBootstrap(bootstrap, 'pilot') ? (
+            <PilotPage
+              bootstrap={bootstrap}
+              user={user}
+              activeTab={parsedRoute.tab}
+              onTabChange={(tab) => navigate({ route: 'pilot', tab })}
               onNavigate={(target) => navigate(target)}
               onRefresh={() => refreshBootstrap()}
               notify={notify}

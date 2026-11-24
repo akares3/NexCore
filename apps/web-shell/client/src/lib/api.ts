@@ -1,5 +1,11 @@
 import type { BadgeTone, TimelineEntry } from '@nexcore/ui';
-import type { CatalogPluginItem, ExternalPluginManifest } from '@nexcore/plugin-harness';
+import type {
+  CatalogPluginItem,
+  ExternalPluginManifest,
+  PluginUiFieldDefinition,
+  PluginUiKpiDefinition,
+  PluginVertical,
+} from '@nexcore/plugin-harness';
 import type {
   AuthUser,
   BootstrapData,
@@ -296,4 +302,137 @@ export async function postPluginJournalApi(params: {
     period_id: params.periodId,
   });
   return json.data;
+}
+
+export interface PilotScannedAgentDto {
+  id: 'claude' | 'codex' | 'gemini' | 'opencode' | 'agy' | 'ollama';
+  displayName: string;
+  displayNameAr: string;
+  kind: 'cli_agent' | 'local_llm';
+  installed: boolean;
+  status: 'ready' | 'needs_login' | 'not_installed';
+  executablePath: string | null;
+  isWindowsShim: boolean;
+  version?: string;
+  authDetailsAr: string;
+  supportsAutoConnect: boolean;
+}
+
+export interface PilotConnectionDto {
+  agent_id: string;
+  token_id: string;
+  branch_id: string;
+  all_branches: boolean;
+  config_path: string;
+  skill_dir: string;
+  backup_path: string | null;
+  connected_at: string;
+}
+
+export interface PilotCreatorRequestDto {
+  slug: string;
+  brand_name: string;
+  title_ar: string;
+  description_ar: string;
+  vertical?: PluginVertical;
+  primary_table_name?: string;
+  fields?: PluginUiFieldDefinition[];
+  kpis?: PluginUiKpiDefinition[];
+  gl_binding?: {
+    enabled: boolean;
+    debit_account_code: string;
+    credit_account_code: string;
+    default_description_ar?: string;
+  };
+}
+
+export interface PilotCreatorPreviewDto {
+  recommendation: {
+    has_exact_conflict: boolean;
+    suggested_id: string;
+    recommendation_ar: string;
+    matches: Array<{
+      id: string;
+      brand_name: string;
+      title_ar: string;
+      availability: string;
+      match_reason: string;
+    }>;
+  };
+  card: {
+    id: string;
+    manifest: ExternalPluginManifest;
+    files_preview: readonly string[];
+  };
+}
+
+export async function fetchPilotAgentsApi(probe = false): Promise<{
+  agents: PilotScannedAgentDto[];
+  connections: PilotConnectionDto[];
+}> {
+  return apiGet<{
+    ok: boolean;
+    agents: PilotScannedAgentDto[];
+    connections: PilotConnectionDto[];
+  }>(`/api/nexpilot/agents${probe ? '?probe=1' : ''}`);
+}
+
+export async function connectPilotAgentApi(params: {
+  agentId: string;
+  branchId: string;
+  allBranches?: boolean;
+}): Promise<{ connection: PilotConnectionDto; connections: PilotConnectionDto[] }> {
+  return apiPost<{
+    ok: boolean;
+    connection: PilotConnectionDto;
+    connections: PilotConnectionDto[];
+  }>('/api/nexpilot/agents/connect', {
+    agent_id: params.agentId,
+    branch_id: params.branchId,
+    all_branches: Boolean(params.allBranches),
+  });
+}
+
+export async function disconnectPilotAgentApi(params: {
+  agentId: string;
+  reason?: string;
+}): Promise<{ connections: PilotConnectionDto[] }> {
+  return apiPost<{ ok: boolean; connections: PilotConnectionDto[] }>(
+    '/api/nexpilot/agents/disconnect',
+    {
+      agent_id: params.agentId,
+      reason: params.reason,
+    },
+  );
+}
+
+export async function previewCreatorPluginApi(params: {
+  branchId: string;
+  request: PilotCreatorRequestDto;
+}): Promise<PilotCreatorPreviewDto> {
+  return apiPost<PilotCreatorPreviewDto & { ok: boolean }>('/api/nexpilot/creator/preview', {
+    branch_id: params.branchId,
+    request: params.request,
+  });
+}
+
+export async function buildCreatorPluginApi(params: {
+  branchId: string;
+  developerPin: string;
+  request: PilotCreatorRequestDto;
+  overwrite?: boolean;
+}): Promise<{
+  created: { id: string; manifest: ExternalPluginManifest };
+  catalog: CatalogPluginItem[];
+}> {
+  return apiPost<{
+    ok: boolean;
+    created: { id: string; manifest: ExternalPluginManifest };
+    catalog: CatalogPluginItem[];
+  }>('/api/nexpilot/creator/build', {
+    branch_id: params.branchId,
+    developer_pin: params.developerPin,
+    request: params.request,
+    overwrite: Boolean(params.overwrite),
+  });
 }

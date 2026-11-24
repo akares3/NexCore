@@ -15,6 +15,7 @@
     "@nexcore/core": "workspace:*",
     "@nexcore/database": "workspace:*",
     "@nexcore/inventory": "workspace:*",
+    "@nexcore/nexpilot": "workspace:*",
     "@nexcore/owner-pwa": "workspace:*",
     "@nexcore/plugin-harness": "workspace:*",
     "@nexcore/pos": "workspace:*",

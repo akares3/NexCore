@@ -31,10 +31,10 @@
 - [x] Add & pass tests `P9-T05` and `P9-T06`; run `pnpm typecheck && pnpm lint && pnpm test`.
 
 ## `WP 9.5` — 1-Click Skills Auto-Connector & Developer Plugin Creator
-- [ ] Ship `packages/nexpilot/src/skills/nexcore-erp/SKILL.md` + 4 bilingual playbooks and `packages/nexpilot/src/auto-connector.ts` (timestamped config backups + clean disconnect/token revocation).
-- [ ] Create `packages/nexpilot/src/plugin-creator.ts` (`Developer PIN`-gated duplicate check -> `PluginCreationCard` -> scaffold bundle + `boundary-guard` check + automated test -> install/`Undo`/`Restore`).
-- [ ] Create `apps/web-shell/client/src/pages/PilotPage.tsx` (`Owner Copilot` tab + `Developer PIN`-gated `Developer Studio` tab).
-- [ ] Add & pass tests `P9-T07` and `P9-T08`; run `pnpm verify && pnpm lint:boundaries`.
+- [x] Ship `packages/nexpilot/src/skills/nexcore-erp/SKILL.md` + 4 bilingual playbooks and `packages/nexpilot/src/auto-connector.ts` (timestamped config backups + clean disconnect/token revocation).
+- [x] Create `packages/nexpilot/src/plugin-creator.ts` (`Developer PIN`-gated duplicate check -> `PluginCreationCard` -> scaffold bundle + `boundary-guard` check + automated test -> install/`Undo`/`Restore`).
+- [x] Create `apps/web-shell/client/src/pages/PilotPage.tsx` (`Owner Copilot` tab + `Developer PIN`-gated `Developer Studio` tab).
+- [x] Add & pass tests `P9-T07` and `P9-T08`; run `pnpm verify && pnpm lint:boundaries`.
 
 ## `WP 9.6` — ADRs, Offline Diagrams & Official Phase 9 Acceptance Gate
 - [ ] Author `docs/adr/ADR-020-nexcore-business-os-plugin-manager-and-developer-gate.md`.

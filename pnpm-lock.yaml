@@ -84,6 +84,9 @@ importers:
       '@nexcore/inventory':
         specifier: workspace:*
         version: link:../../modules/inventory
+      '@nexcore/nexpilot':
+        specifier: workspace:*
+        version: link:../../packages/nexpilot
       '@nexcore/owner-pwa':
         specifier: workspace:*
         version: link:../owner-pwa
