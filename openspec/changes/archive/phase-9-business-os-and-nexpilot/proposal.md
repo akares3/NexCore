@@ -1,6 +1,6 @@
 # Change: Phase 9 — `NexCore Business OS` (`OS Launcher` + `Plugin Store` + `Developer PIN Gate` + `Persistent Plugin Manager`) & `NexPilot` Engine
 
-- **Status:** PROPOSED (Approved Architecture Blueprint — Ready for Step-by-Step Execution)
+- **Status:** ARCHIVED & SIGNED (`phase-9-accepted` — `9a1fcf4`)
 - **Baseline:** `phase-8-accepted` (`88c6dfa`)
 - **Vision & Constitution Alignment:** [`OWNER_VISION.md`](../../../OWNER_VISION.md) · [`AGENTS.md`](../../../AGENTS.md)
 - **Architecture References:** [`ADR-015`](../../../docs/adr/ADR-015-nexpilot-agent-harness-mcp-and-skills.md) · `ADR-020` *(Phase 9 deliverable)* · [`Phase 9 Plan`](../../../docs/phases/phase-9-plan.md)

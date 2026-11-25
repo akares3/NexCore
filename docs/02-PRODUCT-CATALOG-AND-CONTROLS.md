@@ -1,6 +1,6 @@
 # كتالوج القدرات، التكامل التلقائي، ومصفوفة التحكم والرقابة
 
-> **مبدأ الشفافية الكاملة:** الوثيقة دي بتوضح بالظبط (1) إزاي كل الموديولات بتسمّع في بعض أوتوماتيك بدون أي فجوات، (2) إيه اللي **موقّع رسمياً اليوم (`Phase 0–8`)** vs **خريطة `Phase 9 → Phase 12` المرجعية على مسطرة `ERPNext`**.
+> **مبدأ الشفافية الكاملة:** الوثيقة دي بتوضح بالظبط (1) إزاي كل الموديولات بتسمّع في بعض أوتوماتيك بدون أي فجوات، (2) إيه اللي **موقّع رسمياً اليوم (`Phase 0–9`)** vs **خريطة `Phase 10 → Phase 12` المرجعية على مسطرة `ERPNext`**.
 
 ---
 
@@ -38,18 +38,18 @@ flowchart LR
 
 ---
 
-## 2. حالة الجاهزية الصادقة: الموقّع رسمياً (`Phase 0–8`) vs المخطط (`Phase 9 → 12`)
+## 2. حالة الجاهزية الصادقة: الموقّع رسمياً (`Phase 0–9`) vs المخطط (`Phase 10 → 12`)
 
-### ✅ موقّع ومختوم رسمياً (`phase-0-accepted` … `phase-8-accepted`)
+### ✅ موقّع ومختوم رسمياً (`phase-0-accepted` … `phase-9-accepted`)
+- **`Phase 9` (`phase-9-accepted` — `9a1fcf4`):** نظام تشغيل البيزنس **`NexCore Business OS`** (`OS Launcher` + متجر الإضافات + قفل المطور `Developer PIN Gate` ضد أي التفاف + مدير الإضافات الدائم بنمط `deepseek-harness` وإلغاء التثبيت العابر للفروع + فك ربط `NexCRM` عن الكاشير + الجسر المالي الموحد `accounting.journal.postFromPlugin` + `Schema-Driven UI`) ومحرك **`NexPilot`** (كاشف أدوات Windows CLI المعزول + `JSON-RPC 2.0 MCP` بـ `stdio`/`/mcp` وعزل توكنات الفروع + ربط بضغطة زر مع حزمة `nexcore-erp Skills` + `Strict Universal PIN Gate` + استوديو المطور) ([phase-9-review.md](./reviews/phase-9-review.md)).
 - **`Phase 8` (`phase-8-accepted` — `88c6dfa`):** هوية `Espresso-Fiori` في `packages/ui` + `Ctrl+K` + `URL Routing` + `DataTable/FilterBar` + `Connections & Timeline` + فلاتر `NexCRM` الذكية + اختصارات الكاشير ([phase-8-review.md](./reviews/phase-8-review.md)).
 - **قاعدة البيانات والحماية:** 61 جدول SQLite (WAL + `PRAGMA foreign_keys = ON`) + **16 Trigger** تمنع التعديل أو الحذف في القيود المحاسبية وحركات المخزون والسياسات الضريبية.
 - **الأمان والصلاحيات:** تشفير `Argon2id` لأرقام الـ PIN، قفل تدريجي بعد المحاولات الخاطئة (`5 / 10 / 15`)، **7 أدوار** و**66 صلاحية**، جلسات **`HttpOnly` صارمة + RBAC حقيقي** على `0.0.0.0` (عزل `Blind Close`، حماية `/api/system/reset` بـ Owner PIN، إزالة `user_owner_default`، ومنع تخطي/تزوير `override_by_user_id` و`approved_by`)، وسجل رقابة (`audit_logs`) غير قابل للمسح.
 - **المالية والمخزون والإضافات (`Phase 7` المختومة بتقرير [phase-7-review.md](./reviews/phase-7-review.md)):** تعديل سعر أصناف بإضافات بدون ضرب مضاعف، حماية البيع تحت التكلفة لأصناف الوصفات وصافي السعر قبل الضريبة، ذرّية المشتريات والسداد مع قيد الـ GL، قيد عجز التحويل بين الفروع، حفظ وضع `Day-1 Blank Company` بعد الريستارت، ومعمارية `Everything-is-a-Plugin` (`deepseek-harness`) + `lint-plugin-boundaries.mjs` + `React ErrorBoundary`.
 
-### 🔜 المراحل القادمة بالترتيب (`Phase 9 → Phase 12` — مسار «صفر إعادة شغل»)
-- **`Phase 8` ✅ مُنجزة وموقّعة** (راجع أعلاه).
-- **`Phase 9` (النشطة) — `NexCore Business OS` + `NexPilot` ([phase-9-plan.md](./phases/phase-9-plan.md) · [ADR-015](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-015-nexpilot-agent-harness-mcp-and-skills.md)):** شاشة `Launcher` + متجر إضافات مقفول بـ `Developer PIN` + فك ربط `NexCRM` عن الكاشير + مدير إضافات دائم (`Undo/Restore`) + جسر قيد مالي موحد + `Schema-Driven UI`، ثم **`NexPilot`**: **`t3code`** (CLI Agents وWindows shims) + **`codegraph`** (`JSON-RPC 2.0`/ربط بضغطة زر) + **`ponytail`** (`nexcore-erp` Skills) + **Strict Universal PIN Gate** + استوديو المطور لتوليد الإضافات.
-- **`Phase 10` — قدرات وتقارير `ERPNext Layer A` + `NexPulse /pulse` + `Verify & Restore` ([ADR-017](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-017-erpnext-inspired-erp-core-expansion.md)):** إظهار الوصفات والـ Modifiers، خريطة الطاولات + Split/Merge، عهدة الطيارين وتسوية Aggregators، القيود اليدوية والأرصدة الافتتاحية و`Audit Log Viewer`، تقارير `Balance Sheet / GL Detail / AR-AP Aging / Gross Profit / Stock-vs-GL Parity`، **`Ledger Preview`** قبل الحفظ، `Hold Cart`، لوحة الموبايل `/pulse` باعتماد المقترحات بـ PIN، وفحص واسترجاع النسخ الاحتياطية.
+### 🔜 المراحل القادمة بالترتيب (`Phase 10 → Phase 12` — مسار «صفر إعادة شغل»)
+- **`Phase 9` ✅ مُنجزة وموقّعة** (راجع أعلاه).
+- **`Phase 10` *(النشطة التالية)* — قدرات وتقارير `ERPNext Layer A` + `NexPulse /pulse` + `Verify & Restore` ([ADR-017](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-017-erpnext-inspired-erp-core-expansion.md)):** إظهار الوصفات والـ Modifiers، خريطة الطاولات + Split/Merge، عهدة الطيارين وتسوية Aggregators، القيود اليدوية والأرصدة الافتتاحية و`Audit Log Viewer`، تقارير `Balance Sheet / GL Detail / AR-AP Aging / Gross Profit / Stock-vs-GL Parity`، **`Ledger Preview`** قبل الحفظ، `Hold Cart`، لوحة الموبايل `/pulse` باعتماد المقترحات بـ PIN، وفحص واسترجاع النسخ الاحتياطية.
 - **`Phase 11` — التغليف للإنتاج ([ADR-014](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-014-desktop-electron-and-thermal-printer.md)):** تطبيق Windows **`Electron`** بدبل كليك (بنمط `t3code`) + ناقلا الطباعة الحرارية `80mm/58mm` (`TCP 9100` و`USB Windows Spooler`) + حزمة **`Supabase`** الإنتاجية (`fail-fast` + `schema.sql`).
 - **`Phase 12` — ما بعد الإطلاق:** الإضافات القطاعية (`NexCustody` العهد والخزائن، `NexContracting` المقاولات، `NexFurniture` الموبيليا) + ترقية ترخيص المطور (بصمة الجهاز/تفعيل عن بُعد) + `v2.6 Layer B` + جولة تنقيح الداخليات + النموذج الأوفلاين بمرجع `minimind`.
 
@@ -67,4 +67,4 @@ flowchart LR
 | الكاشير يغيّر سعر الصنف يدوياً أو يبيع تحت التكلفة              | **قفل تعديل السعر ومنع البيع أقل من `avg_cost`** بصافي ما قبل الضريبة + إصلاح حساب الإضافات + منع التعديل المباشر من API.                                      | ✅ في **`Phase 7`** |
 | بضاعة تخرج من المخزن الرئيسي ومتوصلش الفرع                      | **تحويل مخزني بخطوتين (`dispatch → confirmReceive`)** + قيد عجز ذرّي تلقائي (`inventory_waste_adjustment` / `inventory_asset`).                                | ✅ في **`Phase 7`** |
 | محاولات تخمين PIN المدير أو الدخول بدون جلسة على الواي فاي     | تشفير `Argon2id` + قفل تدريجي 5/10/15 على كل مسارات الدخول + جلسات `HttpOnly` محمية بـ RBAC صارم.                                                              | ✅ في **`Phase 7`** |
-| **AI Agent يحاول تعديل المخزون أو الأسعار أو العملاء مباشرة**   | **بوابة `Strict Universal PIN Gate` + نطاق الفروع (`ADR-015`):** `role_ai_agent` ممنوع من أي كتابة (`403 RBAC_DENIED`)؛ أي تعديل يخرج كمسودة `Dry-Run` مقيّدة بنطاق التوكن ولا تتنفذ إلا بموافقة + `PIN` المالك/المدير. | 🔄 التأسيس في `Phase 7` / الكامل في **`Phase 9`** |
+| **AI Agent يحاول تعديل المخزون أو الأسعار أو العملاء مباشرة**   | **بوابة `Strict Universal PIN Gate` + نطاق الفروع (`ADR-015`, `ADR-020`):** `role_ai_agent` ممنوع من أي كتابة (`403 RBAC_DENIED`)؛ أي تعديل يخرج كمسودة `Dry-Run` مقيّدة بنطاق التوكن ولا تتنفذ إلا بموافقة + `PIN` المالك/المدير، وتغييرات الإضافات مقفولة تماماً بـ `Developer PIN`. | ✅ موقّع (**`Phase 7 + Phase 9`**) |

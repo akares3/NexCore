@@ -1,7 +1,7 @@
 # خطة المرحلة 9 (`Phase 9`) — نظام تشغيل البيزنس `NexCore Business OS` + محرك الذكاء الاصطناعي `NexPilot`
 
 - **خط الأساس الموقّع والمحمي (`Verified Baseline`):** `phase-8-accepted` (`88c6dfa`) ← حماية مطلقة للمراحل `Phase 0 → Phase 8` (61 جدول SQLite + 16 Trigger + 35 حساب + 7 أدوار + 66 صلاحية).
-- **المرجع المعماري والحوكمة:** [`OWNER_VISION.md`](../../OWNER_VISION.md) · [`ADR-015`](../adr/ADR-015-nexpilot-agent-harness-mcp-and-skills.md) · `ADR-020` *(تُكتب في WP 9.6)* · [`openspec/changes/phase-9-business-os-and-nexpilot/`](../../openspec/changes/phase-9-business-os-and-nexpilot/proposal.md)
+- **المرجع المعماري والحوكمة:** [`OWNER_VISION.md`](../../OWNER_VISION.md) · [`ADR-015`](../adr/ADR-015-nexpilot-agent-harness-mcp-and-skills.md) · [`ADR-020`](../adr/ADR-020-nexcore-business-os-plugin-manager-and-developer-gate.md) · [`openspec/changes/archive/phase-9-business-os-and-nexpilot/`](../../openspec/changes/archive/phase-9-business-os-and-nexpilot/proposal.md)
 - **المراجع مفتوحة المصدر (`Clean-Room Pure TS — MIT Only`):** `deepseek-harness` (`plugin-manager`, `creation-recommendations`), `t3code`, `codegraph`, `ponytail` — موثقة في [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md) (صفر نسخ من `GPLv3`/`AGPLv3`).
 
 ---

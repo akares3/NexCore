@@ -19,6 +19,9 @@ Only `owner`, `manager`, and `accountant` roles SHALL access `/api/accounting/ov
 - **WHEN** an authenticated accountant requests `/api/accounting/export?format=xlsx`
 - **THEN** the server SHALL generate an offline binary XLSX (`PK` header) containing Trial Balance, P&L, VAT summary, and GL data
 
+### Requirement: Unified Plugin Ledger Bridge (`accounting.journal.postFromPlugin`) *(Signed — `phase-9-accepted`)*
+External and generated plugins SHALL NEVER write directly to protected SQLite accounting tables (`journal_entries`, `journal_lines`). All plugin-originated financial postings SHALL go exclusively through `accounting.journal.postFromPlugin`, verifying that the source plugin is installed and enabled for the target branch (`PLUGIN_NOT_ENABLED` otherwise), validating every account against the protected 35-account COA, enforcing integer `piasters` with `SUM(debit_piasters) = SUM(credit_piasters) > 0`, honoring closed fiscal period triggers and `idempotency_key`, and recording `source_plugin_id` (`reference_type = 'plugin'`) in `audit_logs`.
+
 ### Requirement: ERPNext Layer A Financial Reports & Ledger Preview *(Planned — Phase 10)*
 - **`Phase 10`:** Add read-only reports (`Balance Sheet`, `GL Detail`, `AR/AP Aging`, `Gross Profit by Item`, `Stock-vs-GL Parity`, `POS Register`), UI for manual journals/safe transfers/opening balances, `Audit Log Viewer`, and **`Ledger Preview`** (`dryRun: true`) prior to posting.
 - **`Phase 12` (`v2.6`):** Additive forward-only migrations for `Period Closing Voucher`, `Cost Centers`, bank reconciliation, and `ETA e-Receipt`.

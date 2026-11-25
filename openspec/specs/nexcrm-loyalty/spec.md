@@ -5,8 +5,11 @@ Define simple, fast Retail & F&B customer management, phone-privacy HMAC search,
 
 ## Requirements
 
-### Requirement: Phone-Privacy Search & Unified VIP Thresholds
+### Requirement: Phone-Privacy Search & Unified VIP Thresholds *(Signed — `phase-7-accepted`)*
 `NexCRM` (`packages/plugin-harness/src/plugins/nexcrm-plugin.ts`) SHALL index customer lookup via DB-scoped HMAC keys (`security:phone_hmac_key` stored in `settings`), support last-4 phone digit / name search in `GET /api/customers` using single-query batch summaries (`listCustomerSummaries`, zero N+1), compute `1` loyalty point per `10 EGP` (`1,000` piasters), and classify VIP uniformly at `>= 200,000` piasters lifetime spend (`2,000 EGP`) OR `>= 5` completed orders.
+
+### Requirement: Standalone Decoupling from NexCash *(Signed — `phase-9-accepted`)*
+`nexcore.plugin.nexcrm` SHALL declare `requires: []` (independent of `nexcore.plugin.nexcash`) so service, contracting, and manufacturing businesses can run `NexCRM` and `NexBooks` with POS (`NexCash`) completely disabled and hidden.
 
 #### Scenario: Customer reaches 2,000 EGP spend or 5 orders
 - **WHEN** a customer's completed orders total reaches `200,000` piasters or `5` orders

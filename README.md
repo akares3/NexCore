@@ -7,7 +7,7 @@
 2. [AGENTS.md](./AGENTS.md) — الدستور الهندسي وقواعد التواصل.
 3. [PROJECT_STATUS.md](./PROJECT_STATUS.md) — الحالة الحية وآخر مرحلة مختومة.
 4. [docs/00-INDEX.md](./docs/00-INDEX.md) — فهرس التوثيق · [docs/PROCESS.md](./docs/PROCESS.md) — دورة العمل والمراجعة.
-5. المرحلة الحالية: [docs/phases/phase-9-plan.md](./docs/phases/phase-9-plan.md).
+5. آخر مرحلة موقّعة: [docs/reviews/phase-9-review.md](./docs/reviews/phase-9-review.md) · الخارطة القادمة (`Phase 10`): [docs/05-EXECUTION-ROADMAP.md](./docs/05-EXECUTION-ROADMAP.md).
 
 ## أوامر أساسية
 | الأمر | الوظيفة |
@@ -19,4 +19,4 @@
 | `pnpm start` | تشغيل الواجهة المحلية |
 
 ## قواعد حمراء
-61 جدول + 16 Trigger + مراحل `phase-0..8` المختومة لا تُمس · صفر `any`/`@ts-ignore`/`vi.mock` · أوفلاين 100% على Windows · لا نسخ من GPLv3/AGPLv3.
+61 جدول + 16 Trigger + مراحل `phase-0..9` المختومة لا تُمس · صفر `any`/`@ts-ignore`/`vi.mock` · أوفلاين 100% على Windows · لا نسخ من GPLv3/AGPLv3.

@@ -2,10 +2,10 @@ schema: spec-driven
 
 context: |
   Product: NexCore Business OS & ERP (Modular "Everything-is-a-Plugin", Offline-First, Agent-Native ERP by NexSolutions for the Egyptian market).
-  Verified Signed Baseline: phase-0-accepted through phase-8-accepted (clean HEAD 88c6dfa).
+  Verified Signed Baseline: phase-0-accepted through phase-9-accepted (clean HEAD 9a1fcf4).
   Tech stack: 100% TypeScript Monorepo, Node.js (>=22), built-in node:sqlite, React + Vite + Tailwind, Vitest, pnpm + Turborepo.
   Non-Negotiable Constraints:
-  - Protected Kernel: 61 SQLite tables, 16 Triggers, 35 GL accounts, 7 roles, 66 permissions (Appendix E of nexcore_master_plan_v2.5.md). Future v2.6 expansions (Phase 12) must be forward-only additive migrations without altering the 16 triggers or signed phase-0..7 tags.
+  - Protected Kernel: 61 SQLite tables, 16 Triggers, 35 GL accounts, 7 roles, 66 permissions (Appendix E of nexcore_master_plan_v2.5.md). Future v2.6 expansions (Phase 12) must be forward-only additive migrations without altering the 16 triggers or signed phase-0..9 tags.
   - Zero type/lint bypasses (`any`, `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, `vi.mock`, `jest.mock`).
   - Clean-room policy: `erpnext` (GPLv3) and `twenty` server/front core (AGPLv3) are reference-only (ZERO source code copied). Permitted adaptations use MIT/Apache-2.0 libraries (`deepseek-harness`, `t3code`, `codegraph`, `ponytail`, `archify`, `OpenSpec`, `Understand-Anything`, `twenty-ui`/`twenty-agent-skills` MIT packages) cleanly rewritten in pure TypeScript and logged in THIRD_PARTY_NOTICES.md.
   - Governance: All Phase 8+ changes flow through Antigravity Swarm (Neon Coordinator + Hydrogen isolated `workspace: "share"` Builders + Fresh Neon XHigh Reviewer with NO `fork` signing `phase-N-accepted`).

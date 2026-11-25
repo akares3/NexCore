@@ -3,10 +3,10 @@
   "project": "NexCore ERP",
   "company": "NexSolutions",
   "verified_baseline": {
-    "signed_phase": 8,
-    "signed_tag": "phase-8-accepted",
+    "signed_phase": 9,
+    "signed_tag": "phase-9-accepted",
     "signed_commit": "88c6dfa",
-    "next_phase": 9
+    "next_phase": 10
   },
   "core_numbers": {
     "tables": 61,
@@ -14,7 +14,7 @@
     "gl_accounts": 35,
     "roles": 7,
     "permissions": 66,
-    "accepted_phases": "0..8"
+    "accepted_phases": "0..9"
   },
   "domains": [
     {
@@ -253,8 +253,8 @@
     { "id": 6, "title": "المزامنة السحابية وتطبيق الموبايل NexPulse", "status": "signed", "tag": "phase-6-accepted" },
     { "id": 7, "title": "حوكمة Antigravity Swarm + تأمين الجلسات + التطابق المالي + Runtime الإضافات", "status": "signed", "tag": "phase-7-accepted" },
     { "id": 8, "title": "واجهة Espresso-Fiori الموحدة + NexCRM الخفيف (Twenty UI)", "status": "signed", "tag": "phase-8-accepted" },
-    { "id": 9, "title": "NexCore Business OS (Launcher + متجر إضافات + Developer PIN) + NexPilot", "status": "next", "tag": "Next" },
-    { "id": 10, "title": "قدرات وتقارير ERPNext Layer A + /pulse + Verify & Restore", "status": "planned", "tag": "Planned" },
+    { "id": 9, "title": "NexCore Business OS (Launcher + متجر إضافات + Developer PIN) + NexPilot", "status": "signed", "tag": "Next" },
+    { "id": 10, "title": "قدرات وتقارير ERPNext Layer A + /pulse + Verify & Restore", "status": "next", "tag": "Planned" },
     { "id": 11, "title": "برنامج Windows دبل كليك (Electron) + الطابعة الحرارية + Supabase", "status": "planned", "tag": "Planned" },
     { "id": 12, "title": "ما بعد الإطلاق: إضافات العهد/المقاولات/الموبيليا + ترقية الترخيص + v2.6 + النموذج الأوفلاين", "status": "planned", "tag": "Planned" }
   ]

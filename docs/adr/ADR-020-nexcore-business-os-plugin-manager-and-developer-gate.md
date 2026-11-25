@@ -1,9 +1,9 @@
 # ADR-020: Phase 9 — `NexCore Business OS`, Persistent Plugin Manager, `Developer PIN Gate` & `NexPilot` Engine
 
-- **Status:** Proposed (Phase 9 Implementation Record — Awaiting Fresh Independent Reviewer Sign-Off)
-- **Date:** 2026-11-24
+- **Status:** Accepted & Signed (`phase-9-accepted` — `9a1fcf4`)
+- **Date:** 2026-11-25
 - **Scope:** `packages/plugin-harness/**`, `modules/accounting/src/**`, `packages/ui/src/router.ts`, `packages/nexpilot/**`, `packages/core/src/{mcp-server,cli,actions/core-actions}.ts`, `apps/web-shell/**`, `THIRD_PARTY_NOTICES.md`
-- **Related:** `OWNER_VISION.md`, `ADR-015`, `ADR-017`, `ADR-018`, `ADR-019`, `openspec/changes/phase-9-business-os-and-nexpilot/`, `docs/phases/phase-9-plan.md`, `docs/PROCESS.md`
+- **Related:** `OWNER_VISION.md`, `ADR-015`, `ADR-017`, `ADR-018`, `ADR-019`, `openspec/changes/archive/phase-9-business-os-and-nexpilot/`, `docs/phases/phase-9-plan.md`, `docs/reviews/phase-9-review.md`, `docs/PROCESS.md`
 
 ---
 

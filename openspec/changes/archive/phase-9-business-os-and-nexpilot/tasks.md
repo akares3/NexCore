@@ -45,5 +45,5 @@
 ---
 
 ## Final Independent Review Gate (Forbidden for Coordinator & Builders)
-- [ ] Fresh Independent Reviewer (`Gemini 4 Neon XHigh`, NO `fork`) audits two axes (`docs/PROCESS.md` + `OWNER_VISION.md` / `ADR-015` / `ADR-020`), writes `docs/reviews/phase-9-review.md`, runs `bash acceptance/phase-9/run`, and runs `node scripts/sign-phase.mjs --phase 9 --signer antigravity-reviewer`.
-- [ ] Archive `openspec/changes/phase-9-business-os-and-nexpilot/` and sync `openspec/specs/` + `PROJECT_STATUS.md`.
+- [x] Fresh Independent Reviewer (`phase9-reviewer-r4`, `Gemini 4 Neon XHigh`, NO `fork`) audited two axes (`docs/PROCESS.md` + `OWNER_VISION.md` / `ADR-015` / `ADR-020`), wrote `docs/reviews/phase-9-review.md` (`VERDICT: ACCEPTED`), ran `bash acceptance/phase-9/run` live on clean `HEAD`, and signed `phase-9-accepted` (`9a1fcf4`).
+- [x] Archive `openspec/changes/phase-9-business-os-and-nexpilot/` to `openspec/changes/archive/phase-9-business-os-and-nexpilot/` and sync `openspec/specs/` + `PROJECT_STATUS.md` + Living Docs (`pnpm docs:sync && pnpm docs:check`).

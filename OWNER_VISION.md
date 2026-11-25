@@ -82,7 +82,7 @@
 
 ## 7. الخطوط الحمراء غير القابلة للكسر (`Non-Negotiables`)
 
-- **صفر كسر للمراحل المختومة:** المراحل **`phase-0-accepted` ← `phase-8-accepted`**، الـ **61 جدول SQLite**، الـ **16 Trigger**، الـ **35 حساب محاسبي**، الـ **7 أدوار**، والـ **66 صلاحية** محمية ولا تُمس.
+- **صفر كسر للمراحل المختومة:** المراحل **`phase-0-accepted` ← `phase-9-accepted`**، الـ **61 جدول SQLite**، الـ **16 Trigger**، الـ **35 حساب محاسبي**، الـ **7 أدوار**، والـ **66 صلاحية** محمية ولا تُمس.
 - **عمل أوفلاين 100% على Windows:** لا يوجد أي اعتماد على CDN أو إنترنت لتشغيل النظام أو لوحاته أو توثيقه، وكل مسارات الملفات تستخدم `path.join()` / `path.resolve()`.
 - **صفر تجاوز لأنواع الكود أو الفحص:** ممنوع `any`, `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, `vi.mock`, `jest.mock`.
 - **سياسة الـ Clean-Room والترخيص:** ممنوع نسخ سطر كود واحد من `GPLv3` (`erpnext`) أو `AGPLv3` (`twenty` core)؛ الاقتباس البرمجي المسموح يكون بكتابة TypeScript صافية وموثقة في `THIRD_PARTY_NOTICES.md` من مستودعات MIT/Apache-2.0 (`deepseek-harness`, `t3code`, `codegraph`, `ponytail`, `archify`, `OpenSpec`, `Understand-Anything`, `twenty-ui`).
@@ -94,3 +94,4 @@
 | التاريخ | القرار / التعديل من المؤسس | الأثر على خارطة التنفيذ |
 | :--- | :--- | :--- |
 | `2026-11-23` | اعتماد تحوّل البوصلة من «كاشير تجزئة ومطاعم فقط» إلى **نظام تشغيل بيزنس `NexCore Business OS`** (`Everything-is-a-Plugin`، `OS App Launcher` + كتالوج المتجر، فك ربط `NexCRM` عن `NexCash`، قفل المطور `Developer PIN` القابل للترقية، الدفتر الموحد، و`NexPilot` بوجهيه مع `Dynamic Plugin Creator` هجين) | دمج تأسيس الـ `Business OS` + `NexPilot` في **`Phase 9`** (`WP 9.1 → WP 9.6`)؛ وترحيل بناء الإضافات القطاعية الثقيلة (`NexCustody` بمرجعية `TheBridgeACC`، `NexContracting`، `NexFurniture`) وترقية بوابة الترخيص لـ **`Phase 12`**. |
+| `2026-11-25` | إغلاق وتوقيع **`Phase 9`** رسمياً (**`phase-9-accepted` — `9a1fcf4`**) بتقرير المراجع المستقل وبأمان `Developer PIN` الكامل وعزل التوكنات والفروع بدون أي انحراف عن البوصلة | تثبيت **`NexCore Business OS` + `NexPilot`** رسمياً ضمن الأساس المحمي (`phase-0-accepted ← phase-9-accepted`)، والانتقال إلى **`Phase 10`** (تقارير وقدرات `ERPNext Layer A` + `NexPulse /pulse` + فحص واسترجاع النسخ الاحتياطية). |

@@ -1,7 +1,7 @@
 # NexCore Security, Session Auth & Database Kernel Specification
 
 ## Purpose
-Define the verified security, authentication, RBAC, auditability, and database protection guarantees implemented in `packages/database`, `packages/core`, and `apps/web-shell` as of `phase-7-accepted`.
+Define the verified security, authentication, RBAC, auditability, `Developer PIN Gate`, and database protection guarantees implemented in `packages/database`, `packages/core`, `packages/plugin-harness`, and `apps/web-shell` as of `phase-9-accepted`.
 
 ## Requirements
 
@@ -29,6 +29,9 @@ All server mutations SHALL bind `actorId` exclusively to the authenticated sessi
 #### Scenario: Cashier attempts self-override or forged owner attribution
 - **WHEN** a cashier submits `POST /api/action` with their own `override_by_user_id` or a mismatched/unverified `approved_by_user_id`
 - **THEN** the server SHALL reject the request with HTTP `403` (`OVERRIDE_ROLE_FORBIDDEN`, `APPROVER_MISMATCH`, or `MANAGER_PIN_REQUIRED`)
+
+### Requirement: Upgradeable Commercial `Developer PIN Gate` & MCP Token Isolation *(Signed — `phase-9-accepted`)*
+All plugin entitlement transitions (`toggle`, `preset`, `install`, `uninstall`, `restore`, `creator/build`, and `fnb`/`hybrid` branch setup escalation when `nexkitchen` is disabled) SHALL enforce fail-closed verification via `PluginEntitlementProvider` (`LocalDeveloperPinProvider` using Argon2id stored outside SQLite with independent `5/10/15` lockout, returning `403 DEVELOPER_PIN_REQUIRED` without exposing hashes). Direct `core.plugin.toggle` and `core.module.toggle` execution via `/api/action`, `ProposalGate`, and MCP proposal endpoints SHALL be strictly blocked (`403 DEVELOPER_PIN_REQUIRED`). `core.mcpToken.{issue,list,revoke}` and `/api/nexpilot/agents/*` SHALL enforce strict role and branch scoping so branch managers cannot forge `issued_by_user_id`, mint `all_branches` tokens, or view/revoke/disconnect owner or cross-branch tokens and connections.
 
 ### Requirement: AES-256-GCM Encrypted Offline Backups
 The system SHALL produce AES-256-GCM encrypted SQLite backups (`salt + nonce`) with sanitized download headers.
