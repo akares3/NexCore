@@ -1,9 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
+  Bike,
+  CheckCircle2,
   FileText,
   Printer,
   RefreshCw,
   RotateCcw,
+  Wallet,
 } from 'lucide-react';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
 import { PrintPortal, type PrintJobSpec } from '../components/PrintPortal';
@@ -11,6 +15,7 @@ import {
   ActivityTimeline,
   Badge,
   Button,
+  Card,
   ConnectionsBar,
   DataTable,
   Drawer,
@@ -23,9 +28,11 @@ import {
 import {
   apiGet,
   callKernelAction,
+  fetchDeliveryCustodyApi,
   fetchDocumentContext,
   mapDocumentTimelineToEntries,
 } from '../lib/api';
+import { isBootstrapPluginEnabled } from '../lib/uxHelpers';
 import {
   ORDER_STATUS_AR,
   ORDER_TYPE_AR,
@@ -45,6 +52,12 @@ import type {
   OrderRecord,
 } from '../lib/types';
 
+function safeStr(val: unknown, fallback = ''): string {
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  return fallback;
+}
+
 function orderStatusTone(status: string): BadgeTone {
   if (status === 'completed') return 'success';
   if (status === 'refunded' || status.startsWith('voided')) return 'danger';
@@ -62,12 +75,38 @@ export function OrdersPage(props: {
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
   const { t, tx } = useI18n();
+  const kitchenEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexkitchen');
+  const [ordersTab, setOrdersTab] = useState<'orders' | 'delivery'>('orders');
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [printJob, setPrintJob] = useState<PrintJobSpec | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [search, setSearch] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
+
+  // Phase 10: Delivery COD Custody & Aggregator Settlement (gated on NexKitchen)
+  const [custodyData, setCustodyData] = useState<
+    Awaited<ReturnType<typeof fetchDeliveryCustodyApi>> | null
+  >(null);
+  const [custodyLoading, setCustodyLoading] = useState<boolean>(false);
+  const [assignOrderId, setAssignOrderId] = useState<string>('');
+  const [assignCourierId, setAssignCourierId] = useState<string>('');
+  const [settleBusy, setSettleBusy] = useState<boolean>(false);
+  const [shortageCustody, setShortageCustody] = useState<{
+    shift_id: string;
+    courier_user_id: string;
+    order_id: string;
+    order_number: string;
+    max_amount: number;
+  } | null>(null);
+  const [shortageAmountEgp, setShortageAmountEgp] = useState<string>('');
+  const [shortageReason, setShortageReason] = useState<string>('عجز تحصيل دليفري');
+  const [aggName, setAggName] = useState<string>('Talabat');
+  const [aggGrossEgp, setAggGrossEgp] = useState<string>('');
+  const [aggCommEgp, setAggCommEgp] = useState<string>('');
+  const [aggRef, setAggRef] = useState<string>('');
+  const [aggDestRole, setAggDestRole] = useState<'bank_card_pos' | 'main_safe'>('bank_card_pos');
+  const [aggBusy, setAggBusy] = useState<boolean>(false);
 
   // Document Context (Connections + Activity Timeline)
   const [docContext, setDocContext] = useState<DocumentContextResponse | null>(null);
@@ -104,6 +143,164 @@ export function OrdersPage(props: {
   useEffect(() => {
     void loadOrders();
   }, [activeBranchId]);
+
+  const loadDeliveryCustody = async (): Promise<void> => {
+    if (!kitchenEnabled) return;
+    setCustodyLoading(true);
+    try {
+      const data = await fetchDeliveryCustodyApi(activeBranchId);
+      setCustodyData(data);
+      if (!assignCourierId && data.couriers[0]) {
+        setAssignCourierId(data.couriers[0].id);
+      }
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setCustodyLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!kitchenEnabled && ordersTab === 'delivery') {
+      setOrdersTab('orders');
+      return;
+    }
+    if (kitchenEnabled && ordersTab === 'delivery') {
+      void loadDeliveryCustody();
+    }
+  }, [kitchenEnabled, ordersTab, activeBranchId]);
+
+  const handleAssignCourier = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!assignOrderId || !assignCourierId) return;
+    setSettleBusy(true);
+    try {
+      await callKernelAction({
+        action: 'pos.delivery.assignCourier',
+        payload: {
+          order_id: assignOrderId,
+          courier_user_id: assignCourierId,
+          delivery_status: 'out_for_delivery',
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setAssignOrderId('');
+      props.notify('success', tx('تم تسليم الطلب للمندوب وتسجيل العهدة.', 'Order assigned to courier.'));
+      await Promise.all([loadDeliveryCustody(), loadOrders(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setSettleBusy(false);
+    }
+  };
+
+  const handleSettleCourierOrder = async (row: Record<string, unknown>): Promise<void> => {
+    const orderId = safeStr(row['order_id']);
+    const shiftId = safeStr(row['shift_id']);
+    const courierId = safeStr(row['courier_user_id']);
+    const amountPiasters = Number(row['amount_piasters'] ?? 0);
+    const matchedOrder = orders.find((o) => o.id === orderId);
+    const paymentId =
+      (typeof row['cod_payment_id'] === 'string' && row['cod_payment_id']) ||
+      matchedOrder?.payments.find((p) => p.payment_method === 'cod' && p.payment_kind === 'sale')
+        ?.id;
+    if (!paymentId || !shiftId || !courierId || amountPiasters <= 0) {
+      props.notify(
+        'error',
+        tx('لا يوجد تحصيل نقدي (COD) مفتوح لهذا الطلب.', 'No open COD payment found for order.'),
+      );
+      return;
+    }
+    setSettleBusy(true);
+    try {
+      await callKernelAction({
+        action: 'pos.delivery.settleCourier',
+        payload: {
+          shift_id: shiftId,
+          courier_user_id: courierId,
+          settlements: [
+            {
+              payment_id: paymentId,
+              collected_amount_piasters: amountPiasters,
+              tender_method: 'cod',
+            },
+          ],
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      props.notify('success', tx('تم توريد عهدة المندوب للخزنة.', 'Courier COD settled cleanly.'));
+      await Promise.all([loadDeliveryCustody(), loadOrders(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setSettleBusy(false);
+    }
+  };
+
+  const handleRecordCourierShortage = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!shortageCustody) return;
+    const amt = parseEgpToPiasters(shortageAmountEgp);
+    if (amt <= 0) return;
+    setSettleBusy(true);
+    try {
+      await callKernelAction({
+        action: 'pos.delivery.recordShortage',
+        payload: {
+          shift_id: shortageCustody.shift_id,
+          courier_user_id: shortageCustody.courier_user_id,
+          order_id: shortageCustody.order_id,
+          amount_piasters: amt,
+          manager_user_id: props.user.id,
+          reason: shortageReason.trim() || 'عجز تحصيل دليفري',
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setShortageCustody(null);
+      setShortageAmountEgp('');
+      props.notify('success', tx('تم تسجيل العجز على المندوب.', 'Courier shortage recorded.'));
+      await Promise.all([loadDeliveryCustody(), loadOrders(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setSettleBusy(false);
+    }
+  };
+
+  const handleReconcileAggregator = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    const gross = parseEgpToPiasters(aggGrossEgp);
+    const comm = parseEgpToPiasters(aggCommEgp);
+    if (gross <= 0 || !aggRef.trim()) return;
+    setAggBusy(true);
+    try {
+      await callKernelAction({
+        action: 'pos.aggregator.reconcile',
+        payload: {
+          branch_id: activeBranchId,
+          aggregator_name: aggName.trim() || 'Talabat',
+          gross_piasters: gross,
+          commission_piasters: comm,
+          reference: aggRef.trim(),
+          settled_to_account_role: aggDestRole,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setAggGrossEgp('');
+      setAggCommEgp('');
+      setAggRef('');
+      props.notify('success', tx('تمت تسوية شركة التوصيل وترحيل العمولة.', 'Aggregator payout reconciled.'));
+      await Promise.all([loadDeliveryCustody(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setAggBusy(false);
+    }
+  };
 
   const hydrateOrderSelection = (order: OrderRecord): void => {
     setSelectedOrder(order);
@@ -307,15 +504,359 @@ export function OrdersPage(props: {
             type="button"
             variant="secondary"
             size="sm"
-            onClick={() => void loadOrders()}
-            icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
+            onClick={() => {
+              void loadOrders();
+              if (kitchenEnabled && ordersTab === 'delivery') {
+                void loadDeliveryCustody();
+              }
+            }}
+            icon={
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loading || custodyLoading ? 'animate-spin' : ''}`}
+              />
+            }
           >
             {t('refresh')}
           </Button>
         }
       />
 
-      <FilterBar
+      {kitchenEnabled ? (
+        <div className="flex flex-wrap gap-2 border-b border-[var(--outline-subtle)] pb-3">
+          <Button
+            type="button"
+            variant={ordersTab === 'orders' ? 'primary' : 'secondary'}
+            size="sm"
+            onClick={() => setOrdersTab('orders')}
+            icon={<FileText className="h-4 w-4" aria-hidden="true" />}
+          >
+            {tx('سجل الفواتير', 'All Orders')}
+          </Button>
+          <Button
+            type="button"
+            variant={ordersTab === 'delivery' ? 'primary' : 'secondary'}
+            size="sm"
+            onClick={() => setOrdersTab('delivery')}
+            icon={<Bike className="h-4 w-4" aria-hidden="true" />}
+          >
+            {tx('المناديب والتطبيقات', 'Couriers & Apps')}
+          </Button>
+        </div>
+      ) : null}
+
+      {ordersTab === 'delivery' && kitchenEnabled ? (
+        <div className="space-y-6">
+          <div className="grid gap-6 xl:grid-cols-2">
+            {/* Courier Assign & COD Custodies */}
+            <Card className="space-y-4 p-5 text-xs">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                    {tx('عهد مناديب الدليفري (COD)', 'Courier COD Custodies')}
+                  </h3>
+                  <p className="text-[var(--ink-muted)]">
+                    {tx('تسليم الطلبات وتحصيل الكاش أو تسجيل العجز', 'Assign delivery orders, settle COD, or record shortages')}
+                  </p>
+                </div>
+                <Bike className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  void handleAssignCourier(e);
+                }}
+                className="flex flex-wrap items-end gap-2 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3"
+              >
+                <div className="flex-1 min-w-[140px]">
+                  <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                    {tx('طلب دليفري', 'Delivery Order')}
+                  </label>
+                  <select
+                    value={assignOrderId}
+                    onChange={(e) => setAssignOrderId(e.target.value)}
+                    className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 font-semibold"
+                  >
+                    <option value="">{tx('اختر طلب...', 'Select order...')}</option>
+                    {orders
+                      .filter((o) => o.order_type === 'delivery' && o.status !== 'refunded')
+                      .map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.order_number} — {formatEgp(o.total_piasters)}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div className="flex-1 min-w-[140px]">
+                  <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                    {tx('المندوب', 'Courier')}
+                  </label>
+                  <select
+                    value={assignCourierId}
+                    onChange={(e) => setAssignCourierId(e.target.value)}
+                    className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 font-semibold"
+                  >
+                    {(custodyData?.couriers ?? []).map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <Button type="submit" variant="primary" size="sm" loading={settleBusy}>
+                  {tx('تسليم للمندوب', 'Assign Courier')}
+                </Button>
+              </form>
+
+              <div className="space-y-2">
+                {(custodyData?.open_custodies ?? []).length === 0 ? (
+                  <p className="text-[var(--ink-muted)]">
+                    {tx('لا توجد عهد مفتوحة حالياً.', 'No courier custodies found.')}
+                  </p>
+                ) : (
+                  (custodyData?.open_custodies ?? []).map((row) => {
+                    const isSettled = Boolean(row['handed_over_at']);
+                    return (
+                      <div
+                        key={String(row['id'])}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] p-3"
+                      >
+                        <div>
+                          <div className="font-bold text-[var(--ink-primary)]">
+                            {safeStr(row['order_number'] ?? row['order_id'])} ·{' '}
+                            {safeStr(row['courier_name'])}
+                          </div>
+                          <div className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                            {tx('المبلغ', 'Amount')}: {formatEgp(Number(row['amount_piasters'] ?? 0))}
+                          </div>
+                        </div>
+                        {isSettled ? (
+                          <Badge tone="success">
+                            <CheckCircle2 className="mr-1 inline h-3 w-3" aria-hidden="true" />
+                            {tx('مسددة', 'Settled')}
+                          </Badge>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="sm"
+                              disabled={settleBusy}
+                              onClick={() => void handleSettleCourierOrder(row)}
+                            >
+                              {tx('توريد COD', 'Settle COD')}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              disabled={settleBusy}
+                              onClick={() => {
+                                setShortageCustody({
+                                  shift_id: safeStr(row['shift_id']),
+                                  courier_user_id: safeStr(row['courier_user_id']),
+                                  order_id: safeStr(row['order_id']),
+                                  order_number: safeStr(row['order_number']),
+                                  max_amount: Number(row['amount_piasters'] ?? 0),
+                                });
+                                setShortageAmountEgp('');
+                              }}
+                              icon={<AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />}
+                            >
+                              {tx('عجز', 'Shortage')}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {shortageCustody ? (
+                <form
+                  onSubmit={(e) => {
+                    void handleRecordCourierShortage(e);
+                  }}
+                  className="space-y-2 rounded-[var(--radius-card)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3"
+                >
+                  <div className="font-bold text-[var(--tone-warning-ink)]">
+                    {tx('تسجيل عجز مندوب على طلب', 'Record Shortage for')}{' '}
+                    {shortageCustody.order_number}
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      value={shortageAmountEgp}
+                      onChange={(e) => setShortageAmountEgp(e.target.value)}
+                      placeholder={tx('مبلغ العجز (ج.م)', 'Shortage (EGP)')}
+                      className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 tabular-nums"
+                      required
+                    />
+                    <input
+                      type="text"
+                      value={shortageReason}
+                      onChange={(e) => setShortageReason(e.target.value)}
+                      placeholder={tx('السبب', 'Reason')}
+                      className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setShortageCustody(null)}
+                    >
+                      {tx('إلغاء', 'Cancel')}
+                    </Button>
+                    <Button type="submit" variant="primary" size="sm" loading={settleBusy}>
+                      {tx('حفظ العجز', 'Save Shortage')}
+                    </Button>
+                  </div>
+                </form>
+              ) : null}
+            </Card>
+
+            {/* Aggregator Settlement Reconciliation */}
+            <Card className="space-y-4 p-5 text-xs">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                    {tx('تسويات شركات وتطبيقات التوصيل', 'Delivery Aggregator Settlements')}
+                  </h3>
+                  <p className="text-[var(--ink-muted)]">
+                    {tx('مطابقة إجمالي طلبات التطبيق وعمولة المنصة وصافي البنك', 'Reconcile gross aggregator sales, commission, and net bank payout')}
+                  </p>
+                </div>
+                <Wallet className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+              </div>
+
+              {(custodyData?.pending_aggregator_orders ?? []).length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {(custodyData?.pending_aggregator_orders ?? []).map((pend) => (
+                    <Badge key={String(pend['aggregator_name'])} tone="warning">
+                      {String(pend['aggregator_name'])}: {Number(pend['order_count'] ?? 0)}{' '}
+                      {tx('طلبات', 'orders')} ·{' '}
+                      {formatEgp(Number(pend['gross_piasters'] ?? 0))}
+                    </Badge>
+                  ))}
+                </div>
+              ) : null}
+
+              <form
+                onSubmit={(e) => {
+                  void handleReconcileAggregator(e);
+                }}
+                className="space-y-3 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3"
+              >
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                      {tx('التطبيق', 'Aggregator')}
+                    </label>
+                    <input
+                      type="text"
+                      value={aggName}
+                      onChange={(e) => setAggName(e.target.value)}
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-semibold"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                      {tx('رقم المرجع', 'Reference')}
+                    </label>
+                    <input
+                      type="text"
+                      value={aggRef}
+                      onChange={(e) => setAggRef(e.target.value)}
+                      placeholder="AGG-2026-01"
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-mono"
+                      required
+                    />
+                  </div>
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                      {tx('الإجمالي (ج.م)', 'Gross (EGP)')}
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      value={aggGrossEgp}
+                      onChange={(e) => setAggGrossEgp(e.target.value)}
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 tabular-nums"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                      {tx('العمولة (ج.م)', 'Commission (EGP)')}
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={aggCommEgp}
+                      onChange={(e) => setAggCommEgp(e.target.value)}
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 tabular-nums"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                      {tx('حساب التحصيل', 'Deposit Account')}
+                    </label>
+                    <select
+                      value={aggDestRole}
+                      onChange={(e) =>
+                        setAggDestRole(e.target.value as 'bank_card_pos' | 'main_safe')
+                      }
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 font-semibold"
+                    >
+                      <option value="bank_card_pos">{tx('حساب البنك', 'Bank Account')}</option>
+                      <option value="main_safe">{tx('الخزنة الرئيسية', 'Main Safe')}</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <Button type="submit" variant="primary" size="sm" loading={aggBusy}>
+                    {tx('ترحيل التسوية', 'Reconcile Payout')}
+                  </Button>
+                </div>
+              </form>
+
+              <div className="space-y-2">
+                {(custodyData?.aggregator_settlements ?? []).map((stl) => (
+                  <div
+                    key={String(stl['id'])}
+                    className="flex items-center justify-between rounded-[var(--radius-card)] border border-[var(--outline-subtle)] p-2.5"
+                  >
+                    <div>
+                      <div className="font-bold text-[var(--ink-primary)]">
+                        {String(stl['aggregator_name'])} · {String(stl['reference'])}
+                      </div>
+                      <div className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                        {tx('إجمالي', 'Gross')}: {formatEgp(Number(stl['gross_piasters'] ?? 0))} ·{' '}
+                        {tx('عمولة', 'Fee')}: {formatEgp(Number(stl['commission_piasters'] ?? 0))}
+                      </div>
+                    </div>
+                    <Badge tone="success">
+                      {tx('صافي', 'Net')}: {formatEgp(Number(stl['net_piasters'] ?? 0))}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          </div>
+        </div>
+      ) : (
+        <>
+          <FilterBar
         search={search}
         onSearchChange={setSearch}
         searchPlaceholder="بحث برقم الفاتورة أو اسم/موبايل العميل..."
@@ -354,6 +895,8 @@ export function OrdersPage(props: {
           />
         }
       />
+        </>
+      )}
 
       {/* Invoice Detail, Connections, Timeline & Refund Drawer */}
       <Drawer

@@ -238,6 +238,51 @@
           "description": "NexPilot Developer Plugin Creator enforcing Developer PIN, catalog duplicate detection, pre-install scanPluginDirectory static boundary guard rejecting direct protected SQL writes, live bundle install, balanced GL posting, and PIN-gated Undo/Restore"
         }
       ]
+    },
+    "10": {
+      "name": "Phase 10 — NexReports (8th Official Dynamic Reporting Plugin + NexPilot Custom Reports), ERPNext Layer A Tabs & Guards, NexPulse /pulse Live Owner PWA & Backup Verify/Restore",
+      "tests": [
+        {
+          "test_id": "P10-T01",
+          "description": "NexReports official 8th plugin lifecycle across all 6 presets, 403 PLUGIN_DISABLED on Server & MCP when off, dynamic hiding & blocking of POS/Stock reports when NexCash/NexStock disabled, 403 RBAC_DENIED for cashier, and branch isolation for manager"
+        },
+        {
+          "test_id": "P10-T02",
+          "description": "Balance Sheet (assets === liabilities + equity_with_pnl, 0 variance) and General Ledger Detail (opening, running, closing balances with date/branch/account/party filters) plus offline UTF-8 BOM CSV & XLSX export"
+        },
+        {
+          "test_id": "P10-T03",
+          "description": "AR/AP Aging buckets (0-30/31-60/61-90/90+), Gross Profit & Item-Wise Margin (dynamic group_by & bps), Stock Ledger & Stock-vs-GL Parity (0-piaster variance against acc_1210), and POS Register payment summary"
+        },
+        {
+          "test_id": "P10-T04",
+          "description": "Dynamic Custom Report Builder (NexReports + NexPilot) gated strictly by Developer PIN (403 DEVELOPER_PIN_REQUIRED), rejecting raw SQL injection or invalid blueprints, persisting JSON outside 61 tables, and running/exporting with dynamic filters, RBAC & branch isolation"
+        },
+        {
+          "test_id": "P10-T05",
+          "description": "Dry-Run Ledger & Stock Preview (accounting.ledgerPreview via defineAction onBeforeDryRunRollback) across Purchases, Reconcile, Manual Journals, Safe Transfer, Expenses & Branch Transfers returning exact balanced preview with zero DB mutations"
+        },
+        {
+          "test_id": "P10-T06",
+          "description": "Sensitive Financial RBAC & Read-Only Audit Log — Manual Journal & Safe Transfer restricted to owner/accountant, Opening Balances restricted to owner + mandatory Owner PIN (403 OWNER_PIN_REQUIRED), Audit Log branch-scoped for manager and denied for cashier"
+        },
+        {
+          "test_id": "P10-T07",
+          "description": "Operational ERPNext Layer A actions & plugin gates — Recipes/Modifiers milli-piaster costing, Dining Floor Plan & Split/Merge + Delivery COD/Aggregator Custody gated on NexKitchen (403 PLUGIN_DISABLED), Z-Report preserving Blind Close masking, and Duplicate Invoice/Transfer Guard"
+        },
+        {
+          "test_id": "P10-T08",
+          "description": "Owner-Only Live Mobile /pulse PWA — serves offline HTML, manifest, service worker (nexcore-owner-pwa-v1) & real PNG icons (192x192, 512x512), enforces 403 PLUGIN_DISABLED when NexPulse off, strict owner-only RBAC on /api/pulse/*, multi-branch parity & Owner-PIN proposal approval"
+        },
+        {
+          "test_id": "P10-T09",
+          "description": "Encrypted Backup Deep Verify & Safe Restore — isolated temp SQLite verification detects valid vs tampered files (PRAGMA integrity_check), Restore blocks open shifts (409 OPEN_SHIFT_BLOCKS_RESTORE), requires Owner PIN, creates automatic pre_migration safety backup, swaps live file-backed DB atomically, and invalidates all active sessions (401)"
+        },
+        {
+          "test_id": "P10-T10",
+          "description": "Client & UX Parity Gates — Lazy ReportsPage via ClientPluginRegistry, PosPage Hold Cart F4 (max 10 & clear on shift close) + 18h Aged-Shift Warning + Auto-Fill Remaining + Scan-Mode Reconcile, full AR/EN i18n with zero code jargon and fixed 52px rail"
+        }
+      ]
     }
   }
 }

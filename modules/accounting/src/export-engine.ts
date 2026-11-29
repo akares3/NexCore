@@ -46,6 +46,16 @@ export function buildCsvContent(
   return `${lines.join('\r\n')}\r\n`;
 }
 
+/**
+ * Formats table rows as an Excel-friendly UTF-8 BOM CSV buffer.
+ */
+export function buildUtf8CsvBuffer(
+  headers: readonly string[],
+  rows: readonly (readonly DailyExportCellValue[])[],
+): Buffer {
+  return Buffer.from(`\uFEFF${buildCsvContent(headers, rows)}`, 'utf8');
+}
+
 function escapeXmlText(text: string): string {
   return text
     .replaceAll('&', '&amp;')

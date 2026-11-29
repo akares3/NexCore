@@ -59,12 +59,14 @@ export {
   defaultBackupDirectory,
   resolveBackupPassphrase,
   restoreEncryptedBackup,
+  verifyBackupDeep,
   verifyBackupFile,
 } from './backup-engine.js';
 export type {
   BackupRecordResult,
   BackupType,
   CreateBackupOptions,
+  DeepVerifyBackupResult,
   RestoreBackupOptions,
   RestoreBackupResult,
   VerifyBackupResult,

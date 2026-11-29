@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
+  Eye,
   Plus,
   Receipt,
   RefreshCw,
@@ -9,6 +11,7 @@ import {
   UserPlus,
   Wallet,
 } from 'lucide-react';
+import { LedgerPreviewModal } from '../components/LedgerPreviewModal';
 import {
   ActivityTimeline,
   Badge,
@@ -26,8 +29,11 @@ import {
   apiGet,
   apiPost,
   callKernelAction,
+  checkDuplicateStockGuardApi,
   fetchDocumentContext,
   mapDocumentTimelineToEntries,
+  previewLedgerActionApi,
+  type LedgerPreviewResultDto,
 } from '../lib/api';
 import {
   ACCOUNT_ROLE_AR,
@@ -105,6 +111,12 @@ export function PurchasesPage(props: {
     'main_safe' | 'cash_drawer' | 'instapay' | 'mobile_wallet' | 'bank_card_pos'
   >('main_safe');
   const [settleBusy, setSettleBusy] = useState<boolean>(false);
+
+  // Phase 10: Duplicate Invoice Guard & Ledger Preview
+  const [dupPurchaseWarnings, setDupPurchaseWarnings] = useState<string[]>([]);
+  const [previewOpen, setPreviewOpen] = useState<boolean>(false);
+  const [previewResult, setPreviewResult] = useState<LedgerPreviewResultDto | null>(null);
+  const [previewBusy, setPreviewBusy] = useState<boolean>(false);
 
   const activeBranchId = props.bootstrap.active_branch_id;
   const activeDeviceId =
@@ -342,6 +354,71 @@ export function PurchasesPage(props: {
     .filter((i) => i.status !== 'reversed')
     .reduce((sum, i) => sum + i.total_piasters, 0);
   const totals = computeDraftTotals();
+
+  useEffect(() => {
+    if (!invDrawerOpen || !invSupplierId || (!invNumber.trim() && totals.total <= 0)) {
+      setDupPurchaseWarnings([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const check = await checkDuplicateStockGuardApi({
+            check_type: 'purchase',
+            supplier_id: invSupplierId,
+            invoice_number: invNumber.trim() || undefined,
+            total_piasters: totals.total > 0 ? totals.total : undefined,
+          });
+          if (!cancelled) {
+            setDupPurchaseWarnings(check.has_duplicate ? check.warnings : []);
+          }
+        } catch {
+          if (!cancelled) setDupPurchaseWarnings([]);
+        }
+      })();
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [invDrawerOpen, invSupplierId, invNumber, totals.total]);
+
+  const buildDraftApiLines = () =>
+    invLines.map((line) => {
+      const qty = Math.max(1, Number.parseInt(line.qty || '1', 10) || 1);
+      const unitPiasters = parseEgpToPiasters(line.unitCostEgp);
+      const lineNet = qty * unitPiasters;
+      const lineVat = line.applyVat14 ? Math.round(lineNet * 0.14) : 0;
+      return {
+        item_id: line.itemId,
+        purchase_qty: qty,
+        quantity_base_units: qty,
+        unit_cost_milli_piasters: unitPiasters * 1000,
+        line_net_piasters: lineNet,
+        line_vat_piasters: lineVat,
+      };
+    });
+
+  const handlePreviewLedger = async (
+    targetAction: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> => {
+    setPreviewBusy(true);
+    try {
+      const preview = await previewLedgerActionApi({
+        targetAction,
+        payload,
+        branchId: activeBranchId,
+      });
+      setPreviewResult(preview);
+      setPreviewOpen(true);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
 
   const filteredInvoices = useMemo(() => {
     return invoices.filter((inv) => {
@@ -1063,9 +1140,46 @@ export function PurchasesPage(props: {
             </div>
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          {dupPurchaseWarnings.length > 0 ? (
+            <div className="flex items-start gap-2 rounded-[var(--radius-card)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 text-xs font-semibold text-[var(--tone-warning-ink)]">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <div>
+                <div>
+                  {tx(
+                    'تنبيه: توجد فاتورة مسجلة بنفس الرقم أو نفس المبلغ لهذا المورد!',
+                    'Warning: a matching or identical supplier invoice already exists.',
+                  )}
+                </div>
+                <div className="mt-0.5 text-[11px] opacity-80">{dupPurchaseWarnings.join(' • ')}</div>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" size="sm" onClick={() => setInvDrawerOpen(false)}>
-              إلغاء
+              {tx('إلغاء', 'Cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={previewBusy || !invSupplierId || !invWarehouseId || invLines.length === 0 || totals.total <= 0}
+              onClick={() =>
+                void handlePreviewLedger('inventory.purchase.recordWithGl', {
+                  branch_id:
+                    props.bootstrap.warehouses.find((w) => w.id === invWarehouseId)?.branch_id ??
+                    activeBranchId,
+                  warehouse_id: invWarehouseId,
+                  supplier_id: invSupplierId,
+                  invoice_number: invNumber.trim() || 'PREVIEW',
+                  invoice_date: invDate,
+                  created_by: props.user.id,
+                  lines: buildDraftApiLines(),
+                })
+              }
+              icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              {tx('معاينة القيد', 'Preview Ledger')}
             </Button>
             <Button
               type="submit"
@@ -1074,7 +1188,7 @@ export function PurchasesPage(props: {
               disabled={invBusy || totals.total <= 0}
               loading={invBusy}
             >
-              {invBusy ? 'جاري الترحيل...' : 'حفظ الفاتورة وإدخال المخزون'}
+              {invBusy ? tx('جاري الترحيل...', 'Saving...') : tx('حفظ الفاتورة', 'Save Invoice')}
             </Button>
           </div>
         </form>
@@ -1156,14 +1270,30 @@ export function PurchasesPage(props: {
               </select>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
               <Button
                 type="button"
                 variant="secondary"
                 size="sm"
                 onClick={() => setSettleInvoice(null)}
               >
-                إلغاء
+                {tx('إلغاء', 'Cancel')}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={previewBusy || parseEgpToPiasters(settleAmountEgp) <= 0}
+                onClick={() =>
+                  void handlePreviewLedger('inventory.purchase.settleWithGl', {
+                    purchase_invoice_id: settleInvoice.id,
+                    amount_piasters: parseEgpToPiasters(settleAmountEgp),
+                    paid_from_account_role: settleAccountRole,
+                  })
+                }
+                icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                {tx('معاينة القيد', 'Preview Ledger')}
               </Button>
               <Button
                 type="submit"
@@ -1172,12 +1302,18 @@ export function PurchasesPage(props: {
                 disabled={settleBusy}
                 loading={settleBusy}
               >
-                {settleBusy ? 'جاري السداد...' : 'تأكيد السداد'}
+                {settleBusy ? tx('جاري السداد...', 'Settling...') : tx('تأكيد السداد', 'Confirm Payment')}
               </Button>
             </div>
           </form>
         ) : null}
       </Drawer>
+
+      <LedgerPreviewModal
+        open={previewOpen}
+        preview={previewResult}
+        onClose={() => setPreviewOpen(false)}
+      />
     </div>
   );
 }

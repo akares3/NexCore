@@ -3,9 +3,11 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   createEncryptedBackup,
   restoreEncryptedBackup,
+  verifyBackupDeep,
   verifyBackupFile,
   type BackupRecordResult,
   type BackupType,
+  type DeepVerifyBackupResult,
   type RestoreBackupResult,
   type VerifyBackupResult,
 } from '../backup-engine.js';
@@ -1428,13 +1430,18 @@ export const coreBackupRunMonthlyAction = defineAction<ScheduledBackupInput, Bac
 export interface BackupVerifyInput {
   backup_id: string;
   passphrase?: string;
+  deep?: boolean;
 }
 
-export const coreBackupVerifyAction = defineAction<BackupVerifyInput, VerifyBackupResult>({
+export const coreBackupVerifyAction = defineAction<
+  BackupVerifyInput,
+  VerifyBackupResult | DeepVerifyBackupResult
+>({
   name: 'core.backup.verify',
   module: 'core',
   permissionCode: 'core.backup.read',
-  description: 'Verifies checksum, non-plaintext header, and optional decryption of a backup file.',
+  additionalPermissionCodes: ['accounting.reports.read'],
+  description: 'Verifies checksum, non-plaintext header, decryption, and optional isolated SQLite integrity of a backup file.',
   supportsIdempotency: false,
   supportsDryRun: false,
   isWrite: false,
@@ -1445,10 +1452,14 @@ export const coreBackupVerifyAction = defineAction<BackupVerifyInput, VerifyBack
     return {
       backup_id: requireString(obj, 'backup_id', 'core.backup.verify'),
       passphrase: optionalString(obj, 'passphrase'),
+      deep: optionalBoolean(obj, 'deep'),
     };
   },
   getEntityId: (input) => input.backup_id,
-  handler: (ctx, input) => verifyBackupFile(ctx.db, input.backup_id, input.passphrase),
+  handler: (ctx, input) =>
+    input.deep
+      ? verifyBackupDeep(ctx.db, input.backup_id, input.passphrase)
+      : verifyBackupFile(ctx.db, input.backup_id, input.passphrase),
 });
 
 // 18. core.backup.restore

@@ -15,11 +15,46 @@ export const nexbooksServerPlugin: RuntimePluginDefinition = {
     const unreg = routes.register({
       pluginId: 'nexcore.plugin.nexbooks',
       matches: (method, pathname) =>
-        method === 'GET' &&
-        (pathname === '/api/accounting/overview' || pathname === '/api/accounting/export'),
-      handle(reqCtx) {
-        const { pathname, reqUrl, res, db, session, defaultBranchId, defaultDeviceId } = reqCtx;
+        (method === 'GET' &&
+          (pathname === '/api/accounting/overview' || pathname === '/api/accounting/export')) ||
+        (method === 'POST' && pathname === '/api/accounting/ledger-preview'),
+      async handle(reqCtx) {
+        const { method, pathname, req, reqUrl, res, db, session, defaultBranchId, defaultDeviceId } = reqCtx;
         reqCtx.requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
+        if (method === 'POST' && pathname === '/api/accounting/ledger-preview') {
+          const body = await reqCtx.readJsonBody(req);
+          const payloadObj =
+            typeof body['payload'] === 'object' && body['payload'] !== null && !Array.isArray(body['payload'])
+              ? (body['payload'] as Record<string, unknown>)
+              : {};
+          const targetBranch =
+            typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+              ? reqCtx.resolveEffectiveBranchId(db, body['branch_id'].trim())
+              : typeof payloadObj['branch_id'] === 'string' && payloadObj['branch_id'].trim()
+                ? reqCtx.resolveEffectiveBranchId(db, payloadObj['branch_id'].trim())
+                : reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+          reqCtx.assertBranchAccess(session, targetBranch);
+          const deviceId = reqCtx.resolveBranchDeviceId(db, targetBranch, defaultDeviceId);
+
+          const preview = executeRegisteredAction(
+            'accounting.ledgerPreview',
+            {
+              target_action: body['target_action'],
+              payload: payloadObj,
+              branch_id: targetBranch,
+            },
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId,
+              enforcePluginEntitlements: true,
+              branchId: targetBranch,
+            },
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, preview });
+          return;
+        }
         const branchId = reqCtx.resolveEffectiveBranchId(
           db,
           reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,

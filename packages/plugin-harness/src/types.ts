@@ -4,6 +4,7 @@ export type PluginVertical =
   | 'fnb'
   | 'crm'
   | 'owner'
+  | 'reports'
   | 'ai'
   | 'custody'
   | 'contracting'
@@ -207,4 +208,103 @@ export interface BoundaryScanResult {
   ok: boolean;
   scanned_files: number;
   violations: BoundaryViolation[];
+}
+
+export type CustomReportDatasetId =
+  | 'sales_items'
+  | 'orders_payments'
+  | 'gl_lines'
+  | 'stock_movements'
+  | 'purchases'
+  | 'expenses'
+  | 'shifts'
+  | 'customers';
+
+export type CustomReportAggregation = 'sum' | 'count' | 'avg' | 'min' | 'max';
+
+export type ReportValueFormat =
+  | 'text'
+  | 'date'
+  | 'integer'
+  | 'currency_piasters'
+  | 'bps_percent';
+
+export interface ReportFilterFieldDescriptor {
+  key: string;
+  label_ar: string;
+  label_en: string;
+  type: 'date' | 'select' | 'text' | 'number';
+  options?: readonly { value: string; label_ar: string; label_en: string }[];
+}
+
+export interface ReportColumnDescriptor {
+  key: string;
+  label_ar: string;
+  label_en: string;
+  format: ReportValueFormat;
+}
+
+export interface ReportKpiCard {
+  key: string;
+  label_ar: string;
+  label_en: string;
+  value: number | string;
+  format: ReportValueFormat;
+  tone?: 'neutral' | 'success' | 'warning' | 'danger';
+}
+
+export interface CustomReportBlueprint {
+  id: string;
+  title_ar: string;
+  title_en: string;
+  description_ar: string;
+  description_en: string;
+  dataset: CustomReportDatasetId;
+  required_plugins: readonly string[];
+  allowed_roles: readonly ('owner' | 'accountant' | 'manager')[];
+  columns: readonly string[];
+  filter_keys: readonly string[];
+  default_filters?: Record<string, string | number | boolean>;
+  group_by?: string | null;
+  aggregations?: readonly { field: string; op: CustomReportAggregation; alias?: string }[];
+  sort_by?: string | null;
+  sort_dir?: 'asc' | 'desc';
+  limit?: number;
+  created_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ReportCatalogEntry {
+  id: string;
+  kind: 'builtin' | 'custom';
+  action_name: string;
+  title_ar: string;
+  title_en: string;
+  description_ar: string;
+  description_en: string;
+  category: 'financial' | 'inventory' | 'pos' | 'custom';
+  required_plugins: readonly string[];
+  filters: readonly ReportFilterFieldDescriptor[];
+  default_filters?: Record<string, string | number | boolean>;
+  blueprint?: CustomReportBlueprint;
+}
+
+export interface ReportExecutionResult {
+  report_id: string;
+  title_ar: string;
+  title_en: string;
+  generated_at: string;
+  applied_filters: Record<string, unknown>;
+  kpis: readonly ReportKpiCard[];
+  columns: readonly ReportColumnDescriptor[];
+  rows: readonly Record<string, unknown>[];
+  parity?: {
+    ok: boolean;
+    variance_piasters: number;
+    left_label: string;
+    left_piasters: number;
+    right_label: string;
+    right_piasters: number;
+  };
 }

@@ -62,6 +62,7 @@ const SETTINGS_TAB_EN: Record<string, string> = {
   printing: 'Print Templates',
   plugins: 'Plugins',
   pilot: 'NexPilot',
+  audit: 'Audit Log',
   backups: 'Backups',
 };
 
@@ -70,6 +71,7 @@ const ACCOUNTING_TAB_EN: Record<string, string> = {
   expenses: 'Expenses',
   trial: 'Trial Balance',
   journals: 'Journals',
+  operations: 'Operations',
 };
 
 const SETTINGS_TAB_AR: Record<string, string> = {
@@ -78,6 +80,7 @@ const SETTINGS_TAB_AR: Record<string, string> = {
   printing: 'الطباعة والقوالب',
   plugins: 'الإضافات',
   pilot: 'NexPilot',
+  audit: 'سجل الرقابة',
   backups: 'النسخ الاحتياطي',
 };
 
@@ -86,6 +89,7 @@ const ACCOUNTING_TAB_AR: Record<string, string> = {
   expenses: 'المصروفات',
   trial: 'ميزان المراجعة',
   journals: 'القيود والفترات',
+  operations: 'العمليات المتقدمة',
 };
 
 function getInitialParsedRoute(): ParsedAppRoute {
@@ -706,7 +710,7 @@ export function App(): JSX.Element {
               sharedProps['quickAction'] =
                 quickAction?.kind === 'new_customer' ? quickAction.nonce : undefined;
             }
-            if (route === 'accounting' || route === 'pilot') {
+            if (route === 'accounting' || route === 'pilot' || route === 'reports') {
               sharedProps['activeTab'] = parsedRoute.tab;
               sharedProps['onTabChange'] = (tab: string) => navigate({ route, tab });
             }

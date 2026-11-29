@@ -18,9 +18,13 @@ export const nexstockServerPlugin: RuntimePluginDefinition = {
             pathname === '/api/categories' ||
             pathname === '/api/items/create' ||
             pathname === '/api/purchases/record' ||
-            pathname === '/api/purchases/settle')) ||
+            pathname === '/api/purchases/settle' ||
+            pathname === '/api/stock/duplicate-check')) ||
         (method === 'PUT' && pathname.startsWith('/api/items/')) ||
-        (method === 'GET' && (pathname === '/api/purchases' || pathname === '/api/transfers')),
+        (method === 'GET' &&
+          (pathname === '/api/purchases' ||
+            pathname === '/api/transfers' ||
+            pathname === '/api/recipes')),
       async handle(reqCtx) {
         const { method, pathname, req, res, reqUrl, db, session, defaultBranchId, defaultDeviceId } =
           reqCtx;
@@ -457,6 +461,67 @@ export const nexstockServerPlugin: RuntimePluginDefinition = {
             settlement: settleRes,
             journal_entry_id: settleRes.journal_entry_id,
           });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/recipes') {
+          reqCtx.requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
+          const branchId = reqCtx.resolveEffectiveBranchId(
+            db,
+            reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          );
+          reqCtx.assertBranchAccess(session, branchId);
+          const execCtx = {
+            db,
+            actorType: 'user' as const,
+            actorId: session.userId,
+            deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+            enforcePluginEntitlements: true,
+            branchId,
+          };
+          const recData = executeRegisteredAction(
+            'inventory.recipe.list',
+            {
+              ...(reqUrl.searchParams.get('item_id')
+                ? { item_id: reqUrl.searchParams.get('item_id') }
+                : {}),
+            },
+            execCtx,
+          ).data as Record<string, unknown>;
+          const modData = executeRegisteredAction('inventory.modifier.list', {}, execCtx)
+            .data as { groups: unknown[] };
+
+          reqCtx.sendJson(res, 200, {
+            ok: true,
+            ...recData,
+            modifier_groups: modData.groups,
+          });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/stock/duplicate-check') {
+          reqCtx.requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
+          const body = await reqCtx.readJsonBody(req);
+          const branchId = reqCtx.resolveEffectiveBranchId(
+            db,
+            typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+              ? body['branch_id'].trim()
+              : session.branchId ?? defaultBranchId,
+          );
+          reqCtx.assertBranchAccess(session, branchId);
+          const checkRes = executeRegisteredAction(
+            'inventory.duplicateGuard.check',
+            body,
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+              enforcePluginEntitlements: true,
+              branchId,
+            },
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, ...(checkRes as Record<string, unknown>) });
           return;
         }
 

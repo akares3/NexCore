@@ -120,3 +120,19 @@ export type {
   WarehouseCreateInput,
   WarehouseCreateOutput,
 } from './actions/phase7-catalog-purchase-actions.js';
+export {
+  inventoryDuplicateGuardCheckAction,
+  inventoryModifierAttachToItemAction,
+  inventoryModifierListAction,
+  inventoryRecipeListAction,
+} from './actions/phase10-ops-actions.js';
+export type {
+  DuplicateGuardInput,
+  DuplicateGuardOutput,
+  ModifierAttachInput,
+  ModifierAttachOutput,
+  ModifierListOutput,
+  RecipeListEntry,
+  RecipeListInput,
+  RecipeListOutput,
+} from './actions/phase10-ops-actions.js';

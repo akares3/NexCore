@@ -15,6 +15,7 @@ export type AppRouteId =
   | 'purchases'
   | 'customers'
   | 'accounting'
+  | 'reports'
   | 'settings';
 
 export interface ParsedAppRoute {
@@ -45,6 +46,7 @@ export const ROUTE_LABELS_AR: Record<AppRouteId, string> = {
   purchases: 'المشتريات والموردين',
   customers: 'العملاء (NexCRM)',
   accounting: 'الحسابات (NexBooks)',
+  reports: 'التقارير (NexReports)',
   settings: 'الإعدادات والإضافات',
 };
 
@@ -63,6 +65,7 @@ const ROUTE_SECTION_LABELS_AR: Record<AppRouteId, string | null> = {
   purchases: 'المخزون والمشتريات',
   customers: 'العملاء والمالية',
   accounting: 'العملاء والمالية',
+  reports: 'العملاء والمالية',
   settings: 'النظام',
 };
 
@@ -76,6 +79,7 @@ const SETTINGS_TAB_LABELS_AR: Record<string, string> = {
   branches: 'الفروع والضرائب',
   users: 'المستخدمين والصلاحيات',
   general: 'الإعدادات العامة',
+  audit: 'سجل الرقابة',
   sync: 'المزامنة',
   pilot: 'NexPilot',
 };
@@ -84,6 +88,7 @@ const ACCOUNTING_TAB_LABELS_AR: Record<string, string> = {
   overview: 'ملخص الحسابات',
   gl: 'دفتر الأستاذ العام',
   journal: 'القيود اليومية',
+  operations: 'العمليات المتقدمة',
   coa: 'دليل الحسابات',
 };
 
@@ -102,12 +107,14 @@ const VALID_ROUTES: ReadonlySet<string> = new Set<AppRouteId>([
   'purchases',
   'customers',
   'accounting',
+  'reports',
   'settings',
 ]);
 
 const TAB_ROUTES: ReadonlySet<AppRouteId> = new Set<AppRouteId>([
   'settings',
   'accounting',
+  'reports',
   'plugins',
   'pilot',
 ]);
@@ -193,6 +200,7 @@ export const ROUTE_LABELS_EN: Record<AppRouteId, string> = {
   purchases: 'Purchases',
   customers: 'Customers',
   accounting: 'Accounting',
+  reports: 'Reports',
   settings: 'Settings',
 };
 
@@ -211,6 +219,7 @@ const ROUTE_SECTION_LABELS_EN: Record<AppRouteId, string | null> = {
   purchases: 'Inventory',
   customers: 'CRM & Finance',
   accounting: 'CRM & Finance',
+  reports: 'CRM & Finance',
   settings: 'System',
 };
 
@@ -228,6 +237,7 @@ const SETTINGS_TAB_LABELS_EN: Record<string, string> = {
   printing: 'Print Templates',
   general: 'General',
   backups: 'Backups',
+  audit: 'Audit Log',
   sync: 'Sync',
   pilot: 'NexPilot',
 };
@@ -240,6 +250,7 @@ const ACCOUNTING_TAB_LABELS_EN: Record<string, string> = {
   gl: 'General Ledger',
   journal: 'Journal Entries',
   journals: 'Journal Entries',
+  operations: 'Operations',
   coa: 'Chart of Accounts',
 };
 

@@ -32,6 +32,7 @@ const LAZY_ROUTE_COMPONENTS: Readonly<
   purchases: lazyNamedPage(() => import('../pages/PurchasesPage').then((m) => m.PurchasesPage)),
   customers: lazyNamedPage(() => import('../pages/CustomersPage').then((m) => m.CustomersPage)),
   accounting: lazyNamedPage(() => import('../pages/AccountingPage').then((m) => m.AccountingPage)),
+  reports: lazyNamedPage(() => import('../pages/ReportsPage').then((m) => m.ReportsPage)),
   dashboard: lazyNamedPage(() => import('../pages/DashboardPage').then((m) => m.DashboardPage)),
   pilot: lazyNamedPage(() => import('../pages/PilotPage').then((m) => m.PilotPage)),
   plugin: lazyNamedPage(() =>

@@ -44,14 +44,58 @@ export const nexkitchenServerPlugin: RuntimePluginDefinition = {
 
     const unreg = routes.register({
       pluginId: 'nexcore.plugin.nexkitchen',
-      matches: (method, pathname) => method === 'GET' && pathname === '/api/kds/tickets',
-      handle(reqCtx) {
-        const { reqUrl, res, db, session, defaultBranchId, defaultDeviceId } = reqCtx;
+      matches: (method, pathname) =>
+        (method === 'GET' &&
+          (pathname === '/api/kds/tickets' ||
+            pathname === '/api/tables' ||
+            pathname === '/api/delivery/custody')) ||
+        (method === 'POST' && pathname === '/api/tables'),
+      async handle(reqCtx) {
+        const { method, pathname, req, reqUrl, res, db, session, defaultBranchId, defaultDeviceId } = reqCtx;
+        const body = method === 'POST' ? await reqCtx.readJsonBody(req) : {};
         const branchId = reqCtx.resolveEffectiveBranchId(
           db,
-          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          (typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+            ? body['branch_id'].trim()
+            : reqUrl.searchParams.get('branch_id')) ??
+            session.branchId ??
+            defaultBranchId,
         );
         reqCtx.assertBranchAccess(session, branchId);
+        const execCtx = {
+          db,
+          actorType: 'user' as const,
+          actorId: session.userId,
+          deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+          enforcePluginEntitlements: true,
+          branchId,
+        };
+
+        if (method === 'GET' && pathname === '/api/tables') {
+          const result = executeRegisteredAction('pos.table.list', { branch_id: branchId }, execCtx).data;
+          reqCtx.sendJson(res, 200, { ok: true, ...(result as Record<string, unknown>) });
+          return;
+        }
+        if (method === 'POST' && pathname === '/api/tables') {
+          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          const result = executeRegisteredAction(
+            'pos.table.upsert',
+            { ...body, branch_id: branchId },
+            execCtx,
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, table: result });
+          return;
+        }
+        if (method === 'GET' && pathname === '/api/delivery/custody') {
+          const result = executeRegisteredAction(
+            'pos.delivery.custodyList',
+            { branch_id: branchId },
+            execCtx,
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, ...(result as Record<string, unknown>) });
+          return;
+        }
+
         const station = reqUrl.searchParams.get('station')?.trim();
         const result = executeRegisteredAction(
           'kds.ticket.list',
@@ -59,14 +103,7 @@ export const nexkitchenServerPlugin: RuntimePluginDefinition = {
             branch_id: branchId,
             ...(station ? { station } : {}),
           },
-          {
-            db,
-            actorType: 'user',
-            actorId: session.userId,
-            deviceId: defaultDeviceId,
-            enforcePluginEntitlements: true,
-            branchId,
-          },
+          execCtx,
         ).data;
         reqCtx.sendJson(res, 200, { ok: true, ...(result as Record<string, unknown>) });
       },

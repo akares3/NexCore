@@ -54,10 +54,14 @@ export function resolvePluginIdForAction(actionName: string): string | null {
   if (normalized.startsWith('pulse.')) {
     return 'nexcore.plugin.nexpulse';
   }
+  if (normalized.startsWith('reports.')) {
+    return 'nexcore.plugin.nexreports';
+  }
   if (
     normalized.startsWith('kds.') ||
     normalized.startsWith('pos.delivery.') ||
     normalized.startsWith('pos.aggregator.') ||
+    normalized.startsWith('pos.table.') ||
     NEXKITCHEN_EXPLICIT_ACTIONS.has(normalized)
   ) {
     return 'nexcore.plugin.nexkitchen';

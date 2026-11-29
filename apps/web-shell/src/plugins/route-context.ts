@@ -6,6 +6,7 @@ import type {
   LocalAgentScanner,
   NexPilotPluginCreator,
   NexPilotProviderRegistry,
+  NexPilotReportCreator,
 } from '@nexcore/nexpilot';
 import type {
   NexCorePluginHarness,
@@ -79,6 +80,8 @@ export interface WebShellPluginRouteContext {
   agentScanner: LocalAgentScanner;
   autoConnector: AgentAutoConnector;
   pluginCreator: NexPilotPluginCreator;
+  reportCreator: NexPilotReportCreator;
+  reportsDir: string;
   enforceDeveloperPin: boolean;
   allowLegacyTestBypass: boolean;
   getSyncEngine: () => CloudSyncEngine;

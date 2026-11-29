@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Barcode,
   CheckCircle2,
@@ -209,8 +209,22 @@ export function PosPage(props: {
   );
 
   useEffect(() => {
-    setHeldCarts(readHeldCartsFromStorage(heldStorageKey));
-  }, [heldStorageKey]);
+    if (!props.bootstrap.open_shift) {
+      setHeldCarts([]);
+      writeHeldCartsToStorage(heldStorageKey, []);
+      return;
+    }
+    setHeldCarts(readHeldCartsFromStorage(heldStorageKey).slice(0, 10));
+  }, [heldStorageKey, props.bootstrap.open_shift?.id]);
+
+  const openShiftAgeHours = useMemo(() => {
+    const openedAt = props.bootstrap.open_shift?.opened_at;
+    if (!openedAt) return 0;
+    const ms = Date.parse(openedAt);
+    if (Number.isNaN(ms)) return 0;
+    return (Date.now() - ms) / 3600000;
+  }, [props.bootstrap.open_shift?.opened_at]);
+  const isAgedOpenShift = Boolean(props.bootstrap.open_shift) && openShiftAgeHours >= 18;
 
   const activeBranch = props.bootstrap.branches.find((b) => b.id === activeBranchId);
   const activeDeviceId =
@@ -453,8 +467,16 @@ export function PosPage(props: {
   };
 
   const handleHoldCurrentCart = useCallback((): void => {
+    if (!props.bootstrap.open_shift) {
+      props.notify('error', tx('افتح وردية أولاً لتعليق الفواتير.', 'Open a shift before holding carts.'));
+      return;
+    }
     if (cart.length === 0) {
       props.notify('info', 'السلة فارغة — أضف أصنافاً أولاً لتعليق الفاتورة.');
+      return;
+    }
+    if (heldCarts.length >= 10) {
+      props.notify('error', tx('الحد الأقصى 10 فواتير معلقة بالوردية.', 'Max 10 held carts reached.'));
       return;
     }
     const entry: HeldCartEntry<CartLineWithLock> = {
@@ -1311,24 +1333,34 @@ export function PosPage(props: {
               </div>
             </form>
           ) : (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-4 py-2.5 text-xs">
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-[var(--tone-success-ink)]" />
-                <span className="font-bold text-[var(--ink-primary)]">
-                  {props.bootstrap.open_shift.cashier_name}
-                </span>
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-4 py-2.5 text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="h-2 w-2 rounded-full bg-[var(--tone-success-ink)]" />
+                  <span className="font-bold text-[var(--ink-primary)]">
+                    {props.bootstrap.open_shift.cashier_name}
+                  </span>
+                </div>
+                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-[var(--ink-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={autoPrint}
+                    onChange={toggleAutoPrint}
+                    className="rounded border-[var(--outline-strong)]"
+                  />
+                  <Printer className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                  <span>{t('posAutoPrint')}</span>
+                </label>
               </div>
-              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-[var(--ink-secondary)]">
-                <input
-                  type="checkbox"
-                  checked={autoPrint}
-                  onChange={toggleAutoPrint}
-                  className="rounded border-[var(--outline-strong)]"
-                />
-                <Printer className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
-                <span>{t('posAutoPrint')}</span>
-              </label>
-            </div>
+              {isAgedOpenShift ? (
+                <div className="border-b border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-4 py-2 text-[11px] font-bold text-[var(--tone-warning-ink)]">
+                  {tx(
+                    `تنبيه: هذه الوردية مفتوحة منذ ${Math.floor(openShiftAgeHours)} ساعة — يُنصح بتقفيل الوردية.`,
+                    `Notice: Shift open for ${Math.floor(openShiftAgeHours)}h — daily close recommended.`,
+                  )}
+                </div>
+              ) : null}
+            </>
           )}
 
           {/* Non-Blocking Last-Order Quick Reprint Bar */}
@@ -1851,21 +1883,52 @@ export function PosPage(props: {
                     </div>
                   ))}
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] font-semibold">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => {
-                        const allMethods: PaymentMethodId[] = ['cash', 'card', 'wallet', 'instapay'];
-                        const unused =
-                          allMethods.find((m) => !splitPayments.some((sp) => sp.method === m)) ??
-                          'card';
-                        handleAddSplitMethod(unused);
-                      }}
-                      icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
-                    >
-                      {tx('+ إضافة دفعة', '+ Add Payment')}
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          const allMethods: PaymentMethodId[] = ['cash', 'card', 'wallet', 'instapay'];
+                          const unused =
+                            allMethods.find((m) => !splitPayments.some((sp) => sp.method === m)) ??
+                            'card';
+                          handleAddSplitMethod(unused);
+                        }}
+                        icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+                      >
+                        {tx('+ إضافة دفعة', '+ Add Payment')}
+                      </Button>
+                      {splitRemainingPiasters > 0 ? (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          onClick={() => {
+                            const emptyIdx = splitPayments.findIndex(
+                              (sp) => parseEgpToPiasters(sp.amountEgp) <= 0,
+                            );
+                            if (emptyIdx >= 0) {
+                              setSplitPayments((prev) =>
+                                prev.map((row, idx) =>
+                                  idx === emptyIdx
+                                    ? { ...row, amountEgp: formatPiastersInput(splitRemainingPiasters) }
+                                    : row,
+                                ),
+                              );
+                            } else {
+                              const allMethods: PaymentMethodId[] = ['cash', 'card', 'wallet', 'instapay'];
+                              const unused =
+                                allMethods.find((m) => !splitPayments.some((sp) => sp.method === m)) ??
+                                'cash';
+                              handleAddSplitMethod(unused);
+                            }
+                          }}
+                        >
+                          {tx('ملء المتبقي', 'Fill Remaining')}
+                        </Button>
+                      ) : null}
+                    </div>
                     <div className="flex items-center gap-1.5">
                       <span className="text-[var(--ink-muted)]">{t('posRemaining')}</span>
                       <span

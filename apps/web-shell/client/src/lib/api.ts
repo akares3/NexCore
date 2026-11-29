@@ -445,3 +445,497 @@ export async function buildCreatorPluginApi(params: {
     overwrite: Boolean(params.overwrite),
   });
 }
+
+// ============================================================
+// Phase 10: NexReports, Ledger Preview, Ops Tabs & Verify/Restore
+// ============================================================
+
+export interface ReportFilterOptionDto {
+  value: string;
+  label_ar: string;
+  label_en: string;
+}
+
+export interface ReportFilterFieldDto {
+  key: string;
+  label_ar: string;
+  label_en: string;
+  type: 'date' | 'select' | 'text' | 'number';
+  options?: readonly ReportFilterOptionDto[];
+}
+
+export interface ReportCatalogEntryDto {
+  id: string;
+  kind: 'builtin' | 'custom';
+  action_name: string;
+  title_ar: string;
+  title_en: string;
+  description_ar: string;
+  description_en: string;
+  category: 'financial' | 'inventory' | 'pos' | 'custom';
+  required_plugins: readonly string[];
+  filters: readonly ReportFilterFieldDto[];
+  default_filters?: Record<string, string | number | boolean>;
+  blueprint?: CustomReportBlueprintDto;
+}
+
+export interface CustomReportBlueprintDto {
+  id: string;
+  title_ar: string;
+  title_en: string;
+  description_ar: string;
+  description_en: string;
+  dataset: string;
+  required_plugins: readonly string[];
+  allowed_roles: readonly ('owner' | 'accountant' | 'manager')[];
+  columns: readonly string[];
+  filter_keys: readonly string[];
+  group_by?: string | null;
+  sort_by?: string | null;
+  sort_dir?: 'asc' | 'desc';
+  limit?: number;
+}
+
+export interface ReportDatasetDefDto {
+  id: string;
+  title_ar: string;
+  title_en: string;
+  required_plugins: readonly string[];
+  supported_filters: readonly string[];
+  columns: Array<{ key: string; label_ar: string; label_en: string; format: string; numeric?: boolean }>;
+}
+
+export interface ReportExecutionResultDto {
+  report_id: string;
+  title_ar: string;
+  title_en: string;
+  generated_at: string;
+  applied_filters: Record<string, unknown>;
+  kpis: Array<{
+    key: string;
+    label_ar: string;
+    label_en: string;
+    value: number | string;
+    format: string;
+    tone?: 'neutral' | 'success' | 'warning' | 'danger';
+  }>;
+  columns: Array<{ key: string; label_ar: string; label_en: string; format: string }>;
+  rows: Array<Record<string, unknown>>;
+  parity?: {
+    ok: boolean;
+    variance_piasters: number;
+    left_label: string;
+    left_piasters: number;
+    right_label: string;
+    right_piasters: number;
+  };
+}
+
+export interface LedgerPreviewResultDto {
+  target_action: string;
+  dry_run: true;
+  journal_lines: Array<{
+    account_id: string;
+    account_code: string;
+    account_name: string;
+    debit_piasters: number;
+    credit_piasters: number;
+    memo: string | null;
+    entry_date: string;
+    description: string;
+    reference_type: string;
+  }>;
+  total_debit_piasters: number;
+  total_credit_piasters: number;
+  balanced: boolean;
+  stock_impacts: Array<{
+    warehouse_id: string;
+    warehouse_name: string;
+    item_id: string;
+    item_sku: string;
+    item_name: string;
+    movement_type: string;
+    quantity_delta_base_units: number;
+    cost_piasters_total: number;
+  }>;
+  warnings: string[];
+}
+
+export async function fetchReportsCatalogApi(branchId: string): Promise<{
+  branch_id: string;
+  reports: ReportCatalogEntryDto[];
+}> {
+  return apiGet<{ ok: boolean; branch_id: string; reports: ReportCatalogEntryDto[] }>(
+    `/api/reports/catalog?branch_id=${encodeURIComponent(branchId)}`,
+  );
+}
+
+export async function fetchReportDatasetsApi(): Promise<ReportDatasetDefDto[]> {
+  const res = await apiGet<{ ok: boolean; datasets: ReportDatasetDefDto[] }>('/api/reports/datasets');
+  return res.datasets;
+}
+
+export async function runNexReportApi(params: {
+  reportId: string;
+  filters: Record<string, unknown>;
+  branchId?: string;
+}): Promise<ReportExecutionResultDto> {
+  const res = await apiPost<{ ok: boolean; report: ReportExecutionResultDto }>('/api/reports/run', {
+    report_id: params.reportId,
+    filters: params.filters,
+    ...(params.branchId ? { branch_id: params.branchId } : {}),
+  });
+  return res.report;
+}
+
+export async function exportNexReportBlobApi(params: {
+  reportId: string;
+  format: 'csv' | 'xlsx';
+  filters: Record<string, unknown>;
+  branchId?: string;
+}): Promise<Blob> {
+  const res = await fetch('/api/reports/export', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      report_id: params.reportId,
+      format: params.format,
+      filters: params.filters,
+      ...(params.branchId ? { branch_id: params.branchId } : {}),
+    }),
+  });
+  if (!res.ok) {
+    const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errJson.error ?? `HTTP ${res.status}`);
+  }
+  return res.blob();
+}
+
+export async function generatePilotReportApi(params: {
+  branchId: string;
+  prompt?: string;
+  dataset?: string;
+  title_ar?: string;
+  title_en?: string;
+  group_by?: string | null;
+  sort_by?: string | null;
+  save?: boolean;
+  developerPin?: string;
+}): Promise<{
+  proposal: {
+    blueprint: CustomReportBlueprintDto;
+    summary_ar: string;
+    summary_en: string;
+  };
+  saved: CustomReportBlueprintDto | null;
+}> {
+  return apiPost<{
+    ok: boolean;
+    proposal: {
+      blueprint: CustomReportBlueprintDto;
+      summary_ar: string;
+      summary_en: string;
+    };
+    saved: CustomReportBlueprintDto | null;
+  }>('/api/nexpilot/reports/generate', {
+    branch_id: params.branchId,
+    request: {
+      prompt: params.prompt,
+      dataset: params.dataset,
+      title_ar: params.title_ar,
+      title_en: params.title_en,
+      group_by: params.group_by,
+      sort_by: params.sort_by,
+    },
+    save: Boolean(params.save),
+    ...(params.developerPin ? { developer_pin: params.developerPin } : {}),
+  });
+}
+
+export async function previewCustomReportApi(params: {
+  blueprint: Record<string, unknown>;
+  filters: Record<string, unknown>;
+  branchId?: string;
+}): Promise<ReportExecutionResultDto> {
+  const res = await apiPost<{ ok: boolean; report: ReportExecutionResultDto }>(
+    '/api/reports/custom/preview',
+    {
+      blueprint: params.blueprint,
+      filters: params.filters,
+      ...(params.branchId ? { branch_id: params.branchId } : {}),
+    },
+  );
+  return res.report;
+}
+
+export async function saveCustomReportApi(params: {
+  branchId: string;
+  developerPin: string;
+  blueprint: Record<string, unknown>;
+}): Promise<CustomReportBlueprintDto> {
+  const res = await apiPost<{ ok: boolean; report: CustomReportBlueprintDto }>(
+    '/api/reports/custom',
+    {
+      branch_id: params.branchId,
+      developer_pin: params.developerPin,
+      blueprint: params.blueprint,
+    },
+  );
+  return res.report;
+}
+
+export async function deleteCustomReportApi(params: {
+  reportId: string;
+  developerPin: string;
+}): Promise<void> {
+  const res = await fetch(
+    `/api/reports/custom/${encodeURIComponent(params.reportId)}?developer_pin=${encodeURIComponent(params.developerPin)}`,
+    { method: 'DELETE', credentials: 'same-origin' },
+  );
+  const json = (await res.json()) as { ok: boolean; error?: string };
+  if (!res.ok || !json.ok) {
+    throw new Error(json.error ?? `HTTP ${res.status}`);
+  }
+}
+
+export async function previewLedgerActionApi(params: {
+  targetAction: string;
+  payload: Record<string, unknown>;
+  branchId?: string;
+}): Promise<LedgerPreviewResultDto> {
+  const res = await apiPost<{ ok: boolean; preview: LedgerPreviewResultDto }>(
+    '/api/accounting/ledger-preview',
+    {
+      target_action: params.targetAction,
+      payload: params.payload,
+      ...(params.branchId ? { branch_id: params.branchId } : {}),
+    },
+  );
+  return res.preview;
+}
+
+export async function fetchAuditLogsApi(params: {
+  branchId?: string;
+  actionName?: string;
+  actorType?: string;
+  limit?: number;
+}): Promise<{
+  total_count: number;
+  entries: Array<{
+    id: string;
+    timestamp: string;
+    actor_type: string;
+    actor_id: string | null;
+    action_name: string;
+    entity_type: string;
+    entity_id: string;
+    reason: string | null;
+    override_by_user_id: string | null;
+  }>;
+}> {
+  const qs = new URLSearchParams();
+  if (params.branchId) qs.set('branch_id', params.branchId);
+  if (params.actionName) qs.set('action_name', params.actionName);
+  if (params.actorType) qs.set('actor_type', params.actorType);
+  if (params.limit) qs.set('limit', String(params.limit));
+  return apiGet<{
+    ok: boolean;
+    total_count: number;
+    entries: Array<{
+      id: string;
+      timestamp: string;
+      actor_type: string;
+      actor_id: string | null;
+      action_name: string;
+      entity_type: string;
+      entity_id: string;
+      reason: string | null;
+      override_by_user_id: string | null;
+    }>;
+  }>(`/api/audit?${qs.toString()}`);
+}
+
+export async function verifyBackupDeepApi(backupId: string): Promise<{
+  backupId: string;
+  checksumValid: boolean;
+  nonPlaintextHeader: boolean;
+  decryptionVerified: boolean;
+  integrityCheck: string;
+  tableCount: number;
+  verifiedAt: string;
+}> {
+  const res = await apiPost<{
+    ok: boolean;
+    verification: {
+      backupId: string;
+      checksumValid: boolean;
+      nonPlaintextHeader: boolean;
+      decryptionVerified: boolean;
+      integrityCheck: string;
+      tableCount: number;
+      verifiedAt: string;
+    };
+  }>('/api/backups/verify', { backup_id: backupId });
+  return res.verification;
+}
+
+export async function restoreBackupSafeApi(params: {
+  backupId: string;
+  ownerPin: string;
+}): Promise<{
+  restored: boolean;
+  backup_id: string;
+  safety_backup_id: string;
+  safety_backup_path: string;
+  integrity_check: string;
+}> {
+  return apiPost<{
+    ok: boolean;
+    restored: boolean;
+    backup_id: string;
+    safety_backup_id: string;
+    safety_backup_path: string;
+    integrity_check: string;
+  }>(
+    '/api/backups/restore',
+    { backup_id: params.backupId, owner_pin: params.ownerPin },
+    { notifyUnauthorized: false },
+  );
+}
+
+export async function fetchRecipesAndModifiersApi(branchId: string): Promise<{
+  recipes: Array<{
+    recipe_id: string;
+    parent_item_id: string;
+    parent_item_sku: string;
+    parent_item_name: string;
+    sale_price_piasters: number;
+    variant_key: string;
+    notes: string | null;
+    food_cost_piasters: number;
+    gross_margin_piasters: number;
+    gross_margin_bps: number;
+    lines: Array<{
+      id: string;
+      ingredient_item_id: string;
+      ingredient_sku: string;
+      ingredient_name: string;
+      base_unit: string;
+      quantity_base_units: number;
+      yield_factor_bps: number;
+      exact_cost_milli_piasters: number;
+    }>;
+  }>;
+  recipe_parent_items: Array<{ id: string; sku: string; name: string; item_type: string; sale_price_piasters: number }>;
+  ingredient_items: Array<{ id: string; sku: string; name: string; base_unit: string; avg_cost_milli_piasters: number }>;
+  modifier_groups: Array<{
+    id: string;
+    name: string;
+    min_select: number;
+    max_select: number;
+    modifiers: Array<{
+      id: string;
+      name: string;
+      modifier_behavior: 'add' | 'free_note' | 'exclude';
+      price_piasters: number;
+    }>;
+    linked_items: Array<{ item_id: string; item_name: string; sort_order: number }>;
+  }>;
+}> {
+  return apiGet<
+    Awaited<ReturnType<typeof fetchRecipesAndModifiersApi>> & { ok: boolean }
+  >(`/api/recipes?branch_id=${encodeURIComponent(branchId)}`);
+}
+
+export async function checkDuplicateStockGuardApi(params: Record<string, unknown>): Promise<{
+  has_duplicate: boolean;
+  warnings: string[];
+  matches: Array<Record<string, unknown>>;
+}> {
+  return apiPost<{
+    ok: boolean;
+    has_duplicate: boolean;
+    warnings: string[];
+    matches: Array<Record<string, unknown>>;
+  }>('/api/stock/duplicate-check', params);
+}
+
+export async function fetchDiningTablesApi(branchId: string): Promise<{
+  tables: Array<{
+    id: string;
+    branch_id: string;
+    table_code: string;
+    section_name: string;
+    capacity: number;
+    status: 'available' | 'occupied';
+    current_order_id: string | null;
+    order_number: string | null;
+    order_total_piasters: number | null;
+    amount_due_piasters: number | null;
+    item_count: number;
+    items: Array<{
+      order_item_id: string;
+      item_id: string;
+      item_name: string;
+      quantity: number;
+      line_total_piasters: number;
+    }>;
+  }>;
+}> {
+  return apiGet<
+    Awaited<ReturnType<typeof fetchDiningTablesApi>> & { ok: boolean }
+  >(`/api/tables?branch_id=${encodeURIComponent(branchId)}`);
+}
+
+export async function upsertDiningTableApi(params: {
+  branch_id: string;
+  table_code: string;
+  section_name: string;
+  capacity: number;
+  id?: string;
+}): Promise<void> {
+  await apiPost('/api/tables', params);
+}
+
+export async function fetchDeliveryCustodyApi(branchId: string): Promise<{
+  open_custodies: Array<Record<string, unknown>>;
+  settlements: Array<Record<string, unknown>>;
+  shortages: Array<Record<string, unknown>>;
+  aggregator_settlements: Array<Record<string, unknown>>;
+  pending_aggregator_orders: Array<Record<string, unknown>>;
+  couriers: Array<{ id: string; name: string }>;
+}> {
+  return apiGet<{
+    ok: boolean;
+    open_custodies: Array<Record<string, unknown>>;
+    settlements: Array<Record<string, unknown>>;
+    shortages: Array<Record<string, unknown>>;
+    aggregator_settlements: Array<Record<string, unknown>>;
+    pending_aggregator_orders: Array<Record<string, unknown>>;
+    couriers: Array<{ id: string; name: string }>;
+  }>(`/api/delivery/custody?branch_id=${encodeURIComponent(branchId)}`);
+}
+
+export async function fetchShiftZReportApi(shiftId: string): Promise<{
+  shift: Record<string, unknown>;
+  blind_masked: boolean;
+  payment_totals: Record<string, number | null>;
+  deposits: Array<Record<string, unknown>>;
+  tip_payouts: Array<Record<string, unknown>>;
+  expenses: Array<Record<string, unknown>>;
+  device_z_reports: Array<Record<string, unknown>>;
+  events: Array<Record<string, unknown>>;
+}> {
+  return apiGet<{
+    ok: boolean;
+    shift: Record<string, unknown>;
+    blind_masked: boolean;
+    payment_totals: Record<string, number | null>;
+    deposits: Array<Record<string, unknown>>;
+    tip_payouts: Array<Record<string, unknown>>;
+    expenses: Array<Record<string, unknown>>;
+    device_z_reports: Array<Record<string, unknown>>;
+    events: Array<Record<string, unknown>>;
+  }>(`/api/shifts/${encodeURIComponent(shiftId)}/z-report`);
+}

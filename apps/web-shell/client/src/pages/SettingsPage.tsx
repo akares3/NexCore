@@ -1,15 +1,19 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   Building2,
+  CheckCircle2,
   Database,
   Edit3,
+  FileSearch,
   HardDriveDownload,
   Lock,
   Plus,
   Printer,
   Puzzle,
   RefreshCw,
+  RotateCcw,
   Shield,
+  ShieldCheck,
   Sparkles,
   Users,
   Warehouse,
@@ -24,7 +28,15 @@ import {
   Modal,
   PageHeader,
 } from '../components/UiPrimitives';
-import { apiGet, apiPost, callKernelAction, resetSystemDatabase } from '../lib/api';
+import {
+  apiGet,
+  apiPost,
+  callKernelAction,
+  fetchAuditLogsApi,
+  resetSystemDatabase,
+  restoreBackupSafeApi,
+  verifyBackupDeepApi,
+} from '../lib/api';
 import {
   BACKUP_TYPE_AR,
   PROPOSAL_STATUS_AR,
@@ -47,7 +59,14 @@ import type {
 
 export { getActivePluginDependents };
 
-export type SettingsTabId = 'branches' | 'staff' | 'printing' | 'plugins' | 'pilot' | 'backups';
+export type SettingsTabId =
+  | 'branches'
+  | 'staff'
+  | 'printing'
+  | 'plugins'
+  | 'pilot'
+  | 'backups'
+  | 'audit';
 
 function normalizeSettingsTab(raw?: string): SettingsTabId {
   if (
@@ -56,7 +75,8 @@ function normalizeSettingsTab(raw?: string): SettingsTabId {
     raw === 'printing' ||
     raw === 'plugins' ||
     raw === 'pilot' ||
-    raw === 'backups'
+    raw === 'backups' ||
+    raw === 'audit'
   ) {
     return raw;
   }
@@ -147,12 +167,32 @@ export function SettingsPage(props: {
   const [rejectReason, setRejectReason] = useState<string>('مرفوض من المالك');
   const [proposalBusy, setProposalBusy] = useState<boolean>(false);
 
-  // Backups & Owner-PIN Reset
+  // Backups & Owner-PIN Reset / Verify / Safe Restore
   const [backups, setBackups] = useState<BackupLogRecord[]>([]);
   const [backupBusy, setBackupBusy] = useState<boolean>(false);
+  const [verifyingBackupId, setVerifyingBackupId] = useState<string | null>(null);
+  const [backupVerifications, setBackupVerifications] = useState<
+    Record<string, Awaited<ReturnType<typeof verifyBackupDeepApi>>>
+  >({});
+  const [restoreTargetBackup, setRestoreTargetBackup] = useState<BackupLogRecord | null>(null);
+  const [restoreOwnerPin, setRestoreOwnerPin] = useState<string>('');
+  const [restoreBusy, setRestoreBusy] = useState<boolean>(false);
   const [resetModalMode, setResetModalMode] = useState<'empty' | 'demo' | null>(null);
   const [resetOwnerPin, setResetOwnerPin] = useState<string>('');
   const [resetBusy, setResetBusy] = useState<boolean>(false);
+
+  // Phase 10: Read-Only Audit Log tab
+  const canViewAudit =
+    props.user.role_code === 'owner' ||
+    props.user.role_code === 'accountant' ||
+    props.user.role_code === 'manager';
+  const [auditEntries, setAuditEntries] = useState<
+    Awaited<ReturnType<typeof fetchAuditLogsApi>>['entries']
+  >([]);
+  const [auditTotal, setAuditTotal] = useState<number>(0);
+  const [auditLoading, setAuditLoading] = useState<boolean>(false);
+  const [auditActionFilter, setAuditActionFilter] = useState<string>('');
+  const [auditActorFilter, setAuditActorFilter] = useState<string>('');
 
   const activeBranchId = props.bootstrap.active_branch_id;
   const activeDeviceId =
@@ -174,6 +214,75 @@ export function SettingsPage(props: {
   useEffect(() => {
     void loadBackups();
   }, [activeBranchId]);
+
+  const loadAuditLogs = async (): Promise<void> => {
+    if (!canViewAudit) return;
+    setAuditLoading(true);
+    try {
+      const res = await fetchAuditLogsApi({
+        branchId: activeBranchId,
+        actionName: auditActionFilter.trim() || undefined,
+        actorType: auditActorFilter || undefined,
+        limit: 100,
+      });
+      setAuditEntries(res.entries);
+      setAuditTotal(res.total_count);
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'audit' && canViewAudit) {
+      void loadAuditLogs();
+    }
+  }, [tab, activeBranchId, auditActorFilter]);
+
+  const handleVerifyBackupDeep = async (backupId: string): Promise<void> => {
+    setVerifyingBackupId(backupId);
+    try {
+      const v = await verifyBackupDeepApi(backupId);
+      setBackupVerifications((prev) => ({ ...prev, [backupId]: v }));
+      props.notify(
+        'success',
+        tx(
+          `النسخة سليمة ومشفرة (${v.tableCount} جدول — فحص ${v.integrityCheck}).`,
+          `Backup verified (${v.tableCount} tables — ${v.integrityCheck}).`,
+        ),
+      );
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setVerifyingBackupId(null);
+    }
+  };
+
+  const handleSafeRestore = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!restoreTargetBackup || !restoreOwnerPin.trim()) return;
+    setRestoreBusy(true);
+    try {
+      const res = await restoreBackupSafeApi({
+        backupId: restoreTargetBackup.id,
+        ownerPin: restoreOwnerPin.trim(),
+      });
+      setRestoreTargetBackup(null);
+      setRestoreOwnerPin('');
+      props.onResetComplete(
+        null,
+        tx(
+          `تم استرجاع النسخة بنجاح بعد أخذ نسخة أمان (${res.safety_backup_id}). سجّل الدخول مجدداً.`,
+          `Backup restored safely after safety snapshot (${res.safety_backup_id}). Please sign in again.`,
+        ),
+      );
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setRestoreBusy(false);
+    }
+  };
 
   const handleCreateBranch = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
@@ -511,6 +620,15 @@ export function SettingsPage(props: {
             { id: 'plugins', label: t('settingsTabPlugins'), icon: <Puzzle className="h-3.5 w-3.5" /> },
             { id: 'pilot', label: t('routePilot'), icon: <Sparkles className="h-3.5 w-3.5" /> },
             { id: 'backups', label: t('settingsTabBackups'), icon: <Database className="h-3.5 w-3.5" /> },
+            ...(canViewAudit
+              ? [
+                  {
+                    id: 'audit' as const,
+                    label: tx('سجل الرقابة', 'Audit Log'),
+                    icon: <FileSearch className="h-3.5 w-3.5" />,
+                  },
+                ]
+              : []),
           ] as const
         ).map((tabItem) => (
           <Button
@@ -1088,31 +1206,79 @@ export function SettingsPage(props: {
                 <table className="w-full text-right text-xs">
                   <thead className="text-[var(--ink-secondary)]">
                     <tr>
-                      <th className="pb-2 font-semibold">التاريخ</th>
-                      <th className="pb-2 font-semibold">النوع</th>
-                      <th className="pb-2 font-semibold">المسار</th>
-                      <th className="pb-2 font-semibold">التشفير</th>
+                      <th className="pb-2 font-semibold">{tx('التاريخ', 'Date')}</th>
+                      <th className="pb-2 font-semibold">{tx('النوع', 'Type')}</th>
+                      <th className="pb-2 font-semibold">{tx('المسار', 'Path')}</th>
+                      <th className="pb-2 font-semibold">{tx('التشفير والفحص', 'Encryption & Verify')}</th>
+                      <th className="pb-2 font-semibold">{tx('الإجراء', 'Action')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--outline-subtle)]">
-                    {backups.map((b) => (
-                      <tr key={b.id}>
-                        <td className="py-2 text-[var(--ink-secondary)]">
-                          {formatDateTime(b.created_at)}
-                        </td>
-                        <td className="py-2 font-semibold text-[var(--ink-primary)]">
-                          {BACKUP_TYPE_AR[b.backup_type] ?? b.backup_type}
-                        </td>
-                        <td className="py-2 text-[11px] text-[var(--ink-muted)] tabular-nums" dir="ltr">
-                          {b.file_path}
-                        </td>
-                        <td className="py-2">
-                          <Badge tone={b.encryption_verified === 1 ? 'success' : 'warning'}>
-                            {b.encryption_verified === 1 ? 'AES-256 محقق' : 'غير متحقق'}
-                          </Badge>
-                        </td>
-                      </tr>
-                    ))}
+                    {backups.map((b) => {
+                      const ver = backupVerifications[b.id];
+                      return (
+                        <tr key={b.id}>
+                          <td className="py-2 text-[var(--ink-secondary)]">
+                            {formatDateTime(b.created_at)}
+                          </td>
+                          <td className="py-2 font-semibold text-[var(--ink-primary)]">
+                            {BACKUP_TYPE_AR[b.backup_type] ?? b.backup_type}
+                          </td>
+                          <td className="py-2 text-[11px] text-[var(--ink-muted)] tabular-nums" dir="ltr">
+                            {b.file_path}
+                          </td>
+                          <td className="py-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge tone={b.encryption_verified === 1 ? 'success' : 'warning'}>
+                                {b.encryption_verified === 1 ? 'AES-256 محقق' : 'غير متحقق'}
+                              </Badge>
+                              {ver ? (
+                                <Badge
+                                  tone={
+                                    ver.checksumValid && ver.integrityCheck === 'ok'
+                                      ? 'success'
+                                      : 'danger'
+                                  }
+                                >
+                                  <CheckCircle2 className="mr-1 inline h-3 w-3" aria-hidden="true" />
+                                  {ver.integrityCheck === 'ok'
+                                    ? tx(`سليم (${ver.tableCount})`, `OK (${ver.tableCount})`)
+                                    : tx('تالف', 'Corrupt')}
+                                </Badge>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className="py-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                loading={verifyingBackupId === b.id}
+                                onClick={() => void handleVerifyBackupDeep(b.id)}
+                                icon={<ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />}
+                              >
+                                {tx('فحص النسخة', 'Verify')}
+                              </Button>
+                              {props.user.role_code === 'owner' ? (
+                                <Button
+                                  type="button"
+                                  variant="primary"
+                                  size="sm"
+                                  onClick={() => {
+                                    setRestoreOwnerPin('');
+                                    setRestoreTargetBackup(b);
+                                  }}
+                                  icon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
+                                >
+                                  {tx('استرجاع النسخة', 'Restore')}
+                                </Button>
+                              ) : null}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1159,6 +1325,99 @@ export function SettingsPage(props: {
                 </Button>
               </div>
             </div>
+          </Card>
+        </div>
+      ) : null}
+
+      {tab === 'audit' && canViewAudit ? (
+        <div className="space-y-4">
+          <Card className="p-5">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                  {tx('سجل الرقابة والمراجعة (للقراءة فقط)', 'Read-Only Audit Trail')}
+                </h3>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  {tx(
+                    `إجمالي السجلات المطابقة: ${auditTotal}`,
+                    `Matching audit records: ${auditTotal}`,
+                  )}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <input
+                  type="text"
+                  value={auditActionFilter}
+                  onChange={(e) => setAuditActionFilter(e.target.value)}
+                  placeholder={tx('تصفية باسم الإجراء...', 'Filter action...')}
+                  className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+                />
+                <select
+                  value={auditActorFilter}
+                  onChange={(e) => setAuditActorFilter(e.target.value)}
+                  className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 font-semibold"
+                >
+                  <option value="">{tx('كل المنفذين', 'All Actors')}</option>
+                  <option value="user">{tx('مستخدم', 'User')}</option>
+                  <option value="agent">{tx('الوكيل الذكي', 'Agent')}</option>
+                  <option value="system">{tx('النظام', 'System')}</option>
+                </select>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  loading={auditLoading}
+                  onClick={() => void loadAuditLogs()}
+                  icon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+                >
+                  {t('refresh')}
+                </Button>
+              </div>
+            </div>
+
+            {auditEntries.length === 0 ? (
+              <p className="text-xs text-[var(--ink-muted)]">
+                {tx('لا توجد سجلات رقابة مطابقة.', 'No matching audit entries found.')}
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-right text-xs">
+                  <thead className="border-b border-[var(--outline-subtle)] text-[var(--ink-secondary)]">
+                    <tr>
+                      <th className="pb-2 font-semibold">{tx('الوقت', 'Time')}</th>
+                      <th className="pb-2 font-semibold">{tx('المنفذ', 'Actor')}</th>
+                      <th className="pb-2 font-semibold">{tx('الإجراء', 'Action')}</th>
+                      <th className="pb-2 font-semibold">{tx('المستند', 'Entity')}</th>
+                      <th className="pb-2 font-semibold">{tx('السبب / الاعتماد', 'Reason')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--outline-subtle)]">
+                    {auditEntries.map((entry) => (
+                      <tr key={entry.id}>
+                        <td className="py-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
+                          {formatDateTime(entry.timestamp)}
+                        </td>
+                        <td className="py-2">
+                          <Badge tone={entry.actor_type === 'agent' ? 'info' : 'neutral'}>
+                            {entry.actor_type} {entry.actor_id ? `· ${entry.actor_id}` : ''}
+                          </Badge>
+                        </td>
+                        <td className="py-2 font-mono text-[11px] font-bold text-[var(--ink-primary)]">
+                          {entry.action_name}
+                        </td>
+                        <td className="py-2 text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                          {entry.entity_type}:{entry.entity_id}
+                        </td>
+                        <td className="py-2 text-[11px] text-[var(--ink-muted)]">
+                          {entry.reason ?? '—'}
+                          {entry.override_by_user_id ? ` (PIN: ${entry.override_by_user_id})` : ''}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </Card>
         </div>
       ) : null}
@@ -1790,6 +2049,82 @@ export function SettingsPage(props: {
           </div>
         </form>
       </Drawer>
+
+      {/* Safe Restore Backup Owner-PIN Confirmation Modal */}
+      <Modal
+        open={restoreTargetBackup !== null}
+        title={tx('استرجاع نسخة احتياطية مشفرة', 'Safe Backup Restore')}
+        onClose={() => setRestoreTargetBackup(null)}
+      >
+        {restoreTargetBackup ? (
+          <form onSubmit={(e) => void handleSafeRestore(e)} className="space-y-4 text-xs">
+            <div className="rounded-[var(--radius-card)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 text-[var(--tone-warning-ink)]">
+              <div className="font-bold">
+                {tx(
+                  'تحذير أمني وتشغيلي مهم:',
+                  'Critical Security & Operational Notice:',
+                )}
+              </div>
+              <ul className="mt-1 list-disc pr-4 space-y-1">
+                <li>
+                  {tx(
+                    'يُمنع الاسترجاع إذا كانت هناك أي وردية مفتوحة.',
+                    'Restore is blocked if any shift is currently open.',
+                  )}
+                </li>
+                <li>
+                  {tx(
+                    'سيتم أخذ نسخة أمان تلقائية للبيانات الحالية قبل الاستبدال.',
+                    'An automatic safety snapshot is taken before database replacement.',
+                  )}
+                </li>
+                <li>
+                  {tx(
+                    'سيتم تسجيل خروج جميع الجلسات النشطة فوراً بعد الاسترجاع.',
+                    'All active user sessions will be logged out immediately after restore.',
+                  )}
+                </li>
+              </ul>
+            </div>
+            <div className="rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-2.5 text-[11px]" dir="ltr">
+              {restoreTargetBackup.file_path}
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('أدخل PIN المالك للتأكيد', 'Enter Owner PIN to Confirm')}
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                value={restoreOwnerPin}
+                onChange={(e) => setRestoreOwnerPin(e.target.value)}
+                placeholder="••••"
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-center text-lg font-bold tracking-[0.35em]"
+                required
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setRestoreTargetBackup(null)}
+              >
+                {t('cancel')}
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                loading={restoreBusy}
+                icon={<Lock className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                {tx('تأكيد الاسترجاع', 'Confirm Restore')}
+              </Button>
+            </div>
+          </form>
+        ) : null}
+      </Modal>
     </div>
   );
 }

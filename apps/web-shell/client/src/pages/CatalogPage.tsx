@@ -1,17 +1,23 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Ban,
+  ChefHat,
   CheckCircle2,
   Edit3,
   FolderPlus,
+  Link2,
   Package,
   Plus,
+  RefreshCw,
+  Sliders,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
 import {
   Badge,
   Button,
+  Card,
   DataTable,
   Drawer,
   EmptyState,
@@ -20,7 +26,12 @@ import {
   PageHeader,
   type DataTableColumn,
 } from '../components/UiPrimitives';
-import { apiPost, apiPut, callKernelAction } from '../lib/api';
+import {
+  apiPost,
+  apiPut,
+  callKernelAction,
+  fetchRecipesAndModifiersApi,
+} from '../lib/api';
 import {
   ITEM_TYPE_AR,
   PREP_STATION_AR,
@@ -41,8 +52,34 @@ export function CatalogPage(props: {
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
   const { t, tx } = useI18n();
+  const [catalogTab, setCatalogTab] = useState<'items' | 'recipes'>('items');
   const [search, setSearch] = useState<string>('');
   const [catFilter, setCatFilter] = useState<string>('all');
+
+  // Phase 10: Recipes & Modifiers Hub
+  const [recipesData, setRecipesData] = useState<
+    Awaited<ReturnType<typeof fetchRecipesAndModifiersApi>> | null
+  >(null);
+  const [recipesLoading, setRecipesLoading] = useState<boolean>(false);
+  const [recipeParentId, setRecipeParentId] = useState<string>('');
+  const [recipeVariantKey, setRecipeVariantKey] = useState<string>('BASE');
+  const [recipeNotes, setRecipeNotes] = useState<string>('');
+  const [recipeDraftLines, setRecipeDraftLines] = useState<
+    Array<{ ingredient_item_id: string; quantity_base_units: string; yield_factor_bps: string }>
+  >([{ ingredient_item_id: '', quantity_base_units: '1', yield_factor_bps: '10000' }]);
+  const [recipeBusy, setRecipeBusy] = useState<boolean>(false);
+
+  const [modGroupName, setModGroupName] = useState<string>('');
+  const [modMinSelect, setModMinSelect] = useState<string>('0');
+  const [modMaxSelect, setModMaxSelect] = useState<string>('2');
+  const [modOptionName, setModOptionName] = useState<string>('');
+  const [modOptionBehavior, setModOptionBehavior] = useState<'add' | 'free_note' | 'exclude'>('add');
+  const [modOptionPriceEgp, setModOptionPriceEgp] = useState<string>('0');
+  const [modBusy, setModBusy] = useState<boolean>(false);
+
+  const [attachGroupId, setAttachGroupId] = useState<string>('');
+  const [attachItemId, setAttachItemId] = useState<string>('');
+  const [attachBusy, setAttachBusy] = useState<boolean>(false);
 
   // New Category Modal
   const [catModalOpen, setCatModalOpen] = useState<boolean>(false);
@@ -81,6 +118,136 @@ export function CatalogPage(props: {
     props.bootstrap.devices.find((d) => d.branch_id === activeBranchId)?.id ??
     props.bootstrap.devices[0]?.id ??
     'device_srv_br1';
+
+  const loadRecipesAndModifiers = async (): Promise<void> => {
+    setRecipesLoading(true);
+    try {
+      const data = await fetchRecipesAndModifiersApi(activeBranchId);
+      setRecipesData(data);
+      if (!recipeParentId && data.recipe_parent_items[0]) {
+        setRecipeParentId(data.recipe_parent_items[0].id);
+      }
+      if (data.ingredient_items[0]) {
+        setRecipeDraftLines((prev) =>
+          prev.map((l) =>
+            l.ingredient_item_id ? l : { ...l, ingredient_item_id: data.ingredient_items[0]!.id },
+          ),
+        );
+      }
+      if (!attachGroupId && data.modifier_groups[0]) {
+        setAttachGroupId(data.modifier_groups[0].id);
+      }
+      if (!attachItemId && props.bootstrap.stock_matrix.items[0]) {
+        setAttachItemId(props.bootstrap.stock_matrix.items[0].item_id);
+      }
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setRecipesLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (catalogTab === 'recipes') {
+      void loadRecipesAndModifiers();
+    }
+  }, [catalogTab, activeBranchId]);
+
+  const handleSaveRecipe = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    const validLines = recipeDraftLines.filter(
+      (l) => l.ingredient_item_id && Number.parseInt(l.quantity_base_units, 10) > 0,
+    );
+    if (!recipeParentId || validLines.length === 0) {
+      props.notify('error', tx('اختر الصنف والمكونات أولاً.', 'Select parent item and ingredients.'));
+      return;
+    }
+    setRecipeBusy(true);
+    try {
+      await callKernelAction({
+        action: 'inventory.recipe.set',
+        payload: {
+          parent_item_id: recipeParentId,
+          variant_key: recipeVariantKey.trim() || 'BASE',
+          notes: recipeNotes.trim() || undefined,
+          lines: validLines.map((l) => ({
+            ingredient_item_id: l.ingredient_item_id,
+            quantity_base_units: Math.max(1, Number.parseInt(l.quantity_base_units, 10) || 1),
+            yield_factor_bps: Math.min(
+              10000,
+              Math.max(100, Number.parseInt(l.yield_factor_bps, 10) || 10000),
+            ),
+          })),
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setRecipeNotes('');
+      props.notify('success', tx('تم حفظ الوصفة وتحديث التكلفة.', 'Recipe saved and costed.'));
+      await Promise.all([loadRecipesAndModifiers(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setRecipeBusy(false);
+    }
+  };
+
+  const handleCreateModifierGroup = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!modGroupName.trim() || !modOptionName.trim()) return;
+    setModBusy(true);
+    try {
+      await callKernelAction({
+        action: 'inventory.modifierGroup.create',
+        payload: {
+          name: modGroupName.trim(),
+          min_select: Math.max(0, Number.parseInt(modMinSelect, 10) || 0),
+          max_select: Math.max(1, Number.parseInt(modMaxSelect, 10) || 1),
+          modifiers: [
+            {
+              name: modOptionName.trim(),
+              modifier_behavior: modOptionBehavior,
+              price_piasters: parseEgpToPiasters(modOptionPriceEgp),
+            },
+          ],
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setModGroupName('');
+      setModOptionName('');
+      setModOptionPriceEgp('0');
+      props.notify('success', tx('تم إنشاء مجموعة الإضافات.', 'Modifier group created.'));
+      await Promise.all([loadRecipesAndModifiers(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setModBusy(false);
+    }
+  };
+
+  const handleAttachModifierGroup = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!attachGroupId || !attachItemId) return;
+    setAttachBusy(true);
+    try {
+      await callKernelAction({
+        action: 'inventory.modifier.attachToItem',
+        payload: {
+          group_id: attachGroupId,
+          item_id: attachItemId,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      props.notify('success', tx('تم ربط الإضافة بالصنف.', 'Modifier attached to item.'));
+      await Promise.all([loadRecipesAndModifiers(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setAttachBusy(false);
+    }
+  };
 
   const openCreateDrawer = (): void => {
     setEditingItem(null);
@@ -412,49 +579,452 @@ export function CatalogPage(props: {
         }
       />
 
-      <FilterBar
-        search={search}
-        onSearchChange={setSearch}
-        searchPlaceholder="بحث بالاسم أو SKU أو الباركود..."
-        activeChip={catFilter}
-        onChipChange={setCatFilter}
-        hasActiveFilters={catFilter !== 'all'}
-        onReset={() => {
-          setSearch('');
-          setCatFilter('all');
-        }}
-        chips={[
-          { id: 'all', label: 'كل التصنيفات', count: props.bootstrap.stock_matrix.items.length },
-          ...props.bootstrap.categories.map((cat) => ({
-            id: cat.id,
-            label: cat.name,
-          })),
-        ]}
-      />
+      <div className="flex flex-wrap gap-2 border-b border-[var(--outline-subtle)] pb-3">
+        <Button
+          type="button"
+          variant={catalogTab === 'items' ? 'primary' : 'secondary'}
+          size="sm"
+          onClick={() => setCatalogTab('items')}
+          icon={<Package className="h-4 w-4" aria-hidden="true" />}
+        >
+          {tx('المنتجات والأسعار', 'Items & Pricing')}
+        </Button>
+        <Button
+          type="button"
+          variant={catalogTab === 'recipes' ? 'primary' : 'secondary'}
+          size="sm"
+          onClick={() => setCatalogTab('recipes')}
+          icon={<ChefHat className="h-4 w-4" aria-hidden="true" />}
+        >
+          {tx('الوصفات والإضافات', 'Recipes & Modifiers')}
+        </Button>
+      </div>
 
-      <DataTable
-        columns={columns}
-        rows={filteredItems}
-        getRowKey={(i) => i.item_id}
-        caption="دليل المنتجات والأسعار"
-        emptyState={
-          <EmptyState
-            icon={<Package className="h-6 w-6" />}
-            title="لا توجد منتجات مسجّلة حتى الآن"
-            description="ابدأ بإضافة أول منتج في نشاطك (ملابس، إكسسوارات، أو مشروبات ومأكولات) ليظهر في الكاشير والمخزن فوراً."
-            action={
-              <Button
-                type="button"
-                variant="primary"
-                onClick={openCreateDrawer}
-                icon={<Plus className="h-4 w-4" aria-hidden="true" />}
-              >
-                إضافة أول منتج
-              </Button>
+      {catalogTab === 'items' ? (
+        <>
+          <FilterBar
+            search={search}
+            onSearchChange={setSearch}
+            searchPlaceholder="بحث بالاسم أو SKU أو الباركود..."
+            activeChip={catFilter}
+            onChipChange={setCatFilter}
+            hasActiveFilters={catFilter !== 'all'}
+            onReset={() => {
+              setSearch('');
+              setCatFilter('all');
+            }}
+            chips={[
+              { id: 'all', label: 'كل التصنيفات', count: props.bootstrap.stock_matrix.items.length },
+              ...props.bootstrap.categories.map((cat) => ({
+                id: cat.id,
+                label: cat.name,
+              })),
+            ]}
+          />
+
+          <DataTable
+            columns={columns}
+            rows={filteredItems}
+            getRowKey={(i) => i.item_id}
+            caption="دليل المنتجات والأسعار"
+            emptyState={
+              <EmptyState
+                icon={<Package className="h-6 w-6" />}
+                title="لا توجد منتجات مسجّلة حتى الآن"
+                description="ابدأ بإضافة أول منتج في نشاطك (ملابس، إكسسوارات، أو مشروبات ومأكولات) ليظهر في الكاشير والمخزن فوراً."
+                action={
+                  <Button
+                    type="button"
+                    variant="primary"
+                    onClick={openCreateDrawer}
+                    icon={<Plus className="h-4 w-4" aria-hidden="true" />}
+                  >
+                    إضافة أول منتج
+                  </Button>
+                }
+              />
             }
           />
-        }
-      />
+        </>
+      ) : (
+        <div className="space-y-6">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+              {tx('تكلفة الوصفات والإضافات', 'Recipe Costing & Modifiers')}
+            </h3>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={recipesLoading}
+              onClick={() => void loadRecipesAndModifiers()}
+              icon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              {tx('تحديث البيانات', 'Refresh Data')}
+            </Button>
+          </div>
+
+          <div className="grid gap-6 xl:grid-cols-2">
+            {/* Recipe BOM Builder & Cost Margin Table */}
+            <Card className="space-y-4 p-5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-sm font-bold text-[var(--ink-primary)]">
+                    {tx('تركيب وصفة جديدة', 'Configure Recipe BOM')}
+                  </h4>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    {tx('احتساب تلقائي لتكلفة الخامات وهامش الربح بالمليم', 'Automatic live food-cost and gross margin tracking')}
+                  </p>
+                </div>
+                <ChefHat className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  void handleSaveRecipe(e);
+                }}
+                className="space-y-3 text-xs"
+              >
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                      {tx('الصنف النهائي', 'Finished Item')}
+                    </label>
+                    <select
+                      value={recipeParentId}
+                      onChange={(e) => setRecipeParentId(e.target.value)}
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-semibold"
+                    >
+                      {(recipesData?.recipe_parent_items ?? []).map((it) => (
+                        <option key={it.id} value={it.id}>
+                          {it.name} ({formatEgp(it.sale_price_piasters)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                      {tx('الحجم / النسخة', 'Variant Key')}
+                    </label>
+                    <input
+                      type="text"
+                      value={recipeVariantKey}
+                      onChange={(e) => setRecipeVariantKey(e.target.value)}
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {recipeDraftLines.map((line, idx) => (
+                    <div
+                      key={idx}
+                      className="grid gap-2 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-2 sm:grid-cols-12"
+                    >
+                      <select
+                        value={line.ingredient_item_id}
+                        onChange={(e) =>
+                          setRecipeDraftLines((prev) =>
+                            prev.map((r, rIdx) =>
+                              rIdx === idx ? { ...r, ingredient_item_id: e.target.value } : r,
+                            ),
+                          )
+                        }
+                        className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 font-semibold sm:col-span-5"
+                      >
+                        {(recipesData?.ingredient_items ?? []).map((ing) => (
+                          <option key={ing.id} value={ing.id}>
+                            {ing.name} ({UNIT_AR[ing.base_unit] ?? ing.base_unit})
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={line.quantity_base_units}
+                        onChange={(e) =>
+                          setRecipeDraftLines((prev) =>
+                            prev.map((r, rIdx) =>
+                              rIdx === idx ? { ...r, quantity_base_units: e.target.value } : r,
+                            ),
+                          )
+                        }
+                        placeholder={tx('الكمية', 'Qty')}
+                        className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 tabular-nums sm:col-span-3"
+                      />
+                      <input
+                        type="number"
+                        min="100"
+                        max="10000"
+                        step="100"
+                        value={line.yield_factor_bps}
+                        onChange={(e) =>
+                          setRecipeDraftLines((prev) =>
+                            prev.map((r, rIdx) =>
+                              rIdx === idx ? { ...r, yield_factor_bps: e.target.value } : r,
+                            ),
+                          )
+                        }
+                        placeholder="10000"
+                        title={tx('معامل الصافي (10000 = 100%)', 'Yield factor bps (10000 = 100%)')}
+                        className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 tabular-nums sm:col-span-3"
+                      />
+                      <button
+                        type="button"
+                        disabled={recipeDraftLines.length <= 1}
+                        onClick={() =>
+                          setRecipeDraftLines((prev) => prev.filter((_, rIdx) => rIdx !== idx))
+                        }
+                        className="inline-flex items-center justify-center rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] p-1.5 text-[var(--ink-muted)] hover:text-[var(--tone-danger-ink)] disabled:opacity-40 sm:col-span-1"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() =>
+                      setRecipeDraftLines((prev) => [
+                        ...prev,
+                        {
+                          ingredient_item_id: recipesData?.ingredient_items[0]?.id ?? '',
+                          quantity_base_units: '1',
+                          yield_factor_bps: '10000',
+                        },
+                      ])
+                    }
+                    icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+                  >
+                    {tx('إضافة خامة', 'Add Line')}
+                  </Button>
+                  <Button type="submit" variant="primary" size="sm" loading={recipeBusy}>
+                    {tx('حفظ الوصفة', 'Save Recipe')}
+                  </Button>
+                </div>
+              </form>
+
+              <div className="space-y-2 border-t border-[var(--outline-subtle)] pt-3">
+                {(recipesData?.recipes ?? []).map((rec) => (
+                  <div
+                    key={rec.recipe_id}
+                    className="rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-[var(--ink-primary)]">
+                          {rec.parent_item_name}
+                        </span>{' '}
+                        <Badge tone="neutral">{rec.variant_key}</Badge>
+                      </div>
+                      <div className="flex items-center gap-2 tabular-nums">
+                        <span className="text-[var(--ink-secondary)]">
+                          {tx('التكلفة', 'Cost')}: {formatEgp(rec.food_cost_piasters)}
+                        </span>
+                        <Badge tone={rec.gross_margin_bps >= 3000 ? 'success' : 'warning'}>
+                          {tx('هامش', 'Margin')}: {(rec.gross_margin_bps / 100).toFixed(1)}%
+                        </Badge>
+                      </div>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] text-[var(--ink-muted)]">
+                      {rec.lines.map((l) => (
+                        <span
+                          key={l.id}
+                          className="rounded bg-[var(--surface-base)] px-2 py-0.5 border border-[var(--outline-subtle)]"
+                        >
+                          {l.ingredient_name}: {l.quantity_base_units} {UNIT_AR[l.base_unit] ?? l.base_unit}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+
+            {/* Modifier Groups & Attach to Item */}
+            <Card className="space-y-4 p-5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="text-sm font-bold text-[var(--ink-primary)]">
+                    {tx('مجموعات الإضافات والخيارات', 'Modifier Groups & Options')}
+                  </h4>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    {tx('إضافات مدفوعة أو ملاحظات مجانية مرتبطة بأصناف الكاشير', 'Paid add-ons and preparation notes attached to items')}
+                  </p>
+                </div>
+                <Sliders className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  void handleCreateModifierGroup(e);
+                }}
+                className="space-y-3 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3 text-xs"
+              >
+                <div className="grid gap-2.5 sm:grid-cols-3">
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                      {tx('اسم المجموعة', 'Group Name')}
+                    </label>
+                    <input
+                      type="text"
+                      value={modGroupName}
+                      onChange={(e) => setModGroupName(e.target.value)}
+                      placeholder={tx('مثال: إضافات الجبنة', 'e.g. Cheese Add-ons')}
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+                      required
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div>
+                      <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                        {tx('حد أدنى', 'Min')}
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={modMinSelect}
+                        onChange={(e) => setModMinSelect(e.target.value)}
+                        className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                        {tx('حد أقصى', 'Max')}
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={modMaxSelect}
+                        onChange={(e) => setModMaxSelect(e.target.value)}
+                        className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1"
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-3">
+                  <input
+                    type="text"
+                    value={modOptionName}
+                    onChange={(e) => setModOptionName(e.target.value)}
+                    placeholder={tx('أول خيار (مثال: دبل جبنة)', 'First option name')}
+                    className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+                    required
+                  />
+                  <select
+                    value={modOptionBehavior}
+                    onChange={(e) =>
+                      setModOptionBehavior(e.target.value as 'add' | 'free_note' | 'exclude')
+                    }
+                    className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 font-semibold"
+                  >
+                    <option value="add">{tx('إضافة بسعر', 'Paid Add-on')}</option>
+                    <option value="free_note">{tx('ملاحظة تحضير', 'Prep Note')}</option>
+                    <option value="exclude">{tx('بدون مكون', 'Exclude')}</option>
+                  </select>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={modOptionPriceEgp}
+                    onChange={(e) => setModOptionPriceEgp(e.target.value)}
+                    placeholder={tx('السعر (ج.م)', 'Price (EGP)')}
+                    className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 tabular-nums"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <Button type="submit" variant="primary" size="sm" loading={modBusy}>
+                    {tx('إضافة مجموعة', 'Create Group')}
+                  </Button>
+                </div>
+              </form>
+
+              <form
+                onSubmit={(e) => {
+                  void handleAttachModifierGroup(e);
+                }}
+                className="flex flex-wrap items-end gap-2 text-xs"
+              >
+                <div className="flex-1 min-w-[140px]">
+                  <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                    {tx('المجموعة', 'Modifier Group')}
+                  </label>
+                  <select
+                    value={attachGroupId}
+                    onChange={(e) => setAttachGroupId(e.target.value)}
+                    className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 font-semibold"
+                  >
+                    {(recipesData?.modifier_groups ?? []).map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex-1 min-w-[140px]">
+                  <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                    {tx('ربط بصنف', 'Target Item')}
+                  </label>
+                  <select
+                    value={attachItemId}
+                    onChange={(e) => setAttachItemId(e.target.value)}
+                    className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 font-semibold"
+                  >
+                    {props.bootstrap.stock_matrix.items.map((it) => (
+                      <option key={it.item_id} value={it.item_id}>
+                        {it.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  size="sm"
+                  loading={attachBusy}
+                  icon={<Link2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                >
+                  {tx('ربط بالصنف', 'Attach Item')}
+                </Button>
+              </form>
+
+              <div className="space-y-2 border-t border-[var(--outline-subtle)] pt-3">
+                {(recipesData?.modifier_groups ?? []).map((grp) => (
+                  <div
+                    key={grp.id}
+                    className="rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[var(--ink-primary)]">{grp.name}</span>
+                      <Badge tone="neutral">
+                        {grp.min_select}..{grp.max_select}
+                      </Badge>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px]">
+                      {grp.modifiers.map((m) => (
+                        <Badge key={m.id} tone="info">
+                          {m.name} {m.price_piasters > 0 ? `+${formatEgp(m.price_piasters)}` : ''}
+                        </Badge>
+                      ))}
+                    </div>
+                    {grp.linked_items.length > 0 ? (
+                      <div className="mt-1.5 text-[11px] text-[var(--ink-muted)]">
+                        {tx('مرتبط بـ', 'Linked')}:{' '}
+                        {grp.linked_items.map((li) => li.item_name).join('، ')}
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </Card>
+          </div>
+        </div>
+      )}
 
       {/* Slide-Over Create/Edit Item Drawer */}
       <Drawer

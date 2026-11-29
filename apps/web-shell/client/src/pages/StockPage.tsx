@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   ArrowLeftRight,
+  Barcode,
   Boxes,
   CheckCircle2,
   ClipboardCheck,
+  Eye,
   Plus,
   Trash2,
   Truck,
 } from 'lucide-react';
+import { LedgerPreviewModal } from '../components/LedgerPreviewModal';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
 import {
   ActivityTimeline,
@@ -22,7 +26,14 @@ import {
   StatCard,
   type DataTableColumn,
 } from '../components/UiPrimitives';
-import { callKernelAction, fetchDocumentContext, mapDocumentTimelineToEntries } from '../lib/api';
+import {
+  callKernelAction,
+  checkDuplicateStockGuardApi,
+  fetchDocumentContext,
+  mapDocumentTimelineToEntries,
+  previewLedgerActionApi,
+  type LedgerPreviewResultDto,
+} from '../lib/api';
 import {
   TRANSFER_STATUS_AR,
   formatDateTime,
@@ -91,6 +102,33 @@ export function StockPage(props: {
   const [reconcilePinOpen, setReconcilePinOpen] = useState<boolean>(false);
   const [reconcileBusy, setReconcileBusy] = useState<boolean>(false);
 
+  // Phase 10: Barcode Scan Mode, Duplicate Transfer Guard, Ledger Preview
+  const [scanInput, setScanInput] = useState<string>('');
+  const [lastScannedLabel, setLastScannedLabel] = useState<string | null>(null);
+  const [dupTransferWarnings, setDupTransferWarnings] = useState<string[]>([]);
+  const [previewOpen, setPreviewOpen] = useState<boolean>(false);
+  const [previewResult, setPreviewResult] = useState<LedgerPreviewResultDto | null>(null);
+  const [previewBusy, setPreviewBusy] = useState<boolean>(false);
+
+  const playScanBeep = (ok: boolean): void => {
+    try {
+      const AudioCtx = window.AudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = ok ? 'sine' : 'sawtooth';
+      osc.frequency.value = ok ? 920 : 280;
+      gain.gain.value = 0.08;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + (ok ? 0.09 : 0.18));
+    } catch {
+      // Headless or audio-restricted browser environments
+    }
+  };
+
   const activeBranchId = props.bootstrap.active_branch_id;
   const activeDeviceId =
     props.bootstrap.devices.find((d) => d.branch_id === activeBranchId)?.id ??
@@ -128,6 +166,79 @@ export function StockPage(props: {
     if (syncRoute) {
       props.onSelectRecord?.(trf.transfer_id, `تحويل #${trf.transfer_id.slice(-6)}`);
     }
+  };
+
+  useEffect(() => {
+    if (!dispatchOpen || !fromWhId || !toWhId || fromWhId === toWhId) {
+      setDupTransferWarnings([]);
+      return;
+    }
+    let cancelled = false;
+    const itemIds = dispatchLines.map((l) => l.itemId).filter(Boolean);
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const check = await checkDuplicateStockGuardApi({
+            check_type: 'transfer',
+            from_warehouse_id: fromWhId,
+            to_warehouse_id: toWhId,
+            item_ids: itemIds,
+          });
+          if (!cancelled) {
+            setDupTransferWarnings(check.has_duplicate ? check.warnings : []);
+          }
+        } catch {
+          if (!cancelled) setDupTransferWarnings([]);
+        }
+      })();
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [dispatchOpen, fromWhId, toWhId, dispatchLines]);
+
+  const handlePreviewLedger = async (
+    targetAction: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> => {
+    setPreviewBusy(true);
+    try {
+      const preview = await previewLedgerActionApi({
+        targetAction,
+        payload,
+        branchId: activeBranchId,
+      });
+      setPreviewResult(preview);
+      setPreviewOpen(true);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
+
+  const handleScanReconcileBarcode = (rawCode: string): void => {
+    const code = rawCode.trim().toLowerCase();
+    if (!code) return;
+    const matched = matrix.items.find(
+      (it) => (it.barcode ?? '').toLowerCase() === code || it.sku.toLowerCase() === code,
+    );
+    if (!matched) {
+      playScanBeep(false);
+      props.notify('error', tx(`كود غير مسجل: ${rawCode}`, `Unregistered code: ${rawCode}`));
+      return;
+    }
+    setCountedQuantities((prev) => {
+      const sysQty =
+        matched.by_warehouse.find((c) => c.warehouse_id === reconcileWhId)?.on_hand_base_units ??
+        0;
+      const current = prev[matched.item_id] ?? sysQty;
+      return { ...prev, [matched.item_id]: current + 1 };
+    });
+    setLastScannedLabel(matched.name);
+    setScanInput('');
+    playScanBeep(true);
   };
 
   useEffect(() => {
@@ -264,6 +375,8 @@ export function StockPage(props: {
       counts[item.item_id] = cell?.on_hand_base_units ?? 0;
     }
     setCountedQuantities(counts);
+    setScanInput('');
+    setLastScannedLabel(null);
     setReconcileOpen(true);
   };
 
@@ -692,9 +805,43 @@ export function StockPage(props: {
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          {dupTransferWarnings.length > 0 ? (
+            <div className="flex items-start gap-2 rounded-[var(--radius-card)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 text-xs font-semibold text-[var(--tone-warning-ink)]">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <div>
+                <div>
+                  {tx(
+                    'تنبيه: يوجد تحويل مخزني نشط بالفعل بالطريق لنفس المسار والأصناف!',
+                    'Warning: an active in-transit transfer already exists on this route.',
+                  )}
+                </div>
+                <div className="mt-0.5 text-[11px] opacity-80">{dupTransferWarnings.join(' • ')}</div>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" size="sm" onClick={() => setDispatchOpen(false)}>
-              إلغاء
+              {tx('إلغاء', 'Cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={previewBusy || fromWhId === toWhId || dispatchLines.every((l) => !l.itemId)}
+              onClick={() =>
+                void handlePreviewLedger('inventory.transfer.dispatch', {
+                  from_warehouse_id: fromWhId,
+                  to_warehouse_id: toWhId,
+                  items: dispatchLines
+                    .filter((l) => l.itemId && l.qty > 0)
+                    .map((l) => ({ item_id: l.itemId, quantity_base_units: l.qty })),
+                  notes: dispatchNotes.trim() || undefined,
+                })
+              }
+              icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              {tx('معاينة القيد', 'Preview Ledger')}
             </Button>
             <Button
               type="submit"
@@ -703,7 +850,7 @@ export function StockPage(props: {
               disabled={dispatchBusy || fromWhId === toWhId}
               loading={dispatchBusy}
             >
-              {dispatchBusy ? 'جاري الإرسال...' : 'صرف وإرسال التحويل'}
+              {dispatchBusy ? tx('جاري الإرسال...', 'Sending...') : tx('إرسال التحويل', 'Dispatch Transfer')}
             </Button>
           </div>
         </form>
@@ -800,7 +947,7 @@ export function StockPage(props: {
                       className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
                     />
                   </div>
-                  <div className="flex justify-end gap-2 pt-2">
+                  <div className="flex flex-wrap justify-end gap-2 pt-2">
                     <Button
                       type="button"
                       variant="secondary"
@@ -810,7 +957,27 @@ export function StockPage(props: {
                         props.onSelectRecord?.(undefined);
                       }}
                     >
-                      إلغاء
+                      {tx('إلغاء', 'Cancel')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={previewBusy}
+                      onClick={() =>
+                        void handlePreviewLedger('inventory.transfer.confirmReceive', {
+                          transfer_id: receiveTransfer.transfer_id,
+                          received_items: receiveTransfer.items.map((l) => ({
+                            item_id: l.item_id,
+                            received_quantity_base_units:
+                              receivedMap[l.item_id] ?? l.dispatched_quantity_base_units,
+                          })),
+                          notes: receiveNotes.trim() || undefined,
+                        })
+                      }
+                      icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+                    >
+                      {tx('معاينة القيد', 'Preview Ledger')}
                     </Button>
                     <Button
                       type="submit"
@@ -819,7 +986,7 @@ export function StockPage(props: {
                       disabled={receiveBusy}
                       loading={receiveBusy}
                     >
-                      {receiveBusy ? 'جاري الترحيل...' : 'تأكيد وإضافة للمخزن'}
+                      {receiveBusy ? tx('جاري الترحيل...', 'Confirming...') : tx('تأكيد الاستلام', 'Confirm Receive')}
                     </Button>
                   </div>
                 </>
@@ -941,6 +1108,41 @@ export function StockPage(props: {
             </select>
           </div>
 
+          <div className="rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3">
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-bold text-[var(--ink-primary)]">
+                <Barcode className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+                {tx('وضع مسح الباركود', 'Barcode Scan Mode')}
+              </span>
+              {lastScannedLabel ? (
+                <Badge tone="success">+1 {lastScannedLabel}</Badge>
+              ) : null}
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={scanInput}
+                onChange={(e) => setScanInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleScanReconcileBarcode(scanInput);
+                  }
+                }}
+                placeholder={tx('امسح الباركود أو SKU...', 'Scan barcode or SKU...')}
+                className="min-h-[var(--control-height)] flex-1 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)]"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => handleScanReconcileBarcode(scanInput)}
+              >
+                {tx('إضافة +1', 'Scan +1')}
+              </Button>
+            </div>
+          </div>
+
           <div className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--outline-subtle)]">
             <table className="w-full text-right">
               <thead className="bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
@@ -995,14 +1197,34 @@ export function StockPage(props: {
             </table>
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
             <Button
               type="button"
               variant="secondary"
               size="sm"
               onClick={() => setReconcileOpen(false)}
             >
-              إلغاء
+              {tx('إلغاء', 'Cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={previewBusy || matrix.items.length === 0}
+              onClick={() =>
+                void handlePreviewLedger('inventory.stock.reconcile', {
+                  warehouse_id: reconcileWhId,
+                  counted_lines: matrix.items.map((item) => ({
+                    item_id: item.item_id,
+                    counted_qty_base_units: countedQuantities[item.item_id] ?? 0,
+                  })),
+                  approved_by_user_id: props.user.id,
+                  counted_by: props.user.id,
+                })
+              }
+              icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              {tx('معاينة القيد', 'Preview Ledger')}
             </Button>
             <Button
               type="button"
@@ -1010,7 +1232,7 @@ export function StockPage(props: {
               size="sm"
               onClick={() => setReconcilePinOpen(true)}
             >
-              اعتماد الجرد وتسوية الفروق بـ PIN
+              {tx('اعتماد الجرد', 'Approve Reconcile')}
             </Button>
           </div>
         </div>
@@ -1025,6 +1247,12 @@ export function StockPage(props: {
         busy={reconcileBusy}
         onCancel={() => setReconcilePinOpen(false)}
         onConfirm={handleExecuteReconcile}
+      />
+
+      <LedgerPreviewModal
+        open={previewOpen}
+        preview={previewResult}
+        onClose={() => setPreviewOpen(false)}
       />
     </div>
   );

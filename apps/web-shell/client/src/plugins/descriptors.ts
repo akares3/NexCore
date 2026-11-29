@@ -125,6 +125,25 @@ export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = 
     ],
   },
   {
+    pluginId: 'nexcore.plugin.nexreports',
+    brandName: 'NexReports',
+    titleAr: 'مركز التقارير الديناميكية',
+    titleEn: 'NexReports',
+    icon: 'bar-chart',
+    availability: 'builtin',
+    routes: [{ route: 'reports', labelAr: 'التقارير', labelEn: 'Reports' }],
+    shortcuts: [
+      {
+        id: 'nexreports.hub',
+        labelAr: 'مركز التقارير',
+        labelEn: 'NexReports Hub',
+        keywords: ['reports', 'تقارير', 'ميزانية', 'ربحية', 'أعمار', 'جرد'],
+        route: 'reports',
+        roles: ['owner', 'manager', 'accountant'],
+      },
+    ],
+  },
+  {
     pluginId: 'nexcore.plugin.nexpulse',
     brandName: 'NexPulse',
     titleAr: 'لوحة المالك',

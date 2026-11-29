@@ -247,7 +247,8 @@ describe('Pre-Phase 10 Pillar 2: Everything-is-a-Plugin Runtime, 403 Lock, 5 Sea
         runtime_loaded_plugins: string[];
       };
     };
-    expect(bootJson.data.runtime_loaded_plugins).toHaveLength(7);
+    expect(bootJson.data.runtime_loaded_plugins).toHaveLength(8);
+    expect(bootJson.data.runtime_loaded_plugins).toContain('nexcore.plugin.nexreports');
     let shiftId = bootJson.data.open_shift?.id;
     if (!shiftId) {
       const taxPolicyId =

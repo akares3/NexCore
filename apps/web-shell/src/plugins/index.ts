@@ -13,6 +13,7 @@ import { nexcrmServerPlugin } from './nexcrm.js';
 import { nexkitchenServerPlugin } from './nexkitchen.js';
 import { nexpilotServerPlugin } from './nexpilot.js';
 import { nexpulseServerPlugin } from './nexpulse.js';
+import { nexreportsServerPlugin } from './nexreports.js';
 import { nexstockServerPlugin } from './nexstock.js';
 
 export * from './route-context.js';
@@ -23,6 +24,7 @@ export {
   nexkitchenServerPlugin,
   nexpilotServerPlugin,
   nexpulseServerPlugin,
+  nexreportsServerPlugin,
   nexstockServerPlugin,
 };
 
@@ -68,8 +70,9 @@ export function createWebShellPluginRuntime(
     priority: 10,
   });
 
-  // Load all 7 official plugins in topological dependency order
+  // Load all 8 official plugins in topological dependency order
   runtime.use(nexbooksServerPlugin);
+  runtime.use(nexreportsServerPlugin);
   runtime.use(nexstockServerPlugin);
   runtime.use(nexcashServerPlugin);
   runtime.use(nexcrmServerPlugin);

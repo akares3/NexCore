@@ -58,6 +58,12 @@ export interface VerifyBackupResult {
   decryptionVerified: boolean;
 }
 
+export interface DeepVerifyBackupResult extends VerifyBackupResult {
+  integrityCheck: string;
+  tableCount: number;
+  verifiedAt: string;
+}
+
 export interface RestoreBackupOptions {
   backupId: string;
   targetPath: string;
@@ -450,6 +456,82 @@ export function verifyBackupFile(
     checksumValid,
     nonPlaintextHeader,
     decryptionVerified,
+  };
+}
+
+/**
+ * Verifies an encrypted backup in an isolated temporary SQLite file:
+ * checks non-plaintext header, SHA-256 checksum, AES-256-GCM decryption,
+ * `PRAGMA integrity_check === 'ok'`, core table presence, and snapshot row counts.
+ */
+export function verifyBackupDeep(
+  db: DatabaseSync,
+  backupId: string,
+  passphrase?: string,
+): DeepVerifyBackupResult {
+  const effectivePassphrase = resolveBackupPassphrase(passphrase);
+  const row = getBackupRow(db, backupId);
+  const base = verifyBackupFile(db, backupId, effectivePassphrase);
+  const fileBytes = fs.readFileSync(row.file_path);
+  const plaintextDb = decryptBackupPayload(fileBytes, effectivePassphrase, row.salt, row.nonce);
+
+  const tempDbPath = path.join(os.tmpdir(), `nexcore-verify-${crypto.randomUUID()}.db`);
+  fs.writeFileSync(tempDbPath, plaintextDb);
+
+  let integrityCheck = 'failed';
+  let tableCount = 0;
+  try {
+    const isolatedDb = openDatabase({ dbPath: tempDbPath });
+    try {
+      const checkRow = isolatedDb.prepare('PRAGMA integrity_check;').get() as
+        | { integrity_check: string }
+        | undefined;
+      integrityCheck = checkRow?.integrity_check ?? 'failed';
+      if (integrityCheck !== 'ok') {
+        throw new Error(`BACKUP_CORRUPT: isolated integrity_check failed (${integrityCheck})`);
+      }
+
+      const tblRow = isolatedDb
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        )
+        .get() as { cnt: number } | undefined;
+      tableCount = Number(tblRow?.cnt ?? 0);
+      if (tableCount < 61) {
+        throw new Error(`BACKUP_CORRUPT: expected >= 61 tables, found ${tableCount}`);
+      }
+
+      const expectedCounts = JSON.parse(row.row_count_snapshot_json) as Record<string, number>;
+      for (const [table, expectedCount] of Object.entries(expectedCounts)) {
+        if (!SNAPSHOT_TABLES.includes(table as (typeof SNAPSHOT_TABLES)[number])) {
+          continue;
+        }
+        const actualRow = isolatedDb.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get() as {
+          cnt: number;
+        };
+        if (actualRow.cnt !== expectedCount) {
+          throw new Error(
+            `BACKUP_CORRUPT: table count mismatch for ${table}: expected ${expectedCount}, got ${actualRow.cnt}`,
+          );
+        }
+      }
+    } finally {
+      isolatedDb.close();
+    }
+  } finally {
+    for (const suffix of ['', '-wal', '-shm']) {
+      const target = `${tempDbPath}${suffix}`;
+      if (fs.existsSync(target)) {
+        fs.rmSync(target, { force: true });
+      }
+    }
+  }
+
+  return {
+    ...base,
+    integrityCheck,
+    tableCount,
+    verifiedAt: new Date().toISOString(),
   };
 }
 

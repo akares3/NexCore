@@ -129,6 +129,7 @@ export function AppLayout(props: {
   const isStockEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexstock');
   const isCrmEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexcrm');
   const isBooksEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexbooks');
+  const isReportsEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexreports');
   const isPilotEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexpilot');
 
   const externalPlugins = (props.bootstrap.catalog ?? []).filter(
@@ -236,6 +237,13 @@ export function AppLayout(props: {
           label: t('routeAccounting'),
           icon: <BarChart3 className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
           hidden: !isBooksEnabled,
+        },
+        {
+          key: 'reports',
+          route: 'reports',
+          label: t('routeReports'),
+          icon: <SlidersHorizontal className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
+          hidden: !isReportsEnabled,
         },
       ],
     },

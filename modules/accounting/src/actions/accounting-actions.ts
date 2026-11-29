@@ -310,6 +310,7 @@ const DEFAULT_ENABLED_BUILTIN_PLUGINS: ReadonlySet<string> = new Set([
   'nexcore.plugin.nexcrm',
   'nexcore.plugin.nexpulse',
   'nexcore.plugin.nexpilot',
+  'nexcore.plugin.nexreports',
 ]);
 
 export const accountingJournalPostFromPluginAction = defineAction<

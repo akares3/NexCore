@@ -3,54 +3,121 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b1120" />
-  <link rel="manifest" href="./manifest.webmanifest" />
-  <title>NexCore — لوحة المالك (PWA)</title>
+  <meta name="theme-color" content="#171717" />
+  <link rel="manifest" href="/pulse/manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="/pulse/icons/icon-192.png" />
+  <title>NexPulse — لوحة المالك</title>
   <style>
+    :root {
+      --bg: #f8f8f8;
+      --card: #ffffff;
+      --subtle: #f3f3f3;
+      --border: #e5e5e5;
+      --ink: #171717;
+      --muted: #525252;
+      --ok-bg: #f0faf3;
+      --ok-fg: #146c43;
+      --ok-bd: #bbf7d0;
+      --warn-bg: #fff5f5;
+      --warn-fg: #b91c1c;
+      --warn-bd: #fecaca;
+    }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0b1120; color: #f8fafc; padding: 16px; }
-    .container { max-width: 680px; margin: 0 auto; }
-    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-    h1 { font-size: 1.25rem; margin: 0; }
-    .meta { color: #94a3b8; font-size: 0.82rem; }
-    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 700; }
-    .badge.ok { background: #064e3b; color: #6ee7b7; border: 1px solid #10b981; }
-    .badge.warn { background: #7f1d1d; color: #fca5a5; border: 1px solid #ef4444; }
-    .badge.neutral { background: #1e293b; color: #cbd5e1; border: 1px solid #475569; }
+    body { margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; background: var(--bg); color: var(--ink); padding: 14px; font-variant-numeric: tabular-nums; }
+    .container { max-width: 720px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; }
+    h1 { font-size: 1.12rem; margin: 0; font-weight: 700; }
+    h2 { font-size: 0.95rem; margin: 16px 0 8px; }
+    .meta { color: var(--muted); font-size: 0.8rem; margin-top: 2px; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; border: 1px solid var(--border); background: var(--subtle); }
+    .badge.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-bd); }
+    .badge.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
-    .card { background: #111c33; border: 1px solid #1e293b; border-radius: 12px; padding: 12px; }
-    .label { color: #94a3b8; font-size: 0.78rem; margin-bottom: 4px; }
-    .value { font-size: 1.05rem; font-weight: 700; color: #38bdf8; }
-    .sub { color: #cbd5e1; font-size: 0.75rem; margin-top: 2px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+    .label { color: var(--muted); font-size: 0.76rem; margin-bottom: 4px; }
+    .value { font-size: 1.05rem; font-weight: 700; color: var(--ink); }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    input, button, select { font: inherit; border-radius: 8px; border: 1px solid var(--border); padding: 8px 12px; }
+    button { background: var(--ink); color: #fff; cursor: pointer; font-weight: 600; border-color: var(--ink); }
+    button.secondary { background: var(--card); color: var(--ink); border-color: var(--border); }
+    button.danger { background: var(--warn-fg); border-color: var(--warn-fg); color: #fff; }
+    .hidden { display: none !important; }
+    .proposal { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 10px; }
+    .err { color: var(--warn-fg); font-size: 0.82rem; margin-top: 6px; }
   </style>
 </head>
 <body>
   <main class="container">
     <header>
-      <div>
-        <h1 id="branch-title">لوحة المالك — متابعة الفروع</h1>
-        <div class="meta" id="sync-meta">بانتظار تحميل لقطة المزامنة السحابية...</div>
+      <div class="row">
+        <img src="/pulse/icons/icon-192.png" alt="NexPulse" width="32" height="32" style="border-radius:8px;" />
+        <div>
+          <h1 id="branch-title">NexPulse — لوحة المالك</h1>
+          <div class="meta" id="sync-meta">متابعة الفروع واعتماد المقترحات</div>
+        </div>
       </div>
-      <span class="badge neutral" id="parity-badge">للقراءة فقط (أوفلاين)</span>
+      <div class="row">
+        <span class="badge neutral" id="parity-badge">بانتظار الدخول</span>
+        <button type="button" class="secondary hidden" id="btn-refresh">تحديث</button>
+        <button type="button" class="secondary hidden" id="btn-logout">خروج</button>
+      </div>
     </header>
-    <section class="grid" aria-label="المؤشرات الرئيسية">
-      <article class="card"><div class="label">صافي التحصيل</div><div class="value" id="m-net">-</div></article>
-      <article class="card"><div class="label">إجمالي الفواتير المكتملة</div><div class="value" id="m-sales">-</div></article>
-      <article class="card"><div class="label">صافي ضريبة المخرجات (GL VAT)</div><div class="value" id="m-vat">-</div></article>
-      <article class="card"><div class="label">الورديات</div><div class="value" id="m-shifts">-</div></article>
-      <article class="card"><div class="label">النقدية المتوقعة بالدرج</div><div class="value" id="m-cash">-</div></article>
-      <article class="card"><div class="label">مبيعات الكارت</div><div class="value" id="m-card">-</div></article>
-      <article class="card"><div class="label">المحفظة الإلكترونية</div><div class="value" id="m-wallet">-</div></article>
-      <article class="card"><div class="label">إنستاباي</div><div class="value" id="m-instapay">-</div></article>
+
+    <section id="login-card" class="card">
+      <h2 style="margin-top:0;">دخول المالك فقط</h2>
+      <p class="meta">أدخل رقم PIN المالك لعرض ملخص الفروع والاعتماد السريع.</p>
+      <form id="login-form" class="row" style="margin-top:10px;">
+        <input id="login-pin" type="password" inputmode="numeric" placeholder="PIN المالك" required style="flex:1;min-width:160px;" />
+        <button type="submit">دخول</button>
+      </form>
+      <div id="login-err" class="err hidden"></div>
     </section>
+
+    <section id="forbidden-card" class="card hidden">
+      <h2 style="margin-top:0;color:var(--warn-fg);">غير مصرح</h2>
+      <p class="meta">لوحة الموبايل NexPulse مخصصة لحساب المالك فقط.</p>
+      <button type="button" class="secondary" id="btn-switch-owner">تبديل الحساب</button>
+    </section>
+
+    <div id="owner-view" class="hidden">
+      <section class="grid" aria-label="المؤشرات الرئيسية">
+        <article class="card"><div class="label">صافي التحصيل</div><div class="value" id="m-net">-</div></article>
+        <article class="card"><div class="label">إجمالي المبيعات</div><div class="value" id="m-sales">-</div></article>
+        <article class="card"><div class="label">صافي الضريبة</div><div class="value" id="m-vat">-</div></article>
+        <article class="card"><div class="label">الورديات</div><div class="value" id="m-shifts">-</div></article>
+        <article class="card"><div class="label">النقدي المتوقع</div><div class="value" id="m-cash">-</div></article>
+        <article class="card"><div class="label">الفيزا</div><div class="value" id="m-card">-</div></article>
+        <article class="card"><div class="label">المحفظة</div><div class="value" id="m-wallet">-</div></article>
+        <article class="card"><div class="label">إنستاباي</div><div class="value" id="m-instapay">-</div></article>
+      </section>
+
+      <section class="card">
+        <div class="row" style="justify-content:space-between;">
+          <h2 style="margin:0;">ملخص الفروع (0 قرش فرق)</h2>
+          <select id="branch-select"></select>
+        </div>
+        <div id="branches-list" class="meta" style="margin-top:8px;"></div>
+      </section>
+
+      <section style="margin-top:14px;">
+        <h2>مقترحات NexPilot بانتظار الاعتماد</h2>
+        <div id="proposals-list" class="meta">لا توجد مقترحات معلقة.</div>
+      </section>
+    </div>
   </main>
+
   <script>
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      navigator.serviceWorker.register('/pulse/sw.js').catch(() => {});
     }
+
+    function fmtEgp(piasters) {
+      return (Number(piasters || 0) / 100).toFixed(2) + ' EGP';
+    }
+
     function applySnapshot(model) {
       if (!model || !model.formatted || !model.summary) return;
-      document.getElementById('branch-title').textContent = 'لوحة المالك — ' + (model.branch_name || model.branch_id);
+      document.getElementById('branch-title').textContent = 'NexPulse — ' + (model.branch_name || model.branch_id);
       document.getElementById('sync-meta').textContent = 'الفرع: ' + model.branch_id + ' | التحديث: ' + model.generated_at;
       document.getElementById('m-net').textContent = model.formatted.net_collected_egp;
       document.getElementById('m-sales').textContent = model.formatted.completed_sales_egp;
@@ -63,19 +130,185 @@
       const badge = document.getElementById('parity-badge');
       if (model.parity && model.parity.ok) {
         badge.className = 'badge ok';
-        badge.textContent = 'تطابق كامل بالقرش (0 قرش فرق)';
+        badge.textContent = 'تطابق كامل (0 قرش فرق)';
       } else if (model.parity && !model.parity.ok) {
         badge.className = 'badge warn';
         badge.textContent = 'عدم تطابق: ' + String(model.parity.mismatches.length);
       }
     }
+
+    let currentBranches = [];
+    async function loadPulseState(selectedBranchId) {
+      const qs = selectedBranchId ? ('?branch_id=' + encodeURIComponent(selectedBranchId)) : '';
+      const res = await fetch('/api/pulse/summary' + qs, { credentials: 'same-origin' });
+      if (res.status === 401) {
+        document.getElementById('login-card').classList.remove('hidden');
+        document.getElementById('owner-view').classList.add('hidden');
+        document.getElementById('forbidden-card').classList.add('hidden');
+        document.getElementById('btn-refresh').classList.add('hidden');
+        document.getElementById('btn-logout').classList.add('hidden');
+        return;
+      }
+      if (res.status === 403) {
+        document.getElementById('login-card').classList.add('hidden');
+        document.getElementById('owner-view').classList.add('hidden');
+        document.getElementById('forbidden-card').classList.remove('hidden');
+        return;
+      }
+      if (!res.ok) return;
+      const data = await res.json();
+      document.getElementById('login-card').classList.add('hidden');
+      document.getElementById('forbidden-card').classList.add('hidden');
+      document.getElementById('owner-view').classList.remove('hidden');
+      document.getElementById('btn-refresh').classList.remove('hidden');
+      document.getElementById('btn-logout').classList.remove('hidden');
+
+      const branches = Array.isArray(data.branches) ? data.branches : [];
+      currentBranches = branches;
+      const sel = document.getElementById('branch-select');
+      if (sel.options.length !== branches.length) {
+        sel.innerHTML = '';
+        for (const b of branches) {
+          const opt = document.createElement('option');
+          opt.value = b.branch_id;
+          opt.textContent = b.branch_name || b.branch_id;
+          sel.appendChild(opt);
+        }
+      }
+      const active = branches.find((b) => b.branch_id === (selectedBranchId || data.branch_id)) || branches[0];
+      if (active) {
+        sel.value = active.branch_id;
+        applySnapshot({
+          branch_id: active.branch_id,
+          branch_name: active.branch_name,
+          generated_at: data.generated_at || new Date().toISOString(),
+          summary: active.summary,
+          parity: active.parity,
+          formatted: {
+            net_collected_egp: fmtEgp(active.summary.net_collected_piasters),
+            completed_sales_egp: fmtEgp(active.summary.completed_orders_total_piasters),
+            vat_output_egp: fmtEgp(active.summary.gl_vat_output_net_piasters),
+            expected_cash_egp: fmtEgp(active.summary.expected_cash_total_piasters),
+            expected_card_egp: fmtEgp(active.summary.expected_card_total_piasters),
+            expected_wallet_egp: fmtEgp(active.summary.expected_wallet_total_piasters),
+            expected_instapay_egp: fmtEgp(active.summary.expected_instapay_total_piasters),
+          },
+        });
+      }
+
+      document.getElementById('branches-list').innerHTML = branches.map((b) =>
+        '<div style="padding:4px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;">' +
+        '<span>' + (b.branch_name || b.branch_id) + '</span>' +
+        '<strong>' + fmtEgp(b.summary.net_collected_piasters) + (b.parity && b.parity.ok ? ' · ✓' : ' · !') + '</strong></div>'
+      ).join('');
+
+      await loadProposals();
+    }
+
+    async function loadProposals() {
+      const container = document.getElementById('proposals-list');
+      const res = await fetch('/api/pulse/proposals', { credentials: 'same-origin' });
+      if (!res.ok) {
+        container.textContent = '';
+        return;
+      }
+      const data = await res.json();
+      const pending = (data.proposals || []).filter((p) => p.status === 'pending_approval');
+      if (pending.length === 0) {
+        container.textContent = 'لا توجد مقترحات معلقة.';
+        return;
+      }
+      container.innerHTML = '';
+      for (const prop of pending) {
+        const div = document.createElement('div');
+        div.className = 'proposal';
+        const title = document.createElement('div');
+        title.style.fontWeight = '700';
+        title.textContent = prop.summary_ar || prop.action_name;
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        meta.textContent = prop.action_name + ' · ' + prop.branch_id;
+        const actions = document.createElement('div');
+        actions.className = 'row';
+        actions.style.marginTop = '8px';
+        const pinInput = document.createElement('input');
+        pinInput.type = 'password';
+        pinInput.placeholder = 'PIN المالك';
+        pinInput.style.width = '120px';
+        const btnApp = document.createElement('button');
+        btnApp.textContent = 'اعتماد';
+        btnApp.onclick = async () => {
+          const r = await fetch('/api/pulse/proposals/' + encodeURIComponent(prop.proposal_id) + '/approve', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ owner_pin: pinInput.value }),
+          });
+          if (!r.ok) {
+            const j = await r.json().catch(() => ({}));
+            alert(j.error || 'فشل الاعتماد');
+            return;
+          }
+          await loadPulseState(document.getElementById('branch-select').value);
+        };
+        const btnRej = document.createElement('button');
+        btnRej.className = 'danger';
+        btnRej.textContent = 'رفض';
+        btnRej.onclick = async () => {
+          await fetch('/api/pulse/proposals/' + encodeURIComponent(prop.proposal_id) + '/reject', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: 'رفض من لوحة المالك' }),
+          });
+          await loadPulseState(document.getElementById('branch-select').value);
+        };
+        actions.append(pinInput, btnApp, btnRej);
+        div.append(title, meta, actions);
+        container.appendChild(div);
+      }
+    }
+
+    document.getElementById('login-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById('login-err');
+      errEl.classList.add('hidden');
+      const pin = document.getElementById('login-pin').value;
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin_code: pin }),
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        errEl.textContent = j.error || 'رمز PIN غير صحيح';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      document.getElementById('login-pin').value = '';
+      await loadPulseState();
+    });
+
+    document.getElementById('btn-logout').addEventListener('click', async () => {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+      await loadPulseState();
+    });
+    document.getElementById('btn-switch-owner').addEventListener('click', async () => {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+      await loadPulseState();
+    });
+    document.getElementById('btn-refresh').addEventListener('click', () => {
+      loadPulseState(document.getElementById('branch-select').value);
+    });
+    document.getElementById('branch-select').addEventListener('change', (e) => {
+      loadPulseState(e.target.value);
+    });
+
     if (window.__NEXCORE_OWNER_SNAPSHOT__) {
       applySnapshot(window.__NEXCORE_OWNER_SNAPSHOT__);
-    } else if (typeof fetch === 'function') {
-      fetch('./snapshot.json')
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => { if (data) applySnapshot(data); })
-        .catch(() => {});
+    } else {
+      loadPulseState();
     }
   </script>
 </body>

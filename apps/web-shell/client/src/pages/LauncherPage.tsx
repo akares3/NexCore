@@ -51,6 +51,7 @@ export function LauncherPage(props: {
   const isStockEnabled = Boolean(pluginById.get('nexcore.plugin.nexstock')?.is_enabled);
   const isCrmEnabled = Boolean(pluginById.get('nexcore.plugin.nexcrm')?.is_enabled);
   const isBooksEnabled = Boolean(pluginById.get('nexcore.plugin.nexbooks')?.is_enabled);
+  const isReportsEnabled = Boolean(pluginById.get('nexcore.plugin.nexreports')?.is_enabled);
   const isKitchenEnabled = Boolean(pluginById.get('nexcore.plugin.nexkitchen')?.is_enabled);
   const isPilotEnabled = Boolean(pluginById.get('nexcore.plugin.nexpilot')?.is_enabled);
 
@@ -150,6 +151,17 @@ export function LauncherPage(props: {
         description: t('launcherDescAccounting'),
         icon: <BarChart3 className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />,
         route: 'accounting',
+      });
+    }
+
+    if (isReportsEnabled) {
+      tiles.push({
+        id: 'nexreports-hub',
+        title: t('routeReports'),
+        brand: 'NexReports',
+        description: t('launcherDescReports'),
+        icon: <BarChart3 className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />,
+        route: 'reports',
       });
     }
 

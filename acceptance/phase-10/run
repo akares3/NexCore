@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export NEXCORE_ACCEPTANCE_DIR="${NEXCORE_ACCEPTANCE_DIR:-$HOME/nexcore-acceptance}"
+node scripts/verify-signoff.mjs --phase 9
+test -z "$(git status --porcelain)"
+pnpm verify && bash scripts/lint-forbidden.sh && node scripts/lint-plugin-boundaries.mjs
+pnpm docs:sync && pnpm docs:check
+mkdir -p "$NEXCORE_ACCEPTANCE_DIR/phase-10"
+pnpm vitest run --reporter=junit --outputFile="$NEXCORE_ACCEPTANCE_DIR/phase-10/junit.xml"
+pnpm vitest run apps/web-shell/test/phase10-layer-a.test.ts
+pnpm vitest run apps/web-shell/test/pre-phase10-plugin-runtime.test.ts
+pnpm vitest run apps/web-shell/test/pre-phase10-hardening-and-uat.test.ts
+pnpm vitest run apps/owner-pwa/test/owner-pwa.test.ts
+test -s docs/history/diagrams/phase-10.mmd && test -s docs/history/diagrams/phase-10.html && test -s docs/architecture/adr/ADR-021-nexreports-erpnext-layer-a-and-pulse.md
+
+# Verify zero external CDN links in offline diagrams, Vite dist/public, and /pulse PWA public assets
+node - <<'EOF'
+const fs = require('node:fs');
+const path = require('node:path');
+const targets = ['docs/history/diagrams/phase-10.html'];
+for (const baseDir of ['apps/web-shell/dist/public', 'apps/owner-pwa/public']) {
+  if (!fs.existsSync(path.join(baseDir, 'index.html'))) {
+    throw new Error('Missing built offline index.html in ' + baseDir);
+  }
+  for (const entry of fs.readdirSync(baseDir, { recursive: true })) {
+    const full = path.join(baseDir, String(entry));
+    if (fs.statSync(full).isFile() && /\.(html|js|css|webmanifest)$/i.test(full)) {
+      targets.push(full);
+    }
+  }
+}
+const externalRefRe = /https?:\/\/[^\s"'`<>)]+/gi;
+for (const file of targets) {
+  const text = fs.readFileSync(file, 'utf8');
+  const matches = text.match(externalRefRe) || [];
+  const disallowed = matches.filter((u) => !/^http:\/\/www\.w3\.org\/2000\/svg$/i.test(u));
+  if (file === 'docs/history/diagrams/phase-10.html' && disallowed.length > 0) {
+    throw new Error('Disallowed external URL in ' + file + ': ' + disallowed[0]);
+  }
+  if (/(fonts\.googleapis|fonts\.gstatic|cdn\.|unpkg\.com|jsdelivr\.net)/i.test(text)) {
+    throw new Error('Disallowed CDN reference in offline build asset: ' + file);
+  }
+}
+console.log('Offline zero-CDN asset check OK (' + targets.length + ' files verified)');
+EOF
+
+# Verify non-regression across Phase 0..9 and full Phase 10 manifest P10-T01..P10-T10
+for p in 0 1 2 3 4 5 6 7 8 9 10; do
+  node scripts/verify-manifest.mjs --phase "$p" --manifest feature_list.json --junit "$NEXCORE_ACCEPTANCE_DIR/phase-10/junit.xml"
+done
+node scripts/write-acceptance-result.mjs --phase 10 --junit "$NEXCORE_ACCEPTANCE_DIR/phase-10/junit.xml" --out "$NEXCORE_ACCEPTANCE_DIR/phase-10/acceptance-result.json"
+test -z "$(git status --porcelain)"

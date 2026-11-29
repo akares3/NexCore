@@ -82,7 +82,17 @@ function checkServerActionParity(errors) {
     { route: 'GET /api/transfers', action: 'inventory.transfer.list' },
     { route: 'GET /api/owner/summary', action: 'pulse.owner.summary' },
     { route: 'GET /api/backups', action: 'core.backup.list' },
+    { route: 'POST /api/backups/verify', action: 'core.backup.verify' },
+    { route: 'GET /api/audit', action: 'core.audit.list' },
     { route: 'GET /api/accounting/overview', action: 'accounting.overview.read' },
+    { route: 'POST /api/accounting/ledger-preview', action: 'accounting.ledgerPreview' },
+    { route: 'GET /api/reports/catalog', action: 'reports.catalog.list' },
+    { route: 'POST /api/reports/run', action: 'reports.custom.run' },
+    { route: 'POST /api/reports/export', action: 'reports.export.generate' },
+    { route: 'GET /api/recipes', action: 'inventory.recipe.list' },
+    { route: 'GET /api/tables', action: 'pos.table.list' },
+    { route: 'GET /api/delivery/custody', action: 'pos.delivery.custodyList' },
+    { route: 'GET /api/shifts/:id/z-report', action: 'pos.shift.zReportSummary' },
     { route: 'GET /api/documents/:docType/:docId/context', action: 'core.document.context' },
   ];
 
@@ -134,7 +144,7 @@ function checkServerActionParity(errors) {
 function checkSkillsToolReferences(definedActions, errors) {
   const skillRoot = path.join(ROOT_DIR, 'packages', 'nexpilot', 'src', 'skills', 'nexcore-erp');
   const mdFiles = walkFiles(skillRoot, '.md');
-  const toolRefRegex = /`((?:pos|inventory|accounting|crm|core|kds|nexpilot)\.[a-zA-Z0-9_.-]+)`/g;
+  const toolRefRegex = /`((?:pos|inventory|accounting|crm|core|kds|nexpilot|reports)\.[a-zA-Z0-9_.-]+)`/g;
 
   for (const mdFile of mdFiles) {
     const rel = path.relative(ROOT_DIR, mdFile).replace(/\\/g, '/');

@@ -21,6 +21,7 @@ export type NavRoute =
   | 'purchases'
   | 'customers'
   | 'accounting'
+  | 'reports'
   | 'settings';
 
 export type VerticalPreset =

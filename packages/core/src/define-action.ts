@@ -31,7 +31,16 @@ export interface ActionTransactionContext {
 
 export interface ActionDefinition<TInput, TOutput> {
   name: string;
-  module: 'core' | 'inventory' | 'accounting' | 'pos' | 'kds' | 'crm' | 'pulse' | 'pilot';
+  module:
+    | 'core'
+    | 'inventory'
+    | 'accounting'
+    | 'pos'
+    | 'kds'
+    | 'crm'
+    | 'pulse'
+    | 'pilot'
+    | 'reports';
   permissionCode: string;
   additionalPermissionCodes?: readonly string[];
   description: string;
@@ -103,6 +112,7 @@ export interface ActionExecutionOptions {
   outboxHandlers?: Record<string, OutboxEventHandler>;
   enforcePluginEntitlements?: boolean | 'explicit_only';
   branchId?: string | null;
+  onBeforeDryRunRollback?: (ctx: ActionTransactionContext, output: unknown) => void;
 }
 
 export interface ActionExecutionResult<TOutput> {
@@ -356,6 +366,7 @@ export function defineAction<TInput, TOutput>(
       }
       if (!useTransaction) {
         const data = definition.handler(txContext, validatedInput);
+        options.onBeforeDryRunRollback?.(txContext, data);
         return {
           ok: true,
           action: definition.name,
@@ -371,6 +382,7 @@ export function defineAction<TInput, TOutput>(
         options.db.exec(`SAVEPOINT "${sp}";`);
         try {
           const data = definition.handler(txContext, validatedInput);
+          options.onBeforeDryRunRollback?.(txContext, data);
           options.db.exec(`ROLLBACK TO "${sp}"; RELEASE "${sp}";`);
           return {
             ok: true,
@@ -389,6 +401,7 @@ export function defineAction<TInput, TOutput>(
       options.db.exec('BEGIN IMMEDIATE;');
       try {
         const data = definition.handler(txContext, validatedInput);
+        options.onBeforeDryRunRollback?.(txContext, data);
         options.db.exec('ROLLBACK;');
         return {
           ok: true,

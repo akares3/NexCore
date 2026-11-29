@@ -1,9 +1,14 @@
 const CACHE_NAME = 'nexcore-owner-pwa-v1';
-const OFFLINE_ASSETS = ['./index.html', './manifest.webmanifest'];
+const OFFLINE_ASSETS = [
+  '/pulse',
+  '/pulse/manifest.webmanifest',
+  '/pulse/icons/icon-192.png',
+  '/pulse/icons/icon-512.png',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(OFFLINE_ASSETS)),
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(OFFLINE_ASSETS).catch(() => {})),
   );
   self.skipWaiting();
 });
@@ -18,6 +23,10 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  if (url.pathname.startsWith('/api/')) {
+    return;
+  }
   event.respondWith(
     caches.match(event.request).then((cached) => cached || fetch(event.request)),
   );

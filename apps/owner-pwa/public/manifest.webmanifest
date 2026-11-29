@@ -1,12 +1,26 @@
 {
-  "name": "NexCore — لوحة المالك",
-  "short_name": "NexCore Owner",
-  "description": "لوحة متابعة المالك للقراءة فقط — المبيعات والورديات وضريبة القيمة المضافة بالقرش",
-  "start_url": "./index.html",
+  "name": "NexPulse — لوحة المالك",
+  "short_name": "NexPulse",
+  "description": "لوحة متابعة المالك — المبيعات والورديات والضريبة واعتماد مقترحات NexPilot بالقرش",
+  "start_url": "/pulse",
+  "scope": "/pulse",
   "display": "standalone",
   "dir": "rtl",
   "lang": "ar-EG",
-  "background_color": "#0b1120",
-  "theme_color": "#0b1120",
-  "icons": []
+  "background_color": "#f8f8f8",
+  "theme_color": "#171717",
+  "icons": [
+    {
+      "src": "/pulse/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/pulse/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
 }

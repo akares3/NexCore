@@ -87,6 +87,7 @@ export const UI_STRINGS = {
   routePurchases: { ar: 'المشتريات', en: 'Purchases' },
   routeCustomers: { ar: 'العملاء', en: 'Customers' },
   routeAccounting: { ar: 'الحسابات', en: 'Accounting' },
+  routeReports: { ar: 'التقارير', en: 'Reports' },
   routePlugins: { ar: 'متجر الإضافات', en: 'App Store' },
   routePilot: { ar: 'NexPilot', en: 'NexPilot' },
   routeSettings: { ar: 'الإعدادات', en: 'Settings' },
@@ -126,6 +127,7 @@ export const UI_STRINGS = {
   launcherDescPurchases: { ar: 'الموردون وفواتير الشراء والذمم', en: 'Suppliers, purchase invoices, and payables' },
   launcherDescCustomers: { ar: 'العملاء والولاء وأرصدة الآجل', en: 'Customer profiles, loyalty, and credit' },
   launcherDescAccounting: { ar: 'الحسابات والقيود والتقارير المالية', en: 'Accounts, journals, and financial reports' },
+  launcherDescReports: { ar: 'التقارير الديناميكية وتحليلات الربح والمخزون', en: 'Dynamic filtered reports and margin insights' },
   launcherDescPilot: { ar: 'ربط المساعد الذكي ومقترحات المالك', en: 'AI assistant setup and owner approvals' },
   launcherDescSettings: { ar: 'الفروع والفريق والطباعة والنسخ', en: 'Branches, staff, printing, and backups' },
 
@@ -208,7 +210,19 @@ export const UI_STRINGS = {
   purchasesTitle: { ar: 'الموردون والمشتريات', en: 'Suppliers & Purchases' },
   customersTitle: { ar: 'العملاء والولاء', en: 'Customers & Loyalty' },
   accountingTitle: { ar: 'الحسابات والضرائب', en: 'Accounting & VAT' },
+  reportsTitle: { ar: 'مركز التقارير', en: 'NexReports' },
   printDailyClose: { ar: 'طباعة إغلاق اليوم', en: 'Print Daily Close' },
+  previewLedger: { ar: 'معاينة القيد', en: 'Preview Ledger' },
+  auditLogTab: { ar: 'سجل الرقابة', en: 'Audit Log' },
+  verifyBackup: { ar: 'فحص النسخة', en: 'Verify Backup' },
+  restoreBackup: { ar: 'استرجاع النسخة', en: 'Restore Backup' },
+  recipesTab: { ar: 'الوصفات', en: 'Recipes' },
+  floorPlanTab: { ar: 'خريطة الطاولات', en: 'Floor Plan' },
+  deliveryCodTab: { ar: 'المناديب والتطبيقات', en: 'Couriers & Apps' },
+  zReportBtn: { ar: 'تقرير Z', en: 'Z-Report' },
+  autoFillRemaining: { ar: 'ملء المتبقي', en: 'Fill Remaining' },
+  scanModeLabel: { ar: 'مسح باركود', en: 'Scan Mode' },
+  createCustomReport: { ar: 'تقرير مخصص', en: 'Custom Report' },
 } as const satisfies Record<string, BilingualText>;
 
 export type TranslationKey = keyof typeof UI_STRINGS;

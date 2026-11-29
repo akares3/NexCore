@@ -10,6 +10,7 @@ import '@nexcore/inventory';
 import '@nexcore/pos';
 import {
   executeRegisteredAction,
+  restoreEncryptedBackup,
   verifyPinOrPassword,
 } from '@nexcore/core';
 import { openDatabase } from '@nexcore/database';
@@ -20,8 +21,10 @@ import {
   LocalTrainedModelAdapter,
   NexPilotPluginCreator,
   NexPilotProviderRegistry,
+  NexPilotReportCreator,
 } from '@nexcore/nexpilot';
 import {
+  CustomReportStore,
   LocalDeveloperPinProvider,
   NexCorePluginHarness,
   NexCorePluginManager,
@@ -85,6 +88,8 @@ export interface WebShellServerOptions {
   agentScanner?: LocalAgentScanner;
   autoConnector?: AgentAutoConnector;
   pluginCreator?: NexPilotPluginCreator;
+  reportsDir?: string;
+  ownerPwaPublicDir?: string;
 }
 
 export interface RunningWebShellServer {
@@ -142,6 +147,15 @@ function defaultPublicDir(): string {
     return distSibling;
   }
   return path.resolve(path.dirname(currentFile), '../public');
+}
+
+function defaultOwnerPwaDir(): string {
+  const currentFile = fileURLToPath(import.meta.url);
+  const sibling = path.resolve(path.dirname(currentFile), '../../owner-pwa/public');
+  if (fs.existsSync(path.join(sibling, 'index.html'))) {
+    return sibling;
+  }
+  return path.resolve(process.cwd(), 'apps', 'owner-pwa', 'public');
 }
 
 function sendJson(
@@ -322,16 +336,26 @@ function mapErrorToHttpStatus(message: string): number {
     message.includes('APPROVER_ROLE_FORBIDDEN') ||
     message.includes('REVIEWER_ROLE_FORBIDDEN') ||
     message.includes('APPROVER_PIN_INVALID') ||
+    message.includes('OWNER_PIN_REQUIRED') ||
     message.includes('OWNER_PIN_INVALID') ||
     message.includes('MANAGER_PIN_INVALID') ||
     message.includes('MANAGER_PIN_REQUIRED') ||
     message.includes('MANAGER_APPROVAL_REQUIRED') ||
     message.includes('CROSS_BRANCH') ||
+    message.includes('BRANCH_ACCESS_DENIED') ||
     message.includes('PATH_FORBIDDEN') ||
     message.includes('PIN_LOCKED') ||
     message.includes('INVALID_PIN')
   ) {
     return 403;
+  }
+  if (
+    message.includes('BACKUP_CORRUPT') ||
+    message.includes('BACKUP_CHECKSUM_MISMATCH') ||
+    message.includes('BACKUP_DECRYPTION_FAILED') ||
+    message.includes('BACKUP_ENCRYPTION_INVALID')
+  ) {
+    return 422;
   }
   if (
     message.includes('NOT_FOUND') ||
@@ -350,6 +374,7 @@ function mapErrorToHttpStatus(message: string): number {
     message.includes('duplicate') ||
     message.includes('ALREADY_EXISTS') ||
     message.includes('ALREADY_OPEN') ||
+    message.includes('OPEN_SHIFT_BLOCKS_RESTORE') ||
     message.includes('PROPOSAL_NOT_PENDING') ||
     message.includes('PLUGIN_HAS_ACTIVE_DEPENDENTS') ||
     message.includes('PLUGIN_DEPENDENCY_DISABLED') ||
@@ -910,11 +935,17 @@ export async function startWebShellServer(
   const defaultBranchId = options.defaultBranchId ?? 'branch_br1';
   const defaultDeviceId = options.defaultDeviceId ?? 'device_srv_br1';
   const publicDir = path.resolve(options.publicDir ?? defaultPublicDir());
+  const ownerPwaDir = path.resolve(options.ownerPwaPublicDir ?? defaultOwnerPwaDir());
   const backupDir =
     options.backupDir ??
     (options.dbPath && options.dbPath !== ':memory:'
       ? path.resolve(path.dirname(options.dbPath), 'backups')
       : path.join(os.tmpdir(), 'nexcore-backups'));
+  const reportsDir =
+    options.reportsDir ??
+    (options.dbPath && options.dbPath !== ':memory:'
+      ? path.resolve(path.dirname(options.dbPath), 'reports')
+      : path.join(os.tmpdir(), `nexcore-reports-${crypto.randomUUID().slice(0, 8)}`));
 
   const dbRef: { current: DatabaseSync } = { current: options.db };
   const initialSessionStore = options.sessionStore ?? new InMemorySessionStore();
@@ -974,6 +1005,10 @@ export async function startWebShellServer(
       pluginManager,
       entitlementProvider,
     });
+  const reportCreator = new NexPilotReportCreator({
+    store: new CustomReportStore({ reportsDir }),
+    entitlementProvider,
+  });
   let syncEngine = new CloudSyncEngine({
     db: dbRef.current,
     transport: runtime.resolveProvider<InMemoryCloudSyncTransport>('cloudSyncTransport'),
@@ -1052,6 +1087,33 @@ export async function startWebShellServer(
       if (method === 'OPTIONS') {
         res.writeHead(204);
         res.end();
+        return;
+      }
+
+      // 0. Live Owner-Only Mobile PWA Hosting (/pulse & /pulse/* — offline assets before SPA fallback & auth gate)
+      if (method === 'GET' && (pathname === '/pulse' || pathname.startsWith('/pulse/'))) {
+        if (!harness.isPluginEnabled(db, defaultBranchId, 'nexcore.plugin.nexpulse')) {
+          sendJson(res, 403, {
+            ok: false,
+            code: 'PLUGIN_DISABLED',
+            plugin_id: 'nexcore.plugin.nexpulse',
+            branch_id: defaultBranchId,
+            error: `PLUGIN_DISABLED: plugin 'NexPulse' (nexcore.plugin.nexpulse) is disabled for branch '${defaultBranchId}'`,
+          });
+          return;
+        }
+        const subPath = pathname === '/pulse' || pathname === '/pulse/' ? 'index.html' : pathname.slice('/pulse/'.length);
+        const safeSub = subPath === '' ? 'index.html' : subPath;
+        const resolvedPulseAsset = path.resolve(ownerPwaDir, safeSub);
+        if (
+          (resolvedPulseAsset === ownerPwaDir || resolvedPulseAsset.startsWith(ownerPwaDir + path.sep)) &&
+          fs.existsSync(resolvedPulseAsset) &&
+          fs.statSync(resolvedPulseAsset).isFile()
+        ) {
+          sendStaticFile(res, resolvedPulseAsset);
+          return;
+        }
+        sendJson(res, 404, { ok: false, error: 'Pulse asset not found' });
         return;
       }
 
@@ -1381,6 +1443,48 @@ export async function startWebShellServer(
           typeof body['payload'] === 'object' && body['payload'] !== null
             ? (body['payload'] as Record<string, unknown>)
             : {};
+
+        if (
+          actionName === 'accounting.journal.post' ||
+          actionName === 'accounting.safe.transfer'
+        ) {
+          requireRole(session.roleCode, ['owner', 'accountant']);
+        }
+        if (actionName === 'accounting.openingBalance.set') {
+          requireRole(session.roleCode, ['owner']);
+          const ownerPinRaw =
+            typeof body['owner_pin'] === 'string' && body['owner_pin'].trim()
+              ? body['owner_pin'].trim()
+              : typeof rawPayload['owner_pin'] === 'string' && rawPayload['owner_pin'].trim()
+                ? rawPayload['owner_pin'].trim()
+                : '';
+          if (!ownerPinRaw) {
+            sendJson(res, 403, {
+              ok: false,
+              error: 'OWNER_PIN_REQUIRED: تعيين الأرصدة الافتتاحية يتطلب رقم PIN المالك',
+            });
+            return;
+          }
+          const pinBranchId = resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+          const pinDevId = resolveBranchDeviceId(db, pinBranchId, defaultDeviceId);
+          const pinCheckRes = executeRegisteredAction(
+            'core.auth.verifyPin',
+            { user_id: session.userId, pin_code: ownerPinRaw, device_id: pinDevId },
+            {
+              db,
+              actorType: 'system',
+              deviceId: pinDevId,
+              idempotencyKey: `web_openbal_pin_${session.userId}_${crypto.randomUUID()}`,
+            },
+          ).data as { authenticated: boolean; locked: boolean };
+          if (!pinCheckRes.authenticated) {
+            sendJson(res, 403, {
+              ok: false,
+              error: pinCheckRes.locked ? 'ACCOUNT_LOCKED: الحساب مقفول مؤقتاً' : 'OWNER_PIN_INVALID: رقم PIN المالك غير صحيح',
+            });
+            return;
+          }
+        }
         const actorId = session.userId;
         const deviceId =
           typeof body['device_id'] === 'string' && body['device_id'].trim().length > 0
@@ -1782,6 +1886,270 @@ export async function startWebShellServer(
 
         sendJson(res, 200, { ok: true, backup: result });
         return;
+      }
+
+      if (method === 'GET' && pathname === '/api/audit') {
+        requireRole(session.roleCode, ['owner', 'accountant', 'manager']);
+        const requestedBranch = reqUrl.searchParams.get('branch_id')?.trim();
+        let scopedBranch = requestedBranch;
+        if (session.roleCode === 'manager') {
+          const mgrBranch = session.branchId ?? defaultBranchId;
+          if (requestedBranch && requestedBranch !== mgrBranch) {
+            throw new HttpError(
+              403,
+              `CROSS_BRANCH: branch '${requestedBranch}' is outside user branch '${mgrBranch}'`,
+            );
+          }
+          scopedBranch = mgrBranch;
+        }
+        const limitRaw = Number.parseInt(reqUrl.searchParams.get('limit') ?? '100', 10);
+        const offsetRaw = Number.parseInt(reqUrl.searchParams.get('offset') ?? '0', 10);
+        const auditRes = executeRegisteredAction(
+          'core.audit.list',
+          {
+            ...(scopedBranch ? { branch_id: scopedBranch } : {}),
+            ...(reqUrl.searchParams.get('from_date')
+              ? { from_date: reqUrl.searchParams.get('from_date') }
+              : {}),
+            ...(reqUrl.searchParams.get('to_date')
+              ? { to_date: reqUrl.searchParams.get('to_date') }
+              : {}),
+            ...(reqUrl.searchParams.get('action_name')
+              ? { action_name: reqUrl.searchParams.get('action_name') }
+              : {}),
+            ...(reqUrl.searchParams.get('actor_type')
+              ? { actor_type: reqUrl.searchParams.get('actor_type') }
+              : {}),
+            ...(reqUrl.searchParams.get('entity_type')
+              ? { entity_type: reqUrl.searchParams.get('entity_type') }
+              : {}),
+            limit: Number.isInteger(limitRaw) ? limitRaw : 100,
+            offset: Number.isInteger(offsetRaw) ? offsetRaw : 0,
+          },
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: resolveBranchDeviceId(
+              db,
+              scopedBranch ?? session.branchId ?? defaultBranchId,
+              defaultDeviceId,
+            ),
+          },
+        ).data as Record<string, unknown>;
+        sendJson(res, 200, { ok: true, ...auditRes });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/backups/verify') {
+        requireRole(session.roleCode, ['owner', 'accountant', 'manager']);
+        const body = await readJsonBody(req);
+        const backupId = typeof body['backup_id'] === 'string' ? body['backup_id'].trim() : '';
+        if (!backupId) {
+          sendJson(res, 400, { ok: false, error: 'backup_id is required' });
+          return;
+        }
+        const bkpRow = db
+          .prepare('SELECT branch_id FROM backups_log WHERE id = ?')
+          .get(backupId) as { branch_id: string } | undefined;
+        if (!bkpRow) {
+          sendJson(res, 404, { ok: false, error: `BACKUP_NOT_FOUND: '${backupId}'` });
+          return;
+        }
+        assertBranchAccess(session, bkpRow.branch_id);
+        const passphrase =
+          typeof body['passphrase'] === 'string' && body['passphrase'].trim()
+            ? body['passphrase'].trim()
+            : undefined;
+
+        const verified = executeRegisteredAction(
+          'core.backup.verify',
+          {
+            backup_id: backupId,
+            deep: true,
+            ...(passphrase ? { passphrase } : {}),
+          },
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: resolveBranchDeviceId(db, bkpRow.branch_id, defaultDeviceId),
+          },
+        ).data;
+
+        sendJson(res, 200, { ok: true, verification: verified });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/backups/restore') {
+        requireRole(session.roleCode, ['owner']);
+        const body = await readJsonBody(req);
+        const backupId = typeof body['backup_id'] === 'string' ? body['backup_id'].trim() : '';
+        const ownerPin = typeof body['owner_pin'] === 'string' ? body['owner_pin'].trim() : '';
+        if (!backupId) {
+          sendJson(res, 400, { ok: false, error: 'backup_id is required' });
+          return;
+        }
+        if (!ownerPin) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'OWNER_PIN_REQUIRED: استرجاع النسخة الاحتياطية يتطلب رقم PIN المالك',
+          });
+          return;
+        }
+
+        const effectiveBranchId = resolveEffectiveBranchId(db, defaultBranchId);
+        const deviceId = resolveBranchDeviceId(db, effectiveBranchId, defaultDeviceId);
+        const pinVerify = executeRegisteredAction(
+          'core.auth.verifyPin',
+          { user_id: session.userId, pin_code: ownerPin, device_id: deviceId },
+          {
+            db,
+            actorType: 'system',
+            deviceId,
+            idempotencyKey: `web_restore_pin_${session.userId}_${crypto.randomUUID()}`,
+          },
+        ).data as { authenticated: boolean; locked: boolean };
+        if (!pinVerify.authenticated) {
+          sendJson(res, 403, {
+            ok: false,
+            error: pinVerify.locked
+              ? 'ACCOUNT_LOCKED: الحساب مقفول مؤقتاً'
+              : 'OWNER_PIN_INVALID: رقم PIN المالك غير صحيح',
+          });
+          return;
+        }
+
+        const openShiftsRow = db
+          .prepare("SELECT COUNT(*) AS cnt FROM shifts WHERE status = 'open'")
+          .get() as { cnt: number } | undefined;
+        if (Number(openShiftsRow?.cnt ?? 0) > 0) {
+          sendJson(res, 409, {
+            ok: false,
+            error: 'OPEN_SHIFT_BLOCKS_RESTORE: لا يمكن استرجاع نسخة احتياطية أثناء وجود وردية مفتوحة',
+          });
+          return;
+        }
+
+        const bkpRow = db
+          .prepare('SELECT id, branch_id FROM backups_log WHERE id = ?')
+          .get(backupId) as { id: string; branch_id: string } | undefined;
+        if (!bkpRow) {
+          sendJson(res, 404, { ok: false, error: `BACKUP_NOT_FOUND: '${backupId}'` });
+          return;
+        }
+
+        const passphrase =
+          typeof body['passphrase'] === 'string' && body['passphrase'].trim()
+            ? body['passphrase'].trim()
+            : undefined;
+
+        // 1. Deep isolated verification before touching live DB
+        executeRegisteredAction(
+          'core.backup.verify',
+          {
+            backup_id: backupId,
+            deep: true,
+            ...(passphrase ? { passphrase } : {}),
+          },
+          { db, actorType: 'user', actorId: session.userId, deviceId },
+        );
+
+        // 2. Stage decrypted backup into isolated temp DB path & validate integrity + row counts
+        const stagePath = path.join(os.tmpdir(), `nexcore-restore-stage-${crypto.randomUUID()}.db`);
+        try {
+          restoreEncryptedBackup(db, {
+            backupId,
+            targetPath: stagePath,
+            restoreDeviceId: deviceId,
+            ...(passphrase ? { passphrase } : {}),
+          });
+
+          // 3. Create automatic pre_migration safety backup of current live DB before swap
+          fs.mkdirSync(backupDir, { recursive: true });
+          const safetyBackup = executeRegisteredAction(
+            'core.backup.run',
+            {
+              branch_id: bkpRow.branch_id,
+              backup_type: 'pre_migration',
+              output_dir: backupDir,
+              ...(passphrase ? { passphrase } : {}),
+            },
+            { db, actorType: 'user', actorId: session.userId, deviceId },
+          ).data as { id: string; filePath: string };
+
+          // 4. Atomic live DB swap + session invalidation
+          let nextDb: DatabaseSync;
+          if (options.dbPath && options.dbPath !== ':memory:') {
+            try {
+              dbRef.current.close();
+            } catch {
+              // ignore already closed
+            }
+            for (const suffix of ['-wal', '-shm']) {
+              const target = `${options.dbPath}${suffix}`;
+              if (fs.existsSync(target)) {
+                fs.rmSync(target, { force: true });
+              }
+            }
+            fs.copyFileSync(stagePath, options.dbPath);
+            nextDb = openDatabase({ dbPath: options.dbPath });
+          } else {
+            const liveFallbackPath = path.join(
+              os.tmpdir(),
+              `nexcore-restored-live-${crypto.randomUUID()}.db`,
+            );
+            fs.copyFileSync(stagePath, liveFallbackPath);
+            if (dbRef.current !== options.db) {
+              try {
+                dbRef.current.close();
+              } catch {
+                // ignore
+              }
+            }
+            nextDb = openDatabase({ dbPath: liveFallbackPath });
+          }
+
+          dbRef.current = nextDb;
+          const nextCloudTransport = new InMemoryCloudSyncTransport();
+          if (disposeActiveCloudTransportSeam) {
+            disposeActiveCloudTransportSeam();
+          }
+          disposeActiveCloudTransportSeam = runtime.registerProvider(
+            'cloudSyncTransport',
+            `in_memory_cloud_sync_transport_${crypto.randomUUID().slice(0, 8)}`,
+            nextCloudTransport,
+            { priority: 20 },
+          );
+          syncEngine = new CloudSyncEngine({
+            db: dbRef.current,
+            transport: runtime.resolveProvider<InMemoryCloudSyncTransport>('cloudSyncTransport'),
+            batchSize: 500,
+          });
+          sessionStore.clearAll();
+
+          sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              restored: true,
+              backup_id: backupId,
+              safety_backup_id: safetyBackup.id,
+              safety_backup_path: safetyBackup.filePath,
+              integrity_check: 'ok',
+            },
+            { 'Set-Cookie': buildClearSessionCookieHeader() },
+          );
+          return;
+        } finally {
+          for (const suffix of ['', '-wal', '-shm']) {
+            const target = `${stagePath}${suffix}`;
+            if (fs.existsSync(target)) {
+              fs.rmSync(target, { force: true });
+            }
+          }
+        }
       }
 
       if (method === 'POST' && pathname === '/api/system/reset') {
@@ -2318,6 +2686,8 @@ export async function startWebShellServer(
         agentScanner,
         autoConnector,
         pluginCreator,
+        reportCreator,
+        reportsDir,
         enforceDeveloperPin,
         allowLegacyTestBypass: Boolean(options.allowLegacyTestBypass),
         getSyncEngine: () => syncEngine,

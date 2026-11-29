@@ -1,0 +1,43 @@
+flowchart TB
+  subgraph OS["NexCore Business OS (52px Fixed Rail + OS Launcher)"]
+    Launcher["OS Launcher / & Plugin Store /plugins"]
+    Reports["NexReports (8th Official Plugin /reports)"]
+    Books["NexBooks (Accounting + Operations Tab)"]
+    Stock["NexStock (Catalog Recipes + Scan Mode + Duplicate Guard)"]
+    Kitchen["NexKitchen (Floor Plan + Couriers COD & Aggregators)"]
+    Cash["NexCash (F4 Hold Cart + 18h Warn + Auto-Fill + Z-Report)"]
+    Settings["Kernel Settings (Audit Log + Verify & Safe Restore)"]
+    Pulse["NexPulse Mobile PWA (/pulse — Owner-Only)"]
+  end
+
+  subgraph Gates["Security, Plugin Entitlement & Dry-Run Engine"]
+    DevPin["Developer PIN Gate (Argon2id + 5/10/15 Lockout)"]
+    OwnerPin["Owner PIN + RBAC (Owner/Accountant/Manager Scoped)"]
+    PluginGate["Plugin Entitlement (403 PLUGIN_DISABLED Server & MCP)"]
+    DryRunHook["defineAction onBeforeDryRunRollback (accounting.ledgerPreview)"]
+    Blueprint["CustomReportStore (<NEXCORE_HOME>/reports/*.json — Zero Raw SQL)"]
+  end
+
+  subgraph Kernel["Protected Immutable Kernel (61 Tables / 16 Triggers / 35 COA)"]
+    SQLite["SQLite Ledger & Stock (0-Piaster Stock-vs-GL Parity acc_1210)"]
+    BackupEngine["Backup Deep Verify (Temp SQLite PRAGMA) & Atomic Restore"]
+    Sessions["Session Store (Immediate Session Wipe on Restore)"]
+  end
+
+  Launcher --> Reports
+  Launcher --> Pulse
+  Reports --> PluginGate
+  Reports --> Blueprint
+  Blueprint --> DevPin
+  Reports --> SQLite
+  Books --> DryRunHook
+  Stock --> DryRunHook
+  DryRunHook --> SQLite
+  Books --> OwnerPin
+  Kitchen --> PluginGate
+  Cash --> SQLite
+  Pulse --> OwnerPin
+  Settings --> OwnerPin
+  Settings --> BackupEngine
+  BackupEngine --> Sessions
+  BackupEngine --> SQLite

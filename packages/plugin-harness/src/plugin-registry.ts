@@ -15,10 +15,11 @@ export const VERTICAL_PRESET_DEFINITIONS: Readonly<Record<VerticalPresetName, Ve
     id: 'retail',
     label_ar: 'التجزئة والمحلات',
     label_en: 'Retail',
-    description_ar: 'كاشير سريع بالباركود، مخازن متعددة الفروع، محاسبة موحدة، عملاء، ولوحة مالك.',
+    description_ar: 'كاشير سريع بالباركود، مخازن متعددة الفروع، محاسبة موحدة، تقارير ديناميكية، عملاء، ولوحة مالك.',
     enabled_plugins: [
       'nexcore.plugin.nexstock',
       'nexcore.plugin.nexbooks',
+      'nexcore.plugin.nexreports',
       'nexcore.plugin.nexcash',
       'nexcore.plugin.nexcrm',
       'nexcore.plugin.nexpulse',
@@ -30,10 +31,11 @@ export const VERTICAL_PRESET_DEFINITIONS: Readonly<Record<VerticalPresetName, Ve
     id: 'fnb',
     label_ar: 'المطاعم والكافيهات',
     label_en: 'Food & Beverage',
-    description_ar: 'كاشير مطاعم مع شاشة مطبخ وبار (KDS)، طاولات، وصفات، مخازن، ومحاسبة موحدة.',
+    description_ar: 'كاشير مطاعم مع شاشة مطبخ وبار (KDS)، طاولات، وصفات، مخازن، تقارير، ومحاسبة موحدة.',
     enabled_plugins: [
       'nexcore.plugin.nexstock',
       'nexcore.plugin.nexbooks',
+      'nexcore.plugin.nexreports',
       'nexcore.plugin.nexcash',
       'nexcore.plugin.nexkitchen',
       'nexcore.plugin.nexcrm',
@@ -46,9 +48,10 @@ export const VERTICAL_PRESET_DEFINITIONS: Readonly<Record<VerticalPresetName, Ve
     id: 'services',
     label_ar: 'شركات الخدمات والمكاتب',
     label_en: 'Services',
-    description_ar: 'محاسبة موحدة وعملاء ولوحة مالك بدون كاشير أو مطبخ (مع مرونة تشغيل أي إضافة لاحقاً).',
+    description_ar: 'محاسبة موحدة وتقارير ديناميكية وعملاء ولوحة مالك بدون كاشير أو مطبخ (مع مرونة تشغيل أي إضافة لاحقاً).',
     enabled_plugins: [
       'nexcore.plugin.nexbooks',
+      'nexcore.plugin.nexreports',
       'nexcore.plugin.nexcrm',
       'nexcore.plugin.nexpulse',
       'nexcore.plugin.nexpilot',
@@ -58,10 +61,11 @@ export const VERTICAL_PRESET_DEFINITIONS: Readonly<Record<VerticalPresetName, Ve
     id: 'contracting',
     label_ar: 'المقاولات والمشاريع',
     label_en: 'Contracting',
-    description_ar: 'محاسبة موحدة ومخازن خامات وعملاء بدون كاشير (جاهز لإضافة المقاولات في المرحلة 12).',
+    description_ar: 'محاسبة موحدة وتقارير ومخازن خامات وعملاء بدون كاشير (جاهز لإضافة المقاولات في المرحلة 12).',
     enabled_plugins: [
       'nexcore.plugin.nexstock',
       'nexcore.plugin.nexbooks',
+      'nexcore.plugin.nexreports',
       'nexcore.plugin.nexcrm',
       'nexcore.plugin.nexpulse',
       'nexcore.plugin.nexpilot',
@@ -71,10 +75,11 @@ export const VERTICAL_PRESET_DEFINITIONS: Readonly<Record<VerticalPresetName, Ve
     id: 'furniture',
     label_ar: 'الموبيليا والتصنيع',
     label_en: 'Furniture & Manufacturing',
-    description_ar: 'محاسبة موحدة ومخازن خامات ومعارض وعملاء بدون كاشير (جاهز لإضافة الموبيليا في المرحلة 12).',
+    description_ar: 'محاسبة موحدة وتقارير ومخازن خامات ومعارض وعملاء بدون كاشير (جاهز لإضافة الموبيليا في المرحلة 12).',
     enabled_plugins: [
       'nexcore.plugin.nexstock',
       'nexcore.plugin.nexbooks',
+      'nexcore.plugin.nexreports',
       'nexcore.plugin.nexcrm',
       'nexcore.plugin.nexpulse',
       'nexcore.plugin.nexpilot',
@@ -84,10 +89,11 @@ export const VERTICAL_PRESET_DEFINITIONS: Readonly<Record<VerticalPresetName, Ve
     id: 'hybrid',
     label_ar: 'نشاط مختلط (تجزئة + كافيه)',
     label_en: 'Hybrid',
-    description_ar: 'يجمع بين نقطة بيع التجزئة وشاشة المطبخ والكافيه على دفتر مالي واحد.',
+    description_ar: 'يجمع بين نقطة بيع التجزئة وشاشة المطبخ والكافيه وتقارير ذكية على دفتر مالي واحد.',
     enabled_plugins: [
       'nexcore.plugin.nexstock',
       'nexcore.plugin.nexbooks',
+      'nexcore.plugin.nexreports',
       'nexcore.plugin.nexcash',
       'nexcore.plugin.nexkitchen',
       'nexcore.plugin.nexcrm',
@@ -158,6 +164,7 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       'pos.order.payAndComplete',
       'pos.order.refund',
       'pos.item.lookupByBarcode',
+      'pos.shift.zReportSummary',
     ],
     ui_slots: [
       {
@@ -201,6 +208,10 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       'inventory.transfer.confirmReceive',
       'inventory.transfer.list',
       'inventory.stock.reconcile',
+      'inventory.recipe.list',
+      'inventory.modifier.list',
+      'inventory.modifier.attachToItem',
+      'inventory.duplicateGuard.check',
     ],
     ui_slots: [
       {
@@ -240,6 +251,7 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       'accounting.reports.dailyExport',
       'accounting.overview.read',
       'accounting.period.close',
+      'accounting.ledgerPreview',
     ],
     ui_slots: [
       {
@@ -254,6 +266,39 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     default_enabled: true,
     availability: 'builtin',
     icon: 'ledger',
+  },
+  {
+    id: 'nexcore.plugin.nexreports',
+    brand_name: 'NexReports',
+    title_ar: 'مركز التقارير الديناميكية',
+    description_ar: 'تقارير الميزانية والأستاذ العام وأعمار الديون والربحية ومطابقة المخزون مع بناء تقارير مخصصة بالفلاتر.',
+    version: '1.0.0',
+    vertical: 'reports',
+    requires: ['nexcore.plugin.nexbooks'],
+    actions: [
+      'reports.catalog.list',
+      'reports.builtin.balanceSheet',
+      'reports.builtin.glDetail',
+      'reports.builtin.aging',
+      'reports.builtin.grossProfit',
+      'reports.builtin.stockLedger',
+      'reports.builtin.posRegister',
+      'reports.custom.run',
+      'reports.export.generate',
+    ],
+    ui_slots: [
+      {
+        slot_id: 'nexreports.reports.screen',
+        kind: 'sidebar_route',
+        route: '/reports',
+        label_ar: 'التقارير',
+        label_en: 'NexReports',
+        order: 55,
+      },
+    ],
+    default_enabled: true,
+    availability: 'builtin',
+    icon: 'bar-chart',
   },
   {
     id: 'nexcore.plugin.nexcrm',
@@ -302,6 +347,10 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       'kds.ticket.recall',
       'pos.delivery.assignCourier',
       'pos.delivery.settleCourier',
+      'pos.delivery.custodyList',
+      'pos.aggregator.reconcile',
+      'pos.table.list',
+      'pos.table.upsert',
     ],
     ui_slots: [
       {
@@ -731,6 +780,7 @@ export class NexCorePluginHarness {
       'nexcore.plugin.nexkitchen',
       'nexcore.plugin.nexcash',
       'nexcore.plugin.nexpulse',
+      'nexcore.plugin.nexreports',
       'nexcore.plugin.nexcrm',
       'nexcore.plugin.nexpilot',
       'nexcore.plugin.nexstock',
@@ -755,6 +805,7 @@ export class NexCorePluginHarness {
     // 2. Enable desired builtin plugins in topological dependency order (prerequisites first)
     const enableOrder = [
       'nexcore.plugin.nexbooks',
+      'nexcore.plugin.nexreports',
       'nexcore.plugin.nexstock',
       'nexcore.plugin.nexcash',
       'nexcore.plugin.nexkitchen',

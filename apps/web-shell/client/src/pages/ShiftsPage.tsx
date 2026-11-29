@@ -1,5 +1,16 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Clock, EyeOff, Lock, Play, Printer, RefreshCw, ShieldAlert } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  ArrowLeftRight,
+  Clock,
+  Coins,
+  EyeOff,
+  FileBarChart,
+  Lock,
+  Play,
+  Printer,
+  RefreshCw,
+  ShieldAlert,
+} from 'lucide-react';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
 import { PrintPortal, type PrintJobSpec } from '../components/PrintPortal';
 import {
@@ -7,10 +18,11 @@ import {
   Button,
   Card,
   DataTable,
+  Modal,
   PageHeader,
   type DataTableColumn,
 } from '../components/UiPrimitives';
-import { apiGet, callKernelAction } from '../lib/api';
+import { apiGet, callKernelAction, fetchShiftZReportApi } from '../lib/api';
 import {
   formatDateTime,
   formatEgp,
@@ -67,6 +79,48 @@ export function ShiftsPage(props: {
     'write_off_to_shop' | 'charge_to_cashier' | 'recount_requested'
   >('write_off_to_shop');
 
+  // Phase 10: Z-Report Modal, Dual-PIN Shift Handover, and Tip Payout
+  const [zReportOpen, setZReportOpen] = useState<boolean>(false);
+  const [zReportBusy, setZReportBusy] = useState<boolean>(false);
+  const [zReportData, setZReportData] = useState<
+    Awaited<ReturnType<typeof fetchShiftZReportApi>> | null
+  >(null);
+  const [zReportShift, setZReportShift] = useState<
+    Pick<
+      ShiftRecord,
+      | 'id'
+      | 'branch_id'
+      | 'cashier_name'
+      | 'status'
+      | 'opened_at'
+      | 'closed_at'
+      | 'opening_float_piasters'
+      | 'orders_count'
+      | 'sales_total_piasters'
+      | 'counted_cash_piasters'
+      | 'counted_card_piasters'
+      | 'counted_wallet_piasters'
+      | 'counted_instapay_piasters'
+      | 'expected_cash_piasters'
+      | 'variance_cash_piasters'
+      | 'discrepancy_resolution'
+    > | null
+  >(null);
+
+  const [handoverIncomingUserId, setHandoverIncomingUserId] = useState<string>(
+    props.bootstrap.users.find((u) => u.id !== props.user.id)?.id ?? props.user.id,
+  );
+  const [handoverOutgoingPin, setHandoverOutgoingPin] = useState<string>('');
+  const [handoverIncomingPin, setHandoverIncomingPin] = useState<string>('');
+  const [handoverBusy, setHandoverBusy] = useState<boolean>(false);
+
+  const [tipAmountEgp, setTipAmountEgp] = useState<string>('');
+  const [tipFromRole, setTipFromRole] = useState<'cash_drawer' | 'main_safe'>('cash_drawer');
+  const [tipMethod, setTipMethod] = useState<'cash' | 'card' | 'wallet' | 'instapay'>('cash');
+  const [tipNotes, setTipNotes] = useState<string>('');
+  const [tipPinOpen, setTipPinOpen] = useState<boolean>(false);
+  const [tipBusy, setTipBusy] = useState<boolean>(false);
+
   const activeBranchId = props.bootstrap.active_branch_id;
   const activeBranch = props.bootstrap.branches.find((b) => b.id === activeBranchId);
   const activeDeviceId =
@@ -93,6 +147,13 @@ export function ShiftsPage(props: {
   }, [activeBranchId]);
 
   const openShift = props.bootstrap.open_shift;
+  const openShiftAgeHours = useMemo(() => {
+    if (!openShift?.opened_at) return 0;
+    const ms = Date.parse(openShift.opened_at);
+    return Number.isNaN(ms) ? 0 : (Date.now() - ms) / 3600000;
+  }, [openShift?.opened_at]);
+  const isAgedOpenShift = Boolean(openShift) && openShiftAgeHours >= 18;
+
   const denomTotalPiasters = EGP_DENOMINATIONS.reduce(
     (sum, d) => sum + d.piasters * (denomCounts[d.piasters] ?? 0),
     0,
@@ -202,6 +263,91 @@ export function ShiftsPage(props: {
     }
   };
 
+  const handleOpenZReport = async (
+    targetShift: NonNullable<typeof zReportShift>,
+  ): Promise<void> => {
+    setZReportShift(targetShift);
+    setZReportOpen(true);
+    setZReportBusy(true);
+    try {
+      const data = await fetchShiftZReportApi(targetShift.id);
+      setZReportData(data);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      setZReportOpen(false);
+    } finally {
+      setZReportBusy(false);
+    }
+  };
+
+  const handleShiftHandover = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!openShift || !handoverIncomingUserId || !handoverOutgoingPin || !handoverIncomingPin) return;
+    setHandoverBusy(true);
+    try {
+      const denomList = EGP_DENOMINATIONS.map((d) => ({
+        denomination_piasters: d.piasters,
+        count: denomCounts[d.piasters] ?? 0,
+        movement: 'in',
+      }));
+      await callKernelAction({
+        action: 'pos.shift.handover',
+        payload: {
+          shift_id: openShift.id,
+          counted_cash_piasters: countedCashPiasters,
+          outgoing_pin: handoverOutgoingPin.trim(),
+          incoming_user_id: handoverIncomingUserId,
+          incoming_pin: handoverIncomingPin.trim(),
+          counted_denominations_json: JSON.stringify(denomList),
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setHandoverOutgoingPin('');
+      setHandoverIncomingPin('');
+      props.notify('success', tx('تم تسليم الوردية وفتح الجديدة بنجاح.', 'Shift handover completed.'));
+      await Promise.all([loadShifts(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setHandoverBusy(false);
+    }
+  };
+
+  const handleExecuteTipPayout = async (approval: ManagerPinApproval): Promise<void> => {
+    if (!openShift) return;
+    const amt = parseEgpToPiasters(tipAmountEgp);
+    if (amt <= 0) return;
+    setTipBusy(true);
+    try {
+      await callKernelAction({
+        action: 'pos.shift.tipPayout',
+        payload: {
+          shift_id: openShift.id,
+          paid_from_account_role: tipFromRole,
+          payment_method: tipMethod,
+          amount_piasters: amt,
+          approved_by_user_id: approval.approverUserId,
+          recipient_notes: tipNotes.trim() || undefined,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+        overrideByUserId: approval.approverUserId,
+        managerPin: approval.pin,
+        reason: approval.reason,
+      });
+      setTipPinOpen(false);
+      setTipAmountEgp('');
+      setTipNotes('');
+      props.notify('success', tx('تم صرف البقشيش وترحيل القيد.', 'Tip payout posted.'));
+      await Promise.all([loadShifts(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setTipBusy(false);
+    }
+  };
+
   const shiftColumns: DataTableColumn<ShiftRecord>[] = [
     {
       key: 'cashier_name',
@@ -265,61 +411,71 @@ export function ShiftsPage(props: {
     {
       key: 'status',
       header: 'الحالة / الإجراء',
-      render: (s) =>
-        s.status === 'open' ? (
-          <Badge tone="info">مفتوحة</Badge>
-        ) : s.status === 'pending_manager_approval' ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge tone="warning">بانتظار اعتماد المدير</Badge>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => setResolveShift(s)}
-              icon={<ShieldAlert className="h-3 w-3" aria-hidden="true" />}
-            >
-              اعتماد التسوية
-            </Button>
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge tone="success">{tx('مغلقة', 'Closed')}</Badge>
-            {props.user.role_code !== 'cashier' ? (
+      render: (s) => (
+        <div className="flex flex-wrap items-center gap-2">
+          {s.status === 'open' ? (
+            <Badge tone="info">{tx('مفتوحة', 'Open')}</Badge>
+          ) : s.status === 'pending_manager_approval' ? (
+            <>
+              <Badge tone="warning">{tx('بانتظار الاعتماد', 'Pending')}</Badge>
               <Button
                 type="button"
                 variant="secondary"
                 size="sm"
-                onClick={() => {
-                  const branchName =
-                    props.bootstrap.branches.find((b) => b.id === s.branch_id)?.name ?? '';
-                  setPrintJob({
-                    templateId: 'thermal_80_daily_close',
-                    dailyClose: {
-                      shift_id: s.id,
-                      branch_name: branchName,
-                      cashier_name: s.cashier_name,
-                      opened_at: s.opened_at,
-                      closed_at: s.closed_at,
-                      opening_float_piasters: s.opening_float_piasters,
-                      orders_count: s.orders_count,
-                      sales_total_piasters: s.sales_total_piasters ?? 0,
-                      counted_cash_piasters: s.counted_cash_piasters,
-                      counted_card_piasters: s.counted_card_piasters,
-                      counted_wallet_piasters: s.counted_wallet_piasters,
-                      counted_instapay_piasters: s.counted_instapay_piasters,
-                      expected_cash_piasters: s.expected_cash_piasters,
-                      variance_cash_piasters: s.variance_cash_piasters,
-                      discrepancy_resolution: s.discrepancy_resolution,
-                    },
-                  });
-                }}
-                icon={<Printer className="h-3.5 w-3.5" aria-hidden="true" />}
+                onClick={() => setResolveShift(s)}
+                icon={<ShieldAlert className="h-3 w-3" aria-hidden="true" />}
               >
-                {t('printDailyClose')}
+                {tx('اعتماد التسوية', 'Resolve')}
               </Button>
-            ) : null}
-          </div>
-        ),
+            </>
+          ) : (
+            <Badge tone="success">{tx('مغلقة', 'Closed')}</Badge>
+          )}
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => void handleOpenZReport(s)}
+            icon={<FileBarChart className="h-3.5 w-3.5" aria-hidden="true" />}
+          >
+            {tx('تقرير Z', 'Z-Report')}
+          </Button>
+          {s.status === 'closed' && props.user.role_code !== 'cashier' ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                const branchName =
+                  props.bootstrap.branches.find((b) => b.id === s.branch_id)?.name ?? '';
+                setPrintJob({
+                  templateId: 'thermal_80_daily_close',
+                  dailyClose: {
+                    shift_id: s.id,
+                    branch_name: branchName,
+                    cashier_name: s.cashier_name,
+                    opened_at: s.opened_at,
+                    closed_at: s.closed_at,
+                    opening_float_piasters: s.opening_float_piasters,
+                    orders_count: s.orders_count,
+                    sales_total_piasters: s.sales_total_piasters ?? 0,
+                    counted_cash_piasters: s.counted_cash_piasters,
+                    counted_card_piasters: s.counted_card_piasters,
+                    counted_wallet_piasters: s.counted_wallet_piasters,
+                    counted_instapay_piasters: s.counted_instapay_piasters,
+                    expected_cash_piasters: s.expected_cash_piasters,
+                    variance_cash_piasters: s.variance_cash_piasters,
+                    discrepancy_resolution: s.discrepancy_resolution,
+                  },
+                });
+              }}
+              icon={<Printer className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              {t('printDailyClose')}
+            </Button>
+          ) : null}
+        </div>
+      ),
     },
   ];
 
@@ -332,17 +488,58 @@ export function ShiftsPage(props: {
           'Expected cash is hidden during blind count and revealed upon close',
         )}
         actions={
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => void loadShifts()}
-            icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
-          >
-            {t('refresh')}
-          </Button>
+          <div className="flex items-center gap-2">
+            {openShift ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() =>
+                  void handleOpenZReport({
+                    id: openShift.id,
+                    branch_id: openShift.branch_id,
+                    cashier_name: openShift.cashier_name,
+                    status: 'open',
+                    opened_at: openShift.opened_at,
+                    closed_at: null,
+                    opening_float_piasters: openShift.opening_float_piasters,
+                    counted_cash_piasters: null,
+                    counted_card_piasters: null,
+                    counted_wallet_piasters: null,
+                    counted_instapay_piasters: null,
+                    expected_cash_piasters: null,
+                    variance_cash_piasters: null,
+                    discrepancy_resolution: null,
+                    orders_count: 0,
+                    sales_total_piasters: null,
+                  })
+                }
+                icon={<FileBarChart className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                {tx('تقرير Z', 'Z-Report')}
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => void loadShifts()}
+              icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
+            >
+              {t('refresh')}
+            </Button>
+          </div>
         }
       />
+
+      {isAgedOpenShift ? (
+        <div className="rounded-[var(--radius-card)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-4 py-3 text-xs font-bold text-[var(--tone-warning-ink)]">
+          {tx(
+            `تنبيه: الوردية الحالية مفتوحة منذ ${Math.floor(openShiftAgeHours)} ساعة — يُفضل إغلاقها أو تسليمها للوردية التالية.`,
+            `Notice: Current shift has been open for ${Math.floor(openShiftAgeHours)} hours — close or handover recommended.`,
+          )}
+        </div>
+      ) : null}
 
       {!openShift ? (
         <Card className="p-6">
@@ -392,7 +589,8 @@ export function ShiftsPage(props: {
           </div>
         </Card>
       ) : (
-        <Card className="p-5">
+        <div className="space-y-6">
+          <Card className="p-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--outline-subtle)] pb-4">
             <div>
               <div className="flex items-center gap-2">
@@ -532,6 +730,171 @@ export function ShiftsPage(props: {
             </div>
           </form>
         </Card>
+
+          <div className="grid gap-6 xl:grid-cols-2">
+            {/* Dual-PIN Shift Handover */}
+            <Card className="space-y-3 p-5 text-xs">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                    {tx('تسليم الوردية (تقفيل وفتح فوري)', 'Dual-PIN Shift Handover')}
+                  </h3>
+                  <p className="text-[var(--ink-muted)]">
+                    {tx(
+                      'تسليم الدرج والعهد المعلقة من الكاشير المغادر إلى المستلم برقمي PIN',
+                      'Closes current shift, opens next shift, and carries open courier custodies forward',
+                    )}
+                  </p>
+                </div>
+                <ArrowLeftRight className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+              </div>
+              <form
+                onSubmit={(e) => {
+                  void handleShiftHandover(e);
+                }}
+                className="space-y-3"
+              >
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                      {tx('الكاشير المستلم', 'Incoming Cashier')}
+                    </label>
+                    <select
+                      value={handoverIncomingUserId}
+                      onChange={(e) => setHandoverIncomingUserId(e.target.value)}
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-semibold"
+                    >
+                      {props.bootstrap.users.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name} ({u.role_code})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                      {tx('PIN المغادر', 'Outgoing PIN')}
+                    </label>
+                    <input
+                      type="password"
+                      value={handoverOutgoingPin}
+                      onChange={(e) => setHandoverOutgoingPin(e.target.value)}
+                      placeholder="••••"
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                      {tx('PIN المستلم', 'Incoming PIN')}
+                    </label>
+                    <input
+                      type="password"
+                      value={handoverIncomingPin}
+                      onChange={(e) => setHandoverIncomingPin(e.target.value)}
+                      placeholder="••••"
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+                      required
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between text-[var(--ink-muted)]">
+                  <span>
+                    {tx('النقدية المجردة للتسليم:', 'Counted handover float:')}{' '}
+                    <strong className="text-[var(--ink-primary)] tabular-nums">
+                      {formatEgp(countedCashPiasters)}
+                    </strong>
+                  </span>
+                  <Button type="submit" variant="primary" size="sm" loading={handoverBusy}>
+                    {tx('تسليم الوردية', 'Handover Shift')}
+                  </Button>
+                </div>
+              </form>
+            </Card>
+
+            {/* Tip Payouts */}
+            <Card className="space-y-3 p-5 text-xs">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                    {tx('صرف بقشيش الموظفين', 'Staff Tip Payouts')}
+                  </h3>
+                  <p className="text-[var(--ink-muted)]">
+                    {tx(
+                      'صرف مستحقات البقشيش من الدرج أو الخزنة الرئيسية باعتماد المدير',
+                      'Disburse staff tips from drawer or main safe with manager approval',
+                    )}
+                  </p>
+                </div>
+                <Coins className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                    {tx('المبلغ (ج.م)', 'Amount (EGP)')}
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="0.5"
+                    value={tipAmountEgp}
+                    onChange={(e) => setTipAmountEgp(e.target.value)}
+                    placeholder="100"
+                    className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-bold tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                    {tx('الصرف من', 'Paid From')}
+                  </label>
+                  <select
+                    value={tipFromRole}
+                    onChange={(e) => setTipFromRole(e.target.value as 'cash_drawer' | 'main_safe')}
+                    className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-semibold"
+                  >
+                    <option value="cash_drawer">{tx('درج الكاشير', 'Cash Drawer')}</option>
+                    <option value="main_safe">{tx('الخزنة الرئيسية', 'Main Safe')}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                    {tx('الوسيلة', 'Method')}
+                  </label>
+                  <select
+                    value={tipMethod}
+                    onChange={(e) =>
+                      setTipMethod(e.target.value as 'cash' | 'card' | 'wallet' | 'instapay')
+                    }
+                    className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-semibold"
+                  >
+                    <option value="cash">{tx('كاش', 'Cash')}</option>
+                    <option value="card">{tx('بنك / كارت', 'Card')}</option>
+                    <option value="wallet">{tx('محفظة', 'Wallet')}</option>
+                    <option value="instapay">{tx('إنستاباي', 'InstaPay')}</option>
+                  </select>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={tipNotes}
+                  onChange={(e) => setTipNotes(e.target.value)}
+                  placeholder={tx('ملاحظات المستفيد...', 'Recipient notes...')}
+                  className="min-h-[var(--control-height)] flex-1 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={tipBusy || parseEgpToPiasters(tipAmountEgp) <= 0}
+                  onClick={() => setTipPinOpen(true)}
+                >
+                  {tx('صرف بقشيش', 'Disburse Tips')}
+                </Button>
+              </div>
+            </Card>
+          </div>
+        </div>
       )}
 
       {/* Closed Shifts Audit Table */}
@@ -579,6 +942,118 @@ export function ShiftsPage(props: {
         onCancel={() => setResolveShift(null)}
         onConfirm={handleResolveDiscrepancy}
       />
+
+      <ManagerPinModal
+        open={tipPinOpen}
+        title={tx('اعتماد صرف بقشيش الموظفين', 'Approve Staff Tip Payout')}
+        description={tx(
+          'صرف البقشيش من الدرج أو الخزنة يتطلب اعتماد + PIN المدير أو المالك.',
+          'Staff tip disbursement requires Manager or Owner PIN approval.',
+        )}
+        users={props.bootstrap.users}
+        defaultReason={tipNotes || 'صرف بقشيش وردية'}
+        busy={tipBusy}
+        onCancel={() => setTipPinOpen(false)}
+        onConfirm={handleExecuteTipPayout}
+      />
+
+      <Modal
+        open={zReportOpen}
+        title={`${tx('تقرير Z للوردية', 'Shift Z-Report')} ${zReportShift?.cashier_name ?? ''}`}
+        onClose={() => setZReportOpen(false)}
+      >
+        {zReportBusy ? (
+          <p className="py-4 text-xs text-[var(--ink-muted)]">
+            {tx('جاري تجهيز التقرير...', 'Loading Z-Report...')}
+          </p>
+        ) : zReportData ? (
+          <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-2.5">
+              <span className="font-bold text-[var(--ink-primary)]">
+                {zReportShift?.status === 'open' ? tx('وردية مفتوحة', 'Open Shift') : tx('وردية مغلقة', 'Closed Shift')}
+              </span>
+              {zReportData.blind_masked ? (
+                <Badge tone="warning">
+                  <EyeOff className="mr-1 inline h-3 w-3" aria-hidden="true" />
+                  {tx('وضع الجرد الأعمى مفعل', 'Blind Close Protected')}
+                </Badge>
+              ) : (
+                <Badge tone="success">{tx('بيانات مكشوفة للإدارة', 'Full Audit View')}</Badge>
+              )}
+            </div>
+
+            <div className="grid gap-2 sm:grid-cols-2">
+              {Object.entries(zReportData.payment_totals).map(([method, amount]) => (
+                <div
+                  key={method}
+                  className="flex items-center justify-between rounded-[var(--radius-control)] border border-[var(--outline-subtle)] px-3 py-2"
+                >
+                  <span className="font-semibold text-[var(--ink-secondary)]">{method}</span>
+                  <span className="font-bold tabular-nums text-[var(--ink-primary)]">
+                    {amount === null ? tx('مخفي (أعمى)', 'Hidden') : formatEgp(amount)}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-2">
+                <div className="text-[11px] text-[var(--ink-muted)]">{tx('المصروفات', 'Expenses')}</div>
+                <div className="font-bold">{zReportData.expenses.length}</div>
+              </div>
+              <div className="rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-2">
+                <div className="text-[11px] text-[var(--ink-muted)]">{tx('البقشيش', 'Tips')}</div>
+                <div className="font-bold">{zReportData.tip_payouts.length}</div>
+              </div>
+              <div className="rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-2">
+                <div className="text-[11px] text-[var(--ink-muted)]">{tx('التوريدات', 'Deposits')}</div>
+                <div className="font-bold">{zReportData.deposits.length}</div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" size="sm" onClick={() => setZReportOpen(false)}>
+                {tx('إغلاق', 'Close')}
+              </Button>
+              {!zReportData.blind_masked && zReportShift && zReportShift.status !== 'open' ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  icon={<Printer className="h-3.5 w-3.5" aria-hidden="true" />}
+                  onClick={() => {
+                    const branchName =
+                      props.bootstrap.branches.find((b) => b.id === zReportShift.branch_id)?.name ?? '';
+                    setPrintJob({
+                      templateId: 'thermal_80_daily_close',
+                      dailyClose: {
+                        shift_id: zReportShift.id,
+                        branch_name: branchName,
+                        cashier_name: zReportShift.cashier_name,
+                        opened_at: zReportShift.opened_at,
+                        closed_at: zReportShift.closed_at,
+                        opening_float_piasters: zReportShift.opening_float_piasters,
+                        orders_count: zReportShift.orders_count,
+                        sales_total_piasters: zReportShift.sales_total_piasters ?? 0,
+                        counted_cash_piasters: zReportShift.counted_cash_piasters,
+                        counted_card_piasters: zReportShift.counted_card_piasters,
+                        counted_wallet_piasters: zReportShift.counted_wallet_piasters,
+                        counted_instapay_piasters: zReportShift.counted_instapay_piasters,
+                        expected_cash_piasters: zReportShift.expected_cash_piasters,
+                        variance_cash_piasters: zReportShift.variance_cash_piasters,
+                        discrepancy_resolution: zReportShift.discrepancy_resolution,
+                      },
+                    });
+                    setZReportOpen(false);
+                  }}
+                >
+                  {tx('طباعة Z', 'Print Z')}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+      </Modal>
 
       <PrintPortal
         job={printJob}

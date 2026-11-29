@@ -11,9 +11,31 @@ export const nexcashServerPlugin: RuntimePluginDefinition = {
     const unreg = routes.register({
       pluginId: 'nexcore.plugin.nexcash',
       matches: (method, pathname) =>
-        method === 'GET' && (pathname === '/api/orders' || pathname === '/api/shifts'),
+        method === 'GET' &&
+        (pathname === '/api/orders' ||
+          pathname === '/api/shifts' ||
+          /^\/api\/shifts\/[^/]+\/z-report$/.test(pathname)),
       handle(reqCtx) {
         const { pathname, reqUrl, db, session, defaultBranchId, defaultDeviceId } = reqCtx;
+        const zMatch = /^\/api\/shifts\/([^/]+)\/z-report$/.exec(pathname);
+        if (zMatch && zMatch[1]) {
+          const shiftId = decodeURIComponent(zMatch[1]).trim();
+          const summary = executeRegisteredAction(
+            'pos.shift.zReportSummary',
+            { shift_id: shiftId },
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: defaultDeviceId,
+              enforcePluginEntitlements: true,
+              branchId: session.branchId ?? defaultBranchId,
+            },
+          ).data as { shift: { branch_id: string } };
+          reqCtx.assertBranchAccess(session, summary.shift.branch_id);
+          reqCtx.sendJson(reqCtx.res, 200, { ok: true, ...summary });
+          return;
+        }
         const branchId = reqCtx.resolveEffectiveBranchId(
           db,
           reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
