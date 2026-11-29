@@ -31,7 +31,7 @@ function latestSignedPhase() {
   return Math.max(...nums);
 }
 
-const GRAPH = 'docs/understand/knowledge-graph.json';
+const GRAPH = 'docs/business/understand/knowledge-graph.json';
 
 function sync(n) {
   let text = read(GRAPH);
@@ -56,8 +56,15 @@ const REQUIRED_FILES = [
   'PROJECT_STATUS.md',
   'openspec/config.yaml',
   'docs/00-INDEX.md',
-  'docs/PROCESS.md',
-  'docs/05-EXECUTION-ROADMAP.md',
+  'docs/architecture/PROCESS.md',
+  'docs/architecture/03-HARNESS-AND-PLUGIN-ARCHITECTURE.md',
+  'docs/architecture/04-OPERATIONS-AND-DEPLOYMENT-GUIDE.md',
+  'docs/architecture/05-EXECUTION-ROADMAP.md',
+  'docs/architecture/06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md',
+  'docs/business/01-EXECUTIVE-PITCH.md',
+  'docs/business/02-PRODUCT-CATALOG-AND-CONTROLS.md',
+  'docs/business/nexcore-map.html',
+  'docs/business/pitch-deck.html',
   GRAPH,
 ];
 
@@ -66,12 +73,23 @@ const RANGE_FILES = [
   'PROJECT_STATUS.md',
   'openspec/config.yaml',
   'docs/00-INDEX.md',
-  'docs/02-PRODUCT-CATALOG-AND-CONTROLS.md',
-  'docs/05-EXECUTION-ROADMAP.md',
+  'docs/business/02-PRODUCT-CATALOG-AND-CONTROLS.md',
+  'docs/architecture/05-EXECUTION-ROADMAP.md',
   'OWNER_VISION.md',
 ];
 
-const LINK_FILES = ['README.md', 'PROJECT_STATUS.md', 'OWNER_VISION.md', 'docs/00-INDEX.md'];
+const LINK_FILES = [
+  'README.md',
+  'PROJECT_STATUS.md',
+  'OWNER_VISION.md',
+  'docs/00-INDEX.md',
+  'docs/architecture/PROCESS.md',
+  'docs/architecture/03-HARNESS-AND-PLUGIN-ARCHITECTURE.md',
+  'docs/architecture/04-OPERATIONS-AND-DEPLOYMENT-GUIDE.md',
+  'docs/architecture/05-EXECUTION-ROADMAP.md',
+  'docs/architecture/06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md',
+  'docs/business/02-PRODUCT-CATALOG-AND-CONTROLS.md',
+];
 
 function check(n) {
   const problems = [];
@@ -107,7 +125,15 @@ function check(n) {
     }
   }
 
-  for (const rel of [`docs/phases/phase-${n}-plan.md`, `docs/reviews/phase-${n}-review.md`, `docs/diagrams/phase-${n}.html`]) {
+  // Historical artifacts for signed phase N live in docs/history/ (from Phase 10+, specs live in openspec/changes/)
+  const requiredSignedArtifacts = [
+    `docs/history/reviews/phase-${n}-review.md`,
+    `docs/history/diagrams/phase-${n}.html`,
+  ];
+  if (n <= 9) {
+    requiredSignedArtifacts.push(`docs/history/phases/phase-${n}-plan.md`);
+  }
+  for (const rel of requiredSignedArtifacts) {
     if (!exists(rel)) problems.push(`missing signed-phase artifact: ${rel}`);
   }
 
@@ -115,7 +141,7 @@ function check(n) {
     problems.push('OWNER_VISION.md: Vision Change Log section missing');
   }
 
-  // Broken local markdown links in the entry-point docs.
+  // Broken local markdown links across entry-point, architecture, and business docs.
   const linkRe = /\]\((\.{1,2}\/[^)#\s]+)(?:#[^)]*)?\)/g;
   for (const rel of LINK_FILES) {
     if (!exists(rel)) continue;

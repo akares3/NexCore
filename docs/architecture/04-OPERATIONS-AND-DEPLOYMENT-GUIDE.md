@@ -2,13 +2,13 @@
 
 > الدليل ده بيشرح ببساطة إزاي **NexCore** بيركب ويشتغل فعلياً عند العملاء (محل واحد، سلسلة فروع + مخزن رئيسي، أو شركة خدمات/مقاولات/تصنيع).
 >
-> **تفعيل الإضافات عند العميل:** المطور فقط (بـ `Developer PIN`) هو اللي يفعّل/يعطّل/يركّب الإضافات حسب الاتفاق التجاري (ومستقبلاً عن بُعد)، والعميل يشوف الكتالوج كله من شاشة `NexCore` الرئيسية ([OWNER_VISION.md](../OWNER_VISION.md)).
+> **تفعيل الإضافات عند العميل:** المطور فقط (بـ `Developer PIN`) هو اللي يفعّل/يعطّل/يركّب الإضافات حسب الاتفاق التجاري (ومستقبلاً عن بُعد)، وأي إضافة معطّلة مقفولة فعلياً على السيرفر والـ `MCP` بـ `403 PLUGIN_DISABLED` والعميل يشوف الكتالوج كله من شاشة `NexCore` الرئيسية ([OWNER_VISION.md](../../OWNER_VISION.md)).
 
 ---
 
 ## 1. طوبولوجيا التشغيل (`Hybrid Offline-First Topology`)
 
-المبدأ الأساسي المعتمد في [ADR-002](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-002-topology.md)، [ADR-013](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-013-cloud-sync-idempotency-and-owner-pwa.md)، و[ADR-014](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-014-desktop-electron-and-thermal-printer.md): **الفرع لا يتوقف أبداً بسبب الإنترنت، والمالك لا يعمى أبداً عن فروعه.**
+المبدأ الأساسي المعتمد في [ADR-002](./adr/ADR-002-topology.md)، [ADR-013](./adr/ADR-013-cloud-sync-idempotency-and-owner-pwa.md)، و[ADR-014](./adr/ADR-014-desktop-electron-and-thermal-printer.md): **الفرع لا يتوقف أبداً بسبب الإنترنت، والمالك لا يعمى أبداً عن فروعه.**
 
 ```mermaid
 flowchart TB
@@ -47,7 +47,7 @@ flowchart TB
 
 | الجهاز | المواصفات المطلوبة | طريقة الربط مع `NexCore` |
 | :--- | :--- | :--- |
-| **جهاز الفرع الرئيسي (`Windows Desktop`)** | أي كمبيوتر أو لابتوب Windows 10/11 (رام 4GB+، SSD) أو جهاز POS بشاشة لمس. | تطبيق **`Electron`** يفتح بدبل كليك (مثبّت Windows أو Portable `.exe`) ويشغّل واجهة **NexCore Espresso-Fiori** (وضع `Cozy` للتاتش و`Compact` للإدارة + `Ctrl+K` + Dark Mode) + السيرفر المحلي + `SQLite WAL` تلقائياً بدون شاشة أوامر ([ADR-014](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-014-desktop-electron-and-thermal-printer.md)، [ADR-016](file:///d:/Brave%20Downloads/NexCore/docs/adr/ADR-016-espresso-fiori-design-system-and-ux.md)). |
+| **جهاز الفرع الرئيسي (`Windows Desktop`)** | أي كمبيوتر أو لابتوب Windows 10/11 (رام 4GB+، SSD) أو جهاز POS بشاشة لمس. | تطبيق **`Electron`** يفتح بدبل كليك (مثبّت Windows أو Portable `.exe`) ويشغّل واجهة **NexCore Espresso-Fiori** (وضع `Cozy` للتاتش و`Compact` للإدارة + `Ctrl+K` + Dark Mode) + السيرفر المحلي + `SQLite WAL` تلقائياً بدون شاشة أوامر ([ADR-014](./adr/ADR-014-desktop-electron-and-thermal-printer.md)، [ADR-016](./adr/ADR-016-espresso-fiori-design-system-and-ux.md)). |
 | **قارئ الباركود (`Barcode Scanner`)** | أي قارئ باركود عادي USB أو Bluetooth (وضع Keyboard Wedge الافتراضي). | شغال مباشرة في واجهة الكاشير والـ Desktop بدون تعريفات معقدة — مجرد تمرير الباركود يضيف الصنف والمقاس واللون فوراً. |
 | **طابعة الريسيت الحرارية (`Thermal Printer`)** | طابعة حرارية `80mm` أو `58mm` تدعم `ESC/POS` (شبكة `LAN TCP 9100` أو `USB`). | مدعومة بناقلين إنتاجيين في `ThermalPrintWorker` (`TCP 9100` + `USB/Windows Print Spooler`) مع منع الطباعة المكررة لو الكهرباء قطعت. |
 | **أجهزة إضافية داخل الفرع (اختياري)** | تابلت أو موبايل للمخزن أو كاشير إضافي أو شاشة مطبخ (`KDS`). | تفتح عنوان جهاز الفرع على نفس شبكة الواي فاي المحلية بدون تثبيت برامج إضافية. |
@@ -77,7 +77,7 @@ flowchart TB
 عند تركيب **NexCore** لأول فرع لدى أي Vendor في القاهرة — بدون أي حاجة لسطر أوامر:
 1. تشغيل تطبيق **NexCore** بدبل كليك على جهاز الكاشير (أو فتح `http://127.0.0.1:4170` للنسخة التجريبية).
 2. من **الإعدادات ← بدء شركة جديدة فارغة (`Day-1 Blank Company`)** (أو استخدام باقة الـ Demo للتجربة):
-   - تفعيل الـ Plugins المناسبة لنشاط العميل (`Retail Mode` أو `Cafe/F&B Mode`) بضغطة زر.
+   - تفعيل باقة النشاط المناسبة للعميل (`retail` / `fnb` / `services` / `contracting` / `furniture` / `hybrid`) بضغطة زر وتخصيص أي إضافة بحرية بـ `Developer PIN`.
    - إنشاء الفروع والمخازن (`المخزن الرئيسي` + فروع البيع) وضبط الطابعة الحرارية (`80mm/58mm` — `TCP 9100` أو `USB`).
    - إضافة الموظفين (المالك، مدير الفرع، الكاشير، أمين المخزن) بأرقام `PIN` شخصية مشفّرة بـ `Argon2id`.
    - إدخال التصنيفات والأصناف بالألوان والمقاسات والباركود + تسجيل فواتير المشتريات الأولى من الموردين أو الأرصدة الافتتاحية.

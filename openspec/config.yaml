@@ -2,31 +2,38 @@ schema: spec-driven
 
 context: |
   Product: NexCore Business OS & ERP (Modular "Everything-is-a-Plugin", Offline-First, Agent-Native ERP by NexSolutions for the Egyptian market).
-  Verified Signed Baseline: phase-0-accepted through phase-9-accepted (clean HEAD 9a1fcf4).
+  Verified Signed Baseline: phase-0-accepted through phase-9-accepted (+ Pre-Phase 10 Hardening: Perpetual Inventory Stock-vs-GL Parity, Live NexCorePluginRuntime + 403 PLUGIN_DISABLED + 5 Capability Seams + ClientPluginRegistry, and Single-Source-of-Truth Docs).
   Tech stack: 100% TypeScript Monorepo, Node.js (>=22), built-in node:sqlite, React + Vite + Tailwind, Vitest, pnpm + Turborepo.
   Non-Negotiable Constraints:
   - Protected Kernel: 61 SQLite tables, 16 Triggers, 35 GL accounts, 7 roles, 66 permissions (Appendix E of nexcore_master_plan_v2.5.md). Future v2.6 expansions (Phase 12) must be forward-only additive migrations without altering the 16 triggers or signed phase-0..9 tags.
+  - Perpetual Inventory (Stock-vs-GL Parity): Every stock value change (opening 1210/3010, recordWaste 5020/1210, reconcile 5030/1210, purchases, transfer shortages, POS sales/refunds) MUST post balanced integer-piaster GL entries atomically and block closed accounting periods.
   - Zero type/lint bypasses (`any`, `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, `vi.mock`, `jest.mock`).
-  - Clean-room policy: `erpnext` (GPLv3) and `twenty` server/front core (AGPLv3) are reference-only (ZERO source code copied). Permitted adaptations use MIT/Apache-2.0 libraries (`deepseek-harness`, `t3code`, `codegraph`, `ponytail`, `archify`, `OpenSpec`, `Understand-Anything`, `twenty-ui`/`twenty-agent-skills` MIT packages) cleanly rewritten in pure TypeScript and logged in THIRD_PARTY_NOTICES.md.
-  - Governance: All Phase 8+ changes flow through Antigravity Swarm (Neon Coordinator + Hydrogen isolated `workspace: "share"` Builders + Fresh Neon XHigh Reviewer with NO `fork` signing `phase-N-accepted`).
+  - Unbreakable Agent-Native / Everything-CLI Parity (`scripts/lint-agent-parity.mjs`) & Plugin Boundaries (`scripts/lint-plugin-boundaries.mjs`): every Web UI read/write capability MUST execute through registered `defineAction` endpoints loaded by CLI & MCP, and disabled plugins MUST fail with `403 PLUGIN_DISABLED` on Server and MCP.
+  - Strict UX Microcopy & Full AR/EN Bilingual UI: concise action-oriented buttons (1-3 words max), zero code jargon in UI copy, full AR/EN offline dictionary coverage with fixed 52px left-rail layout geometry across language toggles.
+  - Clean-room policy: `erpnext` (GPLv3) and `twenty` server/front core (AGPLv3) are reference-only (ZERO source code copied). Permitted adaptations use MIT/Apache-2.0 libraries cleanly rewritten in pure TypeScript and logged in THIRD_PARTY_NOTICES.md.
+  - Governance: All Phase 10+ changes live exclusively in `openspec/changes/<change>/` (no duplicate `docs/phases/phase-N-plan.md`), follow mandatory `Clarify` + `Goldfish Pre-Code Review` gates before build, execute via Antigravity Swarm (Neon Coordinator + Hydrogen isolated `workspace: "share"` Builders), and require a Fresh Neon XHigh Reviewer (NO `fork`) signing `phase-N-accepted`.
 
   Founder Communication Language:
   - Always explain changes, proposals, and status updates to the founder in plain Egyptian Arabic ("من القشرة": business value, anti-theft security, and UX), without code jargon or manual file editing requests.
 
   Cross-Platform & Offline Rules:
   - Target OS is Windows (local shop LAN server + desktop wrapper). Always use `path.join()` / `path.resolve()`, never assume `/` path separators in Node code, and verify locally offline without external network dependencies.
-  - Client UI assets (`apps/web-shell/dist`, `docs/diagrams/*.html`, `docs/nexcore-map.html`, `docs/pitch-deck.html`) must remain 100% offline with zero external CDN fetches.
+  - Client UI assets (`apps/web-shell/dist`, `docs/history/diagrams/*.html`, `docs/business/nexcore-map.html`, `docs/business/pitch-deck.html`) must remain 100% offline with zero external CDN fetches.
 
 rules:
+  clarify:
+    - Before freezing any phase plan or writing code, ask the founder 3 to 5 concise, decisive questions in plain Egyptian Arabic to resolve business, accounting, security, or UX ambiguities (inspired by GitHub Spec-Kit).
+  goldfish_pre_code_review:
+    - Before dispatching Builder workers, launch a fresh empty-context reviewer (NO `fork`) to audit `openspec/changes/<change>/` on 3 filters: (1) Simplicity & anti-bloat, (2) Spec completeness with zero hidden assumptions or regressions against signed phase-0..9 tests, (3) Full alignment with `Everything-is-a-Plugin`, Agent-Native parity, and Perpetual Inventory.
   specs:
     - Write requirements and scenarios in clear user-facing product & financial behavior language (`SHALL`, `WHEN`, `THEN`).
-    - Specify exact currency precision (`INTEGER` piasters, `milli-piasters` for recipe cost), RBAC roles, PIN gates, and Stock-vs-GL atomicity where financial or stock state changes.
+    - Specify exact currency precision (`INTEGER` piasters, `milli-piasters` for recipe cost), RBAC roles, PIN gates, plugin entitlement (`403 PLUGIN_DISABLED`), and Stock-vs-GL atomicity where financial or stock state changes.
     - Explicitly call out Windows offline path and LAN multi-terminal constraints when applicable.
   proposal:
     - Reference `OWNER_VISION.md` and confirm alignment with the Business OS & Everything-is-a-Plugin North Star.
-    - Reference the exact target Phase (`Phase 9..12`), `ERPNext`/`Twenty`/`deepseek-harness` benchmark alignment, and confirmation of zero regression on `phase-0..8`.
+    - Reference the exact target Phase (`Phase 10..12`), `ERPNext`/`Twenty`/`deepseek-harness` benchmark alignment, and confirmation of zero regression on `phase-0..9`.
   design:
-    - Document module boundaries (`Kernel -> Harness -> Plugins`), ensuring zero direct plugin SQL writes against protected tables (`scripts/lint-plugin-boundaries.mjs`).
+    - Document module boundaries (`Kernel -> Harness/Runtime -> Server & Client Plugins`), ensuring zero direct plugin SQL writes against protected tables (`scripts/lint-plugin-boundaries.mjs`) and zero circular workspace dependencies.
   tasks:
-    - Assign explicit non-overlapping file ownership per Swarm Builder worker, include `PN-T01..PN-Txx` test IDs in `feature_list.json`, `ADR-0xx`, offline diagram `docs/diagrams/phase-N.{mmd,html}`, and `acceptance/phase-N/run`.
+    - Assign explicit non-overlapping file ownership per Swarm Builder worker, include `PN-T01..PN-Txx` test IDs in `feature_list.json`, `docs/architecture/adr/ADR-0xx`, offline diagram `docs/history/diagrams/phase-N.{mmd,html}`, and `acceptance/phase-N/run`.
     - Wait for `phaseN-reviewer` (`VERDICT: ACCEPTED` + `sign-phase.mjs`) before archiving a change into `openspec/changes/archive/` and updating `openspec/specs/`.
