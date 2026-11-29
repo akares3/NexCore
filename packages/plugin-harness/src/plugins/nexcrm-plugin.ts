@@ -352,10 +352,35 @@ function hydrateCustomerProfile(
   };
 }
 
+const CRM_ALLOWED_USER_ROLES = new Set(['owner', 'manager', 'accountant', 'cashier']);
+
+function assertCrmRoleAllowed(
+  db: DatabaseSync,
+  actorType: 'user' | 'ai_agent' | 'system',
+  actorId: string | null,
+): void {
+  if (actorType !== 'user' || !actorId) {
+    return;
+  }
+  const row = db
+    .prepare(
+      `SELECT r.code AS role_code
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE u.id = ?`,
+    )
+    .get(actorId) as { role_code: string } | undefined;
+  const roleCode = row?.role_code ?? '';
+  if (!CRM_ALLOWED_USER_ROLES.has(roleCode)) {
+    throw new Error(`RBAC_DENIED: role '${roleCode}' cannot access NexCRM`);
+  }
+}
+
 export const crmCustomerUpsertAction = defineAction<CustomerUpsertInput, CustomerUpsertOutput>({
   name: 'crm.customer.upsert',
-  module: 'pos',
+  module: 'crm',
   permissionCode: 'pos.order.create',
+  additionalPermissionCodes: ['accounting.reports.read'],
   description:
     'NexCRM Plugin: creates or updates a retail customer profile keyed by HMAC-hashed phone number.',
   supportsIdempotency: true,
@@ -376,6 +401,7 @@ export const crmCustomerUpsertAction = defineAction<CustomerUpsertInput, Custome
     return output.customer_id;
   },
   handler(ctx, input) {
+    assertCrmRoleAllowed(ctx.db, ctx.actorType, ctx.actorId);
     const digits = normalizeEgyptianPhone(input.phone);
     const phoneHmac = computePhoneSearchHmac(digits, ctx.db);
     const phoneLast4 = digits.slice(-4);
@@ -448,8 +474,9 @@ export const crmCustomerUpsertAction = defineAction<CustomerUpsertInput, Custome
 
 export const crmCustomerLookupAction = defineAction<CustomerLookupInput, CustomerLookupOutput>({
   name: 'crm.customer.lookup',
-  module: 'pos',
+  module: 'crm',
   permissionCode: 'pos.order.read',
+  additionalPermissionCodes: ['accounting.reports.read'],
   description:
     'NexCRM Plugin: looks up customer(s) by last 4 phone digits, full phone, ID, or name, returning purchase history, VIP tier, loyalty points, and WhatsApp link.',
   supportsIdempotency: false,
@@ -468,6 +495,7 @@ export const crmCustomerLookupAction = defineAction<CustomerLookupInput, Custome
     };
   },
   handler(ctx, input) {
+    assertCrmRoleAllowed(ctx.db, ctx.actorType, ctx.actorId);
     const q = (input.query ?? '').trim();
     const digitsOnly = q.replace(/\D+/g, '');
 
@@ -508,6 +536,205 @@ export const crmCustomerLookupAction = defineAction<CustomerLookupInput, Custome
 
     return {
       matches: rows.map((cust) => hydrateCustomerProfile(ctx.db, cust, input.whatsapp_message_ar)),
+    };
+  },
+});
+
+export interface CustomerListInput {
+  query?: string;
+  segment?: 'all' | 'vip' | 'dormant' | 'credit';
+  branch_id?: string;
+  limit: number;
+  offset: number;
+}
+
+export interface CustomerListRecord extends CustomerDirectorySummary {
+  outstanding_balance_piasters: number;
+  is_dormant: boolean;
+}
+
+export interface CustomerListOutput {
+  total_count: number;
+  limit: number;
+  offset: number;
+  customers: CustomerListRecord[];
+}
+
+export const crmCustomerListAction = defineAction<CustomerListInput, CustomerListOutput>({
+  name: 'crm.customer.list',
+  module: 'crm',
+  permissionCode: 'pos.order.read',
+  additionalPermissionCodes: ['accounting.reports.read'],
+  description:
+    'NexCRM Plugin: lists customers with VIP status, loyalty points, dormant flag (>30d), and outstanding credit balance (no sensitive hashes exposed).',
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'customer',
+  validate(raw) {
+    const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'crm.customer.list');
+    const rawSeg = optionalString(obj, 'segment') ?? 'all';
+    if (rawSeg !== 'all' && rawSeg !== 'vip' && rawSeg !== 'dormant' && rawSeg !== 'credit') {
+      throw new Error('crm.customer.list.segment must be all, vip, dormant, or credit');
+    }
+    const rawLimit = typeof obj['limit'] === 'number' ? Math.trunc(obj['limit']) : 100;
+    const rawOffset = typeof obj['offset'] === 'number' ? Math.trunc(obj['offset']) : 0;
+    return {
+      query: optionalString(obj, 'query'),
+      segment: rawSeg,
+      branch_id: optionalString(obj, 'branch_id'),
+      limit: Math.max(1, Math.min(500, Number.isFinite(rawLimit) ? rawLimit : 100)),
+      offset: Math.max(0, Number.isFinite(rawOffset) ? rawOffset : 0),
+    };
+  },
+  getEntityId: () => 'customers_list',
+  handler(ctx, input) {
+    assertCrmRoleAllowed(ctx.db, ctx.actorType, ctx.actorId);
+    const outstandingRows = (
+      input.branch_id
+        ? ctx.db
+            .prepare(
+              `SELECT customer_id, COALESCE(SUM(amount_due_piasters), 0) AS outstanding_balance_piasters
+               FROM orders
+               WHERE customer_id IS NOT NULL
+                 AND branch_id = ?
+                 AND amount_due_piasters > 0
+                 AND status NOT IN ('voided_before_prep', 'voided_after_prep', 'refunded')
+               GROUP BY customer_id`,
+            )
+            .all(input.branch_id)
+        : ctx.db
+            .prepare(
+              `SELECT customer_id, COALESCE(SUM(amount_due_piasters), 0) AS outstanding_balance_piasters
+               FROM orders
+               WHERE customer_id IS NOT NULL
+                 AND amount_due_piasters > 0
+                 AND status NOT IN ('voided_before_prep', 'voided_after_prep', 'refunded')
+               GROUP BY customer_id`,
+            )
+            .all()
+    ) as unknown as Array<{
+      customer_id: string;
+      outstanding_balance_piasters: number;
+    }>;
+
+    const outstandingByCustomer = new Map<string, number>();
+    for (const row of outstandingRows) {
+      outstandingByCustomer.set(
+        row.customer_id,
+        Math.max(0, Math.trunc(Number(row.outstanding_balance_piasters ?? 0))),
+      );
+    }
+
+    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+    const allSummaries = listCustomerSummaries(ctx.db, {
+      query: input.query,
+    }).map<CustomerListRecord>((c) => {
+      const lastMs = c.last_order_at ? Date.parse(c.last_order_at) : Number.NaN;
+      const isDormant = !c.last_order_at || Number.isNaN(lastMs) || nowMs - lastMs > thirtyDaysMs;
+      return {
+        ...c,
+        outstanding_balance_piasters: outstandingByCustomer.get(c.id) ?? 0,
+        is_dormant: isDormant,
+      };
+    });
+
+    const filtered = allSummaries.filter((c) => {
+      if (input.segment === 'vip') return c.is_vip;
+      if (input.segment === 'dormant') return c.is_dormant;
+      if (input.segment === 'credit') return c.outstanding_balance_piasters > 0;
+      return true;
+    });
+
+    const page = filtered.slice(input.offset, input.offset + input.limit);
+    return {
+      total_count: filtered.length,
+      limit: input.limit,
+      offset: input.offset,
+      customers: page,
+    };
+  },
+});
+
+export interface CustomerOrdersInput {
+  customer_id: string;
+  branch_id?: string;
+  limit: number;
+}
+
+export interface CustomerOrdersOutput {
+  customer_id: string;
+  orders: Array<{
+    id: string;
+    branch_id: string;
+    order_number: string;
+    order_type: string;
+    status: string;
+    total_piasters: number;
+    discount_piasters: number;
+    tax_piasters: number;
+    created_at: string;
+    completed_at: string | null;
+  }>;
+}
+
+export const crmCustomerOrdersAction = defineAction<CustomerOrdersInput, CustomerOrdersOutput>({
+  name: 'crm.customer.orders',
+  module: 'crm',
+  permissionCode: 'pos.order.read',
+  additionalPermissionCodes: ['accounting.reports.read'],
+  description: 'NexCRM Plugin: lists customer purchase orders scoped optionally by branch.',
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'customer',
+  validate(raw) {
+    const obj = asRecord(raw, 'crm.customer.orders');
+    const rawLimit = typeof obj['limit'] === 'number' ? Math.trunc(obj['limit']) : 50;
+    return {
+      customer_id: requireString(obj, 'customer_id', 'crm.customer.orders'),
+      branch_id: optionalString(obj, 'branch_id'),
+      limit: Math.max(1, Math.min(200, Number.isFinite(rawLimit) ? rawLimit : 50)),
+    };
+  },
+  getEntityId: (input) => input.customer_id,
+  handler(ctx, input) {
+    assertCrmRoleAllowed(ctx.db, ctx.actorType, ctx.actorId);
+    const exists = ctx.db
+      .prepare('SELECT id FROM customers WHERE id = ?')
+      .get(input.customer_id) as { id: string } | undefined;
+    if (!exists) {
+      throw new Error(`CUSTOMER_NOT_FOUND: '${input.customer_id}'`);
+    }
+
+    const orders = (
+      input.branch_id
+        ? ctx.db
+            .prepare(
+              `SELECT id, branch_id, order_number, order_type, status, total_piasters,
+                      discount_piasters, tax_piasters, created_at, completed_at
+               FROM orders
+               WHERE customer_id = ? AND branch_id = ?
+               ORDER BY created_at DESC, rowid DESC
+               LIMIT ?`,
+            )
+            .all(input.customer_id, input.branch_id, input.limit)
+        : ctx.db
+            .prepare(
+              `SELECT id, branch_id, order_number, order_type, status, total_piasters,
+                      discount_piasters, tax_piasters, created_at, completed_at
+               FROM orders
+               WHERE customer_id = ?
+               ORDER BY created_at DESC, rowid DESC
+               LIMIT ?`,
+            )
+            .all(input.customer_id, input.limit)
+    ) as unknown as CustomerOrdersOutput['orders'];
+
+    return {
+      customer_id: input.customer_id,
+      orders,
     };
   },
 });

@@ -100,6 +100,7 @@ export interface NexCorePluginManifest {
   default_enabled: boolean;
   availability?: PluginAvailability;
   icon?: string;
+  logo_url?: string;
   ui_schema?: PluginUiSchema;
   client_entry?: string;
 }
@@ -117,6 +118,7 @@ export interface ExternalPluginManifest {
   default_enabled?: boolean;
   availability?: PluginAvailability;
   icon?: string;
+  logo_url?: string;
   ui_schema?: PluginUiSchema;
   client_entry?: string;
   author?: string;
@@ -131,6 +133,7 @@ export interface CatalogPluginItem {
   version: string;
   vertical: PluginVertical;
   icon?: string;
+  logo_url?: string;
   availability: PluginAvailability;
   is_installed: boolean;
   is_enabled: boolean;
@@ -151,7 +154,22 @@ export interface PluginRuntimeStatus {
   updated_at: string | null;
 }
 
-export type VerticalPresetName = 'retail' | 'fnb' | 'hybrid';
+export type VerticalPresetName =
+  | 'retail'
+  | 'fnb'
+  | 'services'
+  | 'contracting'
+  | 'furniture'
+  | 'hybrid';
+
+export interface VerticalPresetDefinition {
+  id: VerticalPresetName;
+  label_ar: string;
+  label_en: string;
+  description_ar: string;
+  enabled_plugins: readonly string[];
+  nexcash_mode?: string;
+}
 
 export type DryRunProposalStatus = 'pending_approval' | 'executed' | 'rejected';
 
@@ -163,6 +181,10 @@ export interface DryRunProposalRecord {
   summary_ar: string;
   proposed_by_agent_id: string;
   dry_run_preview: unknown;
+  preview_ids_are_ephemeral?: boolean;
+  preview_id_note?: string;
+  stabilized_id_field?: string | null;
+  stabilized_id_value?: string | null;
   execution_idempotency_key: string;
   status: DryRunProposalStatus;
   created_at: string;
@@ -170,6 +192,7 @@ export interface DryRunProposalRecord {
   decided_by_user_id: string | null;
   decision_reason: string | null;
   executed_audit_id: string | null;
+  confirmed_entity_id?: string | null;
   execution_result: unknown;
 }
 

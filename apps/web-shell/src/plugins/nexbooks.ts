@@ -1,0 +1,101 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { executeRegisteredAction } from '@nexcore/core';
+import type { RuntimePluginDefinition } from '@nexcore/plugin-harness';
+import type { PluginRouteRegistry } from './route-context.js';
+
+export const nexbooksServerPlugin: RuntimePluginDefinition = {
+  id: 'nexcore.plugin.nexbooks',
+  inject: ['http.routes'],
+  setup(ctx) {
+    const routes = ctx.get<PluginRouteRegistry>('http.routes');
+
+    const unreg = routes.register({
+      pluginId: 'nexcore.plugin.nexbooks',
+      matches: (method, pathname) =>
+        method === 'GET' &&
+        (pathname === '/api/accounting/overview' || pathname === '/api/accounting/export'),
+      handle(reqCtx) {
+        const { pathname, reqUrl, res, db, session, defaultBranchId, defaultDeviceId } = reqCtx;
+        reqCtx.requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
+        const branchId = reqCtx.resolveEffectiveBranchId(
+          db,
+          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+        );
+        reqCtx.assertBranchAccess(session, branchId);
+        const deviceId = reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId);
+
+        if (pathname === '/api/accounting/overview') {
+          const now = new Date();
+          const todayStr = now.toISOString().slice(0, 10);
+          const monthStartStr = `${todayStr.slice(0, 7)}-01`;
+          const fromDate = reqUrl.searchParams.get('from_date') ?? monthStartStr;
+          const toDate = reqUrl.searchParams.get('to_date') ?? todayStr;
+          const yearParam = Number.parseInt(reqUrl.searchParams.get('year') ?? todayStr.slice(0, 4), 10);
+          const monthParam = Number.parseInt(reqUrl.searchParams.get('month') ?? todayStr.slice(5, 7), 10);
+          const year = Number.isInteger(yearParam) && yearParam >= 2020 ? yearParam : now.getUTCFullYear();
+          const month =
+            Number.isInteger(monthParam) && monthParam >= 1 && monthParam <= 12
+              ? monthParam
+              : now.getUTCMonth() + 1;
+
+          const overview = executeRegisteredAction(
+            'accounting.overview.read',
+            { branch_id: branchId, from_date: fromDate, to_date: toDate, year, month },
+            { db, actorType: 'user', actorId: session.userId, deviceId, enforcePluginEntitlements: true, branchId },
+          ).data as Record<string, unknown>;
+
+          reqCtx.sendJson(res, 200, {
+            ok: true,
+            ...overview,
+          });
+          return;
+        }
+
+        // GET /api/accounting/export
+        const todayStr = new Date().toISOString().slice(0, 10);
+        const fromDate = reqUrl.searchParams.get('from_date') ?? `${todayStr.slice(0, 7)}-01`;
+        const toDate = reqUrl.searchParams.get('to_date') ?? todayStr;
+        const formatRaw = reqUrl.searchParams.get('format') ?? 'xlsx';
+        const format = formatRaw === 'csv' ? 'csv' : 'xlsx';
+        const tmpFile = path.join(os.tmpdir(), `nexcore-export-${crypto.randomUUID()}.${format}`);
+
+        try {
+          const exportRes = executeRegisteredAction(
+            'accounting.reports.dailyExport',
+            {
+              branch_id: branchId,
+              from_date: fromDate,
+              to_date: toDate,
+              format,
+              output_path: tmpFile,
+            },
+            { db, actorType: 'user', actorId: session.userId, deviceId, enforcePluginEntitlements: true, branchId },
+          ).data as { file_path: string };
+
+          const bytes = fs.readFileSync(exportRes.file_path);
+          const safeBranch = reqCtx.sanitizeFilenameSegment(branchId);
+          const safeFrom = reqCtx.sanitizeFilenameSegment(fromDate);
+          const safeTo = reqCtx.sanitizeFilenameSegment(toDate);
+          res.writeHead(200, {
+            'Content-Type':
+              format === 'xlsx'
+                ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                : 'text/csv; charset=utf-8',
+            'Content-Disposition': `attachment; filename="nexcore-ledger-${safeBranch}-${safeFrom}_${safeTo}.${format}"`,
+            'Cache-Control': 'no-store',
+          });
+          res.end(bytes);
+        } finally {
+          if (fs.existsSync(tmpFile)) {
+            fs.rmSync(tmpFile, { force: true });
+          }
+        }
+      },
+    });
+
+    ctx.effect(unreg);
+  },
+};

@@ -14,9 +14,11 @@ export interface AgentConnectionRecord {
   token_id: string;
   branch_id: string;
   all_branches: boolean;
+  db_path?: string | null;
   config_path: string;
   skill_dir: string;
   backup_path: string | null;
+  legacy_backup_path?: string | null;
   connected_at: string;
 }
 
@@ -27,6 +29,7 @@ export interface AutoConnectorOptions {
   skillsSourceDir?: string;
   nexcoreCliPath?: string;
   nodeExecutable?: string;
+  nexcoreDbPath?: string;
 }
 
 export interface ConnectAgentInput {
@@ -36,6 +39,7 @@ export interface ConnectAgentInput {
   issuerUserId: string;
   deviceId: string;
   ttlHours?: number;
+  nexcoreDbPath?: string;
 }
 
 export interface DisconnectAgentInput {
@@ -89,8 +93,8 @@ function getAgentPaths(
       };
     case 'agy':
       return {
-        configPath: path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
-        skillDir: path.join(homeDir, '.gemini', 'antigravity', 'skills', 'nexcore-erp'),
+        configPath: path.join(homeDir, '.gemini', 'config', 'mcp_config.json'),
+        skillDir: path.join(homeDir, '.gemini', 'config', 'skills', 'nexcore-erp'),
         format: 'json',
         mcpKey: 'mcpServers',
       };
@@ -130,6 +134,7 @@ function upsertJsonMcpConfig(params: {
   args: readonly string[];
   branchId: string;
   token: string;
+  nexcoreDbPath?: string;
 }): void {
   let root: Record<string, unknown> = {};
   if (fs.existsSync(params.configPath)) {
@@ -148,29 +153,67 @@ function upsertJsonMcpConfig(params: {
       ? { ...(root[params.mcpKey] as Record<string, unknown>) }
       : {};
 
+  const envBlock: Record<string, string> = {
+    NEXCORE_BRANCH_ID: params.branchId,
+    NEXCORE_MCP_TOKEN: params.token,
+  };
+  if (params.nexcoreDbPath) {
+    envBlock['NEXCORE_DB'] = params.nexcoreDbPath;
+  }
+
   if (params.format === 'opencode') {
     existingServers['nexcore-erp'] = {
       type: 'local',
       command: [params.command, ...params.args],
-      environment: {
-        NEXCORE_BRANCH_ID: params.branchId,
-        NEXCORE_MCP_TOKEN: params.token,
-      },
+      environment: envBlock,
       enabled: true,
     };
   } else {
     existingServers['nexcore-erp'] = {
       command: params.command,
       args: [...params.args],
-      env: {
-        NEXCORE_BRANCH_ID: params.branchId,
-        NEXCORE_MCP_TOKEN: params.token,
-      },
+      env: envBlock,
     };
   }
 
   root[params.mcpKey] = existingServers;
   fs.writeFileSync(params.configPath, `${JSON.stringify(root, null, 2)}\n`, 'utf8');
+}
+
+function cleanupLegacyAgyConfig(
+  homeDir: string,
+  backupsDir: string,
+): { legacyBackupPath: string | null } {
+  const legacyConfigPath = path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json');
+  const legacySkillDir = path.join(homeDir, '.gemini', 'antigravity', 'skills', 'nexcore-erp');
+  let legacyBackupPath: string | null = null;
+
+  if (fs.existsSync(legacyConfigPath)) {
+    try {
+      const raw = fs.readFileSync(legacyConfigPath, 'utf8').trim();
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const servers =
+          typeof parsed['mcpServers'] === 'object' &&
+          parsed['mcpServers'] !== null &&
+          !Array.isArray(parsed['mcpServers'])
+            ? (parsed['mcpServers'] as Record<string, unknown>)
+            : null;
+        if (servers && 'nexcore-erp' in servers) {
+          legacyBackupPath = backupExistingFile(legacyConfigPath, backupsDir, 'agy-legacy');
+          removeJsonMcpConfig(legacyConfigPath, 'mcpServers');
+        }
+      }
+    } catch {
+      // Preserve unreadable legacy file safely without crashing connect/disconnect
+    }
+  }
+
+  if (fs.existsSync(legacySkillDir)) {
+    fs.rmSync(legacySkillDir, { recursive: true, force: true });
+  }
+
+  return { legacyBackupPath };
 }
 
 function removeJsonMcpConfig(configPath: string, mcpKey: 'mcpServers' | 'mcp'): void {
@@ -213,12 +256,20 @@ function upsertCodexTomlConfig(params: {
   args: readonly string[];
   branchId: string;
   token: string;
+  nexcoreDbPath?: string;
 }): void {
   fs.mkdirSync(path.dirname(params.configPath), { recursive: true });
   const existing = fs.existsSync(params.configPath)
     ? stripCodexTomlBlock(fs.readFileSync(params.configPath, 'utf8'))
     : '';
   const argsToml = params.args.map((a) => `"${escapeTomlString(a)}"`).join(', ');
+  const envLines = [
+    `NEXCORE_BRANCH_ID = "${escapeTomlString(params.branchId)}"`,
+    `NEXCORE_MCP_TOKEN = "${escapeTomlString(params.token)}"`,
+  ];
+  if (params.nexcoreDbPath) {
+    envLines.push(`NEXCORE_DB = "${escapeTomlString(params.nexcoreDbPath)}"`);
+  }
   const block = [
     NEXCORE_TOML_BEGIN,
     '[mcp_servers.nexcore_erp]',
@@ -226,8 +277,7 @@ function upsertCodexTomlConfig(params: {
     `args = [${argsToml}]`,
     '',
     '[mcp_servers.nexcore_erp.env]',
-    `NEXCORE_BRANCH_ID = "${escapeTomlString(params.branchId)}"`,
-    `NEXCORE_MCP_TOKEN = "${escapeTomlString(params.token)}"`,
+    ...envLines,
     NEXCORE_TOML_END,
   ].join('\n');
 
@@ -248,6 +298,7 @@ export class AgentAutoConnector {
   private readonly skillsSourceDir: string;
   private readonly nexcoreCliPath: string;
   private readonly nodeExecutable: string;
+  private readonly nexcoreDbPath?: string;
 
   public constructor(options?: AutoConnectorOptions) {
     this.homeDir = options?.homeDir ? path.resolve(options.homeDir) : os.homedir();
@@ -261,6 +312,11 @@ export class AgentAutoConnector {
       ? path.resolve(options.nexcoreCliPath)
       : resolveDefaultCliEntryPath();
     this.nodeExecutable = options?.nodeExecutable ?? process.execPath;
+    const rawDbPath = options?.nexcoreDbPath;
+    this.nexcoreDbPath =
+      rawDbPath && rawDbPath.trim() && rawDbPath.trim() !== ':memory:'
+        ? path.resolve(rawDbPath.trim())
+        : undefined;
   }
 
   public connectAgent(db: DatabaseSync, input: ConnectAgentInput): AgentConnectionRecord {
@@ -304,6 +360,17 @@ export class AgentAutoConnector {
 
     const targets = getAgentPaths(input.agentId, this.homeDir);
     const backupPath = backupExistingFile(targets.configPath, this.backupsDir, input.agentId);
+    const legacyCleanup =
+      input.agentId === 'agy'
+        ? cleanupLegacyAgyConfig(this.homeDir, this.backupsDir)
+        : { legacyBackupPath: null };
+
+    const rawEffectiveDb =
+      input.nexcoreDbPath ?? this.nexcoreDbPath ?? process.env['NEXCORE_DB'];
+    const effectiveDbPath =
+      rawEffectiveDb && rawEffectiveDb.trim() && rawEffectiveDb.trim() !== ':memory:'
+        ? path.resolve(rawEffectiveDb.trim())
+        : undefined;
 
     const mcpArgs = [
       this.nexcoreCliPath,
@@ -319,6 +386,7 @@ export class AgentAutoConnector {
         args: mcpArgs,
         branchId: input.branchId,
         token: issued.token,
+        nexcoreDbPath: effectiveDbPath,
       });
     } else {
       upsertJsonMcpConfig({
@@ -329,6 +397,7 @@ export class AgentAutoConnector {
         args: mcpArgs,
         branchId: input.branchId,
         token: issued.token,
+        nexcoreDbPath: effectiveDbPath,
       });
     }
 
@@ -343,9 +412,11 @@ export class AgentAutoConnector {
       token_id: issued.token_id,
       branch_id: input.branchId,
       all_branches: Boolean(input.allBranches),
+      db_path: effectiveDbPath ?? null,
       config_path: targets.configPath,
       skill_dir: targets.skillDir,
       backup_path: backupPath,
+      legacy_backup_path: legacyCleanup.legacyBackupPath,
       connected_at: new Date().toISOString(),
     };
 
@@ -383,6 +454,10 @@ export class AgentAutoConnector {
 
     if (fs.existsSync(targets.skillDir)) {
       fs.rmSync(targets.skillDir, { recursive: true, force: true });
+    }
+
+    if (input.agentId === 'agy') {
+      cleanupLegacyAgyConfig(this.homeDir, this.backupsDir);
     }
 
     let revokedTokenId: string | null = null;

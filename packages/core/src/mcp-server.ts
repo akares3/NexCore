@@ -1,7 +1,14 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
-import { executeRegisteredAction, listRegisteredActions } from './define-action.js';
+import {
+  assertActionPluginEntitlement,
+  executeRegisteredAction,
+  isActionVisibleForBranch,
+  listRegisteredActions,
+} from './define-action.js';
+import { ensureAiAgentServiceAccount } from './actions/core-actions.js';
+import { prepareProposalPayloadWithStableId } from './proposal-utils.js';
 import { sha256Hex } from './security.js';
 
 export interface McpServeOptions {
@@ -162,9 +169,31 @@ function authenticateBearerHeader(
 
 const MAX_MCP_BODY_BYTES = 1024 * 1024; // 1 MiB hard cap
 
+function assertEntityBranchMatch(
+  auth: McpTokenAuthResult,
+  entityBranchId: string | null | undefined,
+  entityKey: string,
+): void {
+  if (
+    !auth.allBranches &&
+    auth.branchId &&
+    typeof entityBranchId === 'string' &&
+    entityBranchId.trim().length > 0 &&
+    entityBranchId.trim() !== auth.branchId
+  ) {
+    throw new McpGuardError(
+      'BRANCH_SCOPE_DENIED',
+      `Token is restricted to branch '${auth.branchId}' and cannot access '${entityBranchId.trim()}' via '${entityKey}'`,
+      403,
+      -32003,
+    );
+  }
+}
+
 function assertBranchScope(
   auth: McpTokenAuthResult,
   rawArgs: Record<string, unknown>,
+  db?: DatabaseSync,
 ): Record<string, unknown> {
   const branchKeys = ['branch_id', 'from_branch_id', 'to_branch_id'] as const;
   for (const key of branchKeys) {
@@ -178,19 +207,96 @@ function assertBranchScope(
         -32602,
       );
     }
-    if (
-      !auth.allBranches &&
-      auth.branchId &&
-      typeof val === 'string' &&
-      val.trim().length > 0 &&
-      val.trim() !== auth.branchId
-    ) {
-      throw new McpGuardError(
-        'BRANCH_SCOPE_DENIED',
-        `Token is restricted to branch '${auth.branchId}' and cannot access '${val.trim()}' via '${key}'`,
-        403,
-        -32003,
-      );
+    if (typeof val === 'string') {
+      assertEntityBranchMatch(auth, val, key);
+    }
+  }
+
+  if (db && !auth.allBranches && auth.branchId) {
+    const readStr = (key: string): string | null => {
+      const val = rawArgs[key];
+      return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+    };
+
+    const warehouseId = readStr('warehouse_id');
+    if (warehouseId) {
+      const wh = db.prepare('SELECT branch_id FROM warehouses WHERE id = ?').get(warehouseId) as
+        | { branch_id: string }
+        | undefined;
+      assertEntityBranchMatch(auth, wh?.branch_id, 'warehouse_id');
+    }
+
+    const fromWarehouseId = readStr('from_warehouse_id');
+    if (fromWarehouseId) {
+      const wh = db.prepare('SELECT branch_id FROM warehouses WHERE id = ?').get(fromWarehouseId) as
+        | { branch_id: string }
+        | undefined;
+      assertEntityBranchMatch(auth, wh?.branch_id, 'from_warehouse_id');
+    } else {
+      const toWarehouseId = readStr('to_warehouse_id');
+      if (toWarehouseId) {
+        const wh = db.prepare('SELECT branch_id FROM warehouses WHERE id = ?').get(toWarehouseId) as
+          | { branch_id: string }
+          | undefined;
+        assertEntityBranchMatch(auth, wh?.branch_id, 'to_warehouse_id');
+      }
+    }
+
+    const orderId = readStr('order_id');
+    if (orderId) {
+      const ord = db.prepare('SELECT branch_id FROM orders WHERE id = ?').get(orderId) as
+        | { branch_id: string }
+        | undefined;
+      assertEntityBranchMatch(auth, ord?.branch_id, 'order_id');
+    }
+
+    const shiftId = readStr('shift_id');
+    if (shiftId) {
+      const sh = db.prepare('SELECT branch_id FROM shifts WHERE id = ?').get(shiftId) as
+        | { branch_id: string }
+        | undefined;
+      assertEntityBranchMatch(auth, sh?.branch_id, 'shift_id');
+    }
+
+    const purchaseInvoiceId = readStr('purchase_invoice_id');
+    if (purchaseInvoiceId) {
+      const inv = db
+        .prepare('SELECT branch_id FROM purchase_invoices WHERE id = ?')
+        .get(purchaseInvoiceId) as { branch_id: string } | undefined;
+      assertEntityBranchMatch(auth, inv?.branch_id, 'purchase_invoice_id');
+    }
+
+    const ticketId = readStr('ticket_id');
+    if (ticketId) {
+      const kt = db
+        .prepare('SELECT o.branch_id FROM kds_tickets k JOIN orders o ON o.id = k.order_id WHERE k.id = ?')
+        .get(ticketId) as { branch_id: string } | undefined;
+      assertEntityBranchMatch(auth, kt?.branch_id, 'ticket_id');
+    }
+
+    const transferId = readStr('transfer_id');
+    if (transferId) {
+      const row = db
+        .prepare('SELECT branch_id, value_json FROM settings WHERE key = ?')
+        .get(`stock_transfer:${transferId}`) as
+        | { branch_id: string; value_json: string }
+        | undefined;
+      if (row) {
+        let destBranchId: string | null = null;
+        try {
+          const parsed = JSON.parse(row.value_json) as { to_branch_id?: string };
+          if (typeof parsed.to_branch_id === 'string') {
+            destBranchId = parsed.to_branch_id;
+          }
+        } catch {
+          // ignore invalid JSON
+        }
+        const srcMatches = row.branch_id === auth.branchId;
+        const dstMatches = destBranchId === auth.branchId;
+        if (!srcMatches && !dstMatches) {
+          assertEntityBranchMatch(auth, row.branch_id, 'transfer_id');
+        }
+      }
     }
   }
 
@@ -201,8 +307,9 @@ function normalizeBranchScopedArgs(
   auth: McpTokenAuthResult,
   rawArgs: Record<string, unknown>,
   toolName: string,
+  db?: DatabaseSync,
 ): Record<string, unknown> {
-  assertBranchScope(auth, rawArgs);
+  assertBranchScope(auth, rawArgs, db);
   if (auth.allBranches || !auth.branchId || toolName === 'system.ping') {
     return rawArgs;
   }
@@ -215,6 +322,18 @@ function normalizeBranchScopedArgs(
     return { ...rawArgs, branch_id: auth.branchId };
   }
   return rawArgs;
+}
+
+function resolveMcpAuditActorId(db: DatabaseSync, auth: McpTokenAuthResult): string {
+  const actorId = auth.tokenId
+    ? `mcp_token:${auth.tokenId}`
+    : auth.source === 'static'
+      ? 'mcp_token:static'
+      : 'mcp_token:local_stdio';
+  return ensureAiAgentServiceAccount(db, {
+    actorId,
+    branchId: auth.branchId ?? null,
+  });
 }
 
 function createScopedProposalRecord(
@@ -264,7 +383,7 @@ function createScopedProposalRecord(
     );
   }
 
-  assertBranchScope(auth, rawPayload);
+  assertBranchScope(auth, rawPayload, db);
   const payload =
     !auth.allBranches &&
     auth.branchId &&
@@ -276,11 +395,33 @@ function createScopedProposalRecord(
       : rawPayload;
 
   const proposalId = `prop_${crypto.randomUUID()}`;
-  const dryPreview = executeRegisteredAction(actionName, payload, {
+  const prepared = prepareProposalPayloadWithStableId(actionName, payload);
+
+  // Enforce full plugin lock (403 PLUGIN_DISABLED) for both NexPilot itself and the proposed target action
+  assertActionPluginEntitlement({
+    db,
+    actionName: 'nexpilot.proposal.create',
+    module: 'core',
+    rawInput: rawArgs,
+    branchId: requestedBranch,
+    mode: 'strict',
+  });
+  assertActionPluginEntitlement({
+    db,
+    actionName,
+    module: 'core',
+    rawInput: prepared.payload,
+    branchId: requestedBranch,
+    mode: 'strict',
+  });
+
+  const dryPreview = executeRegisteredAction(actionName, prepared.payload, {
     db,
     actorType: 'system',
     dryRun: true,
     idempotencyKey: `dry_mcp_${proposalId}`,
+    enforcePluginEntitlements: true,
+    branchId: requestedBranch,
   });
 
   const nowIso = new Date().toISOString();
@@ -288,10 +429,14 @@ function createScopedProposalRecord(
     proposal_id: proposalId,
     branch_id: requestedBranch,
     action_name: actionName,
-    payload,
+    payload: prepared.payload,
     summary_ar: summaryAr,
     proposed_by_agent_id: agentId,
     dry_run_preview: dryPreview.data,
+    preview_ids_are_ephemeral: prepared.previewIdsAreEphemeral,
+    preview_id_note: prepared.previewIdNote,
+    stabilized_id_field: prepared.stabilizedIdField,
+    stabilized_id_value: prepared.stabilizedIdValue,
     execution_idempotency_key: `nexpilot_exec_${proposalId}`,
     status: 'pending_approval',
     created_at: nowIso,
@@ -299,9 +444,11 @@ function createScopedProposalRecord(
     decided_by_user_id: null,
     decision_reason: null,
     executed_audit_id: null,
+    confirmed_entity_id: null,
     execution_result: null,
   };
 
+  const auditActorId = resolveMcpAuditActorId(db, auth);
   const auditId = `aud_${crypto.randomUUID()}`;
   db.exec('BEGIN IMMEDIATE;');
   try {
@@ -315,10 +462,11 @@ function createScopedProposalRecord(
         id, timestamp, actor_type, actor_id, device_id,
         action_name, entity_type, entity_id,
         before_json, after_json, reason, idempotency_key, deduplicated_of_audit_id, override_by_user_id
-      ) VALUES (?, ?, 'ai_agent', NULL, NULL, 'nexpilot.proposal.create', 'nexpilot_proposal', ?, NULL, ?, ?, ?, NULL, NULL)`,
+      ) VALUES (?, ?, 'ai_agent', ?, NULL, 'nexpilot.proposal.create', 'nexpilot_proposal', ?, NULL, ?, ?, ?, NULL, NULL)`,
     ).run(
       auditId,
       nowIso,
+      auditActorId,
       proposalId,
       JSON.stringify(proposalRecord),
       `MCP Dry-Run proposal created by ${agentId}`,
@@ -346,6 +494,17 @@ function listScopedProposalRecords(
       : typeof rawArgs['branch_id'] === 'string' && rawArgs['branch_id'].trim().length > 0
         ? rawArgs['branch_id'].trim()
         : null;
+
+  if (requestedBranch) {
+    assertActionPluginEntitlement({
+      db,
+      actionName: 'nexpilot.proposal.list',
+      module: 'core',
+      rawInput: rawArgs,
+      branchId: requestedBranch,
+      mode: 'strict',
+    });
+  }
   const statusFilter =
     typeof rawArgs['status'] === 'string' && rawArgs['status'].trim().length > 0
       ? rawArgs['status'].trim()
@@ -357,22 +516,25 @@ function listScopedProposalRecords(
     requestedBranch
       ? db
           .prepare(
-            `SELECT value_json FROM settings
+            `SELECT branch_id, value_json FROM settings
              WHERE key LIKE 'nexpilot_proposal:%' AND branch_id = ?
              ORDER BY updated_at DESC`,
           )
           .all(requestedBranch)
       : db
           .prepare(
-            `SELECT value_json FROM settings
+            `SELECT branch_id, value_json FROM settings
              WHERE key LIKE 'nexpilot_proposal:%'
              ORDER BY updated_at DESC`,
           )
           .all()
-  ) as Array<{ value_json: string }>;
+  ) as Array<{ branch_id: string; value_json: string }>;
 
   const proposals: Array<Record<string, unknown>> = [];
   for (const row of rows) {
+    if (!requestedBranch && !isActionVisibleForBranch(db, 'nexpilot.proposal.list', row.branch_id)) {
+      continue;
+    }
     try {
       const parsed = JSON.parse(row.value_json) as Record<string, unknown>;
       if (statusFilter && parsed['status'] !== statusFilter) {
@@ -390,7 +552,10 @@ function listScopedProposalRecords(
   return { proposals };
 }
 
-function buildMcpToolList(): Array<{
+function buildMcpToolList(
+  db?: DatabaseSync,
+  auth?: McpTokenAuthResult,
+): Array<{
   name: string;
   description: string;
   isWrite: boolean;
@@ -433,6 +598,11 @@ function buildMcpToolList(): Array<{
     if (!registered.some((t) => t.name === pt.name)) {
       registered.push(pt);
     }
+  }
+
+  if (db && auth && !auth.allBranches && auth.branchId) {
+    const branchId = auth.branchId;
+    return registered.filter((tool) => isActionVisibleForBranch(db, tool.name, branchId));
   }
 
   return registered;
@@ -524,7 +694,7 @@ export function handleMcpJsonRpcRequest(
       jsonrpc: '2.0',
       id,
       result: {
-        tools: buildMcpToolList(),
+        tools: buildMcpToolList(ctx.db, ctx.auth),
       },
     };
   }
@@ -559,7 +729,7 @@ export function handleMcpJsonRpcRequest(
         : {};
 
     try {
-      const scopedArgs = normalizeBranchScopedArgs(ctx.auth, rawArgs, name);
+      const scopedArgs = normalizeBranchScopedArgs(ctx.auth, rawArgs, name, ctx.db);
 
       if (name === 'nexpilot.proposal.propose' || name === 'nexpilot.proposal.create') {
         const proposalRecord = createScopedProposalRecord(ctx.db, ctx.auth, scopedArgs);
@@ -591,11 +761,15 @@ export function handleMcpJsonRpcRequest(
       const idempotencyKey =
         typeof params['idempotency_key'] === 'string' ? params['idempotency_key'] : undefined;
 
+      const auditActorId = resolveMcpAuditActorId(ctx.db, ctx.auth);
       const execResult = executeRegisteredAction(name, scopedArgs, {
         db: ctx.db,
         actorType: 'ai_agent',
+        actorId: auditActorId,
         dryRun,
         idempotencyKey,
+        enforcePluginEntitlements: true,
+        branchId: ctx.auth.branchId ?? null,
       });
 
       return {
@@ -617,6 +791,17 @@ export function handleMcpJsonRpcRequest(
             code: err.rpcCode,
             message,
             data: { httpStatus: err.httpStatus, error: err.errorCode },
+          },
+        };
+      }
+      if (message.startsWith('PLUGIN_DISABLED:')) {
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32003,
+            message,
+            data: { httpStatus: 403, error: 'PLUGIN_DISABLED' },
           },
         };
       }
@@ -983,7 +1168,7 @@ export function createMcpHttpServer(options: McpServeOptions): http.Server {
     if (reqUrl.pathname === '/tools/list' && (req.method === 'GET' || req.method === 'POST')) {
       sendJson(res, 200, {
         ok: true,
-        tools: buildMcpToolList(),
+        tools: buildMcpToolList(options.db, auth),
       });
       return;
     }
@@ -1014,7 +1199,7 @@ export function createMcpHttpServer(options: McpServeOptions): http.Server {
               ? (body['arguments'] as Record<string, unknown>)
               : {};
 
-          const scopedArgs = normalizeBranchScopedArgs(auth, rawArgs, name);
+          const scopedArgs = normalizeBranchScopedArgs(auth, rawArgs, name, db);
 
           if (name === 'nexpilot.proposal.propose' || name === 'nexpilot.proposal.create') {
             const proposal = createScopedProposalRecord(db, auth, scopedArgs);
@@ -1032,11 +1217,15 @@ export function createMcpHttpServer(options: McpServeOptions): http.Server {
             typeof body['idempotency_key'] === 'string' ? body['idempotency_key'] : undefined;
           const dryRun = typeof body['dry_run'] === 'boolean' ? body['dry_run'] : false;
 
+          const auditActorId = resolveMcpAuditActorId(db, auth);
           const result = executeRegisteredAction(name, scopedArgs, {
             db,
             actorType: 'ai_agent',
+            actorId: auditActorId,
             idempotencyKey,
             dryRun,
+            enforcePluginEntitlements: true,
+            branchId: auth.branchId ?? null,
           });
           sendJson(res, 200, result);
         })
@@ -1045,10 +1234,15 @@ export function createMcpHttpServer(options: McpServeOptions): http.Server {
           const status =
             err instanceof McpGuardError
               ? err.httpStatus
-              : message.startsWith('RBAC_DENIED:')
+              : message.startsWith('RBAC_DENIED:') || message.startsWith('PLUGIN_DISABLED:')
                 ? 403
                 : 400;
-          sendJson(res, status, { ok: false, error: message }, status === 413);
+          const code = message.startsWith('PLUGIN_DISABLED:')
+            ? 'PLUGIN_DISABLED'
+            : message.startsWith('RBAC_DENIED:')
+              ? 'RBAC_DENIED'
+              : undefined;
+          sendJson(res, status, { ok: false, ...(code ? { code } : {}), error: message }, status === 413);
         });
       return;
     }

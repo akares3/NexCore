@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { defineAction, executeRegisteredAction } from '@nexcore/core';
+import {
+  defineAction,
+  executeRegisteredAction,
+  extractConfirmedEntityId,
+  prepareProposalPayloadWithStableId,
+} from '@nexcore/core';
 import type { DryRunProposalRecord, DryRunProposalStatus } from './types.js';
 
 export interface CreateDryRunProposalInput {
@@ -84,7 +89,7 @@ export const nexpilotProposalCreateAction = defineAction<
   DryRunProposalRecord
 >({
   name: 'nexpilot.proposal.create',
-  module: 'core',
+  module: 'pilot',
   permissionCode: 'core.rbac.override',
   description: 'Persists a dry-run validated NexPilot proposal with full audit trail.',
   supportsIdempotency: true,
@@ -98,7 +103,16 @@ export const nexpilotProposalCreateAction = defineAction<
     const obj = raw as Record<string, unknown>;
     const branchId = typeof obj['branch_id'] === 'string' ? obj['branch_id'].trim() : '';
     const record = obj['record'] as DryRunProposalRecord | undefined;
-    if (!branchId || !record || typeof record.proposal_id !== 'string') {
+    if (
+      !branchId ||
+      !record ||
+      typeof record.proposal_id !== 'string' ||
+      typeof record.action_name !== 'string' ||
+      record.action_name.trim().length === 0 ||
+      typeof record.payload !== 'object' ||
+      record.payload === null ||
+      Array.isArray(record.payload)
+    ) {
       throw new Error('nexpilot.proposal.create requires valid branch_id and record');
     }
     return {
@@ -110,6 +124,24 @@ export const nexpilotProposalCreateAction = defineAction<
     return input.record.proposal_id;
   },
   handler(ctx, input) {
+    const targetAction = input.record.action_name.trim();
+    if (DEVELOPER_GATED_ACTIONS.has(targetAction)) {
+      throw new Error(
+        'DEVELOPER_PIN_REQUIRED: plugin and module entitlement changes cannot be proposed or executed via Owner PIN proposals',
+      );
+    }
+    if (input.record.dry_run_preview === undefined) {
+      throw new Error('DRY_RUN_REQUIRED: proposal record must contain dry_run_preview');
+    }
+    if (!ctx.dryRun) {
+      executeRegisteredAction(targetAction, input.record.payload, {
+        db: ctx.db,
+        actorType: 'system',
+        dryRun: true,
+        enforcePluginEntitlements: true,
+        branchId: input.branch_id,
+      });
+    }
     ctx.db
       .prepare(
         `INSERT INTO settings (key, branch_id, value_json, updated_at)
@@ -130,7 +162,7 @@ export const nexpilotProposalRejectAction = defineAction<
   DryRunProposalRecord
 >({
   name: 'nexpilot.proposal.reject',
-  module: 'core',
+  module: 'pilot',
   permissionCode: 'core.rbac.override',
   description: 'Rejects a pending NexPilot proposal with reviewer RBAC validation and audit log.',
   supportsIdempotency: true,
@@ -211,15 +243,18 @@ export function createDryRunProposal(
 
   const previewActorType = input.actorId ? (input.actorType ?? 'user') : (input.actorType ?? 'system');
   const resolvedDeviceId = input.deviceId ?? resolveDeviceIdForBranch(db, input.branchId);
+  const prepared = prepareProposalPayloadWithStableId(input.actionName, input.payload);
 
   // Run dry-run validation & preview inside defineAction (automatic ROLLBACK — zero DB mutations)
-  const dryRunResult = executeRegisteredAction(input.actionName, input.payload, {
+  const dryRunResult = executeRegisteredAction(input.actionName, prepared.payload, {
     db,
     actorType: previewActorType,
     actorId: input.actorId ?? null,
     deviceId: resolvedDeviceId,
     dryRun: true,
     idempotencyKey: `dry_preview_${proposalId}`,
+    enforcePluginEntitlements: true,
+    branchId: input.branchId,
   });
 
   const nowIso = new Date().toISOString();
@@ -227,10 +262,14 @@ export function createDryRunProposal(
     proposal_id: proposalId,
     branch_id: input.branchId,
     action_name: input.actionName,
-    payload: input.payload,
+    payload: prepared.payload,
     summary_ar: input.summaryAr,
     proposed_by_agent_id: input.proposedByAgentId,
     dry_run_preview: dryRunResult.data,
+    preview_ids_are_ephemeral: prepared.previewIdsAreEphemeral,
+    preview_id_note: prepared.previewIdNote,
+    stabilized_id_field: prepared.stabilizedIdField,
+    stabilized_id_value: prepared.stabilizedIdValue,
     execution_idempotency_key: executionIdemKey,
     status: 'pending_approval',
     created_at: nowIso,
@@ -238,6 +277,7 @@ export function createDryRunProposal(
     decided_by_user_id: null,
     decision_reason: null,
     executed_audit_id: null,
+    confirmed_entity_id: null,
     execution_result: null,
   };
 
@@ -255,6 +295,8 @@ export function createDryRunProposal(
       deviceId: canAuditAsUser ? resolvedDeviceId : null,
       idempotencyKey: `prop_create_${proposalId}`,
       reason: `NexPilot dry-run proposal created by ${input.proposedByAgentId}`,
+      enforcePluginEntitlements: false,
+      branchId: input.branchId,
     },
   );
 
@@ -329,9 +371,12 @@ export function approveAndExecuteProposal(
     deviceId: input.deviceId,
     idempotencyKey: record.execution_idempotency_key,
     reason: input.reason ?? `Approved NexPilot proposal ${record.proposal_id}`,
+    enforcePluginEntitlements: true,
+    branchId,
   });
 
   const nowIso = new Date().toISOString();
+  const confirmedEntityId = extractConfirmedEntityId(execResult.data);
   const updated: DryRunProposalRecord = {
     ...record,
     status: 'executed',
@@ -339,6 +384,7 @@ export function approveAndExecuteProposal(
     decided_by_user_id: input.approverUserId,
     decision_reason: input.reason ?? null,
     executed_audit_id: execResult.auditId,
+    confirmed_entity_id: confirmedEntityId,
     execution_result: execResult.data,
   };
 
@@ -403,6 +449,8 @@ export function rejectProposal(
       deviceId: resolvedDeviceId,
       idempotencyKey: `prop_reject_${input.proposalId}_${crypto.randomUUID()}`,
       reason: input.reason,
+      enforcePluginEntitlements: false,
+      branchId,
     },
   );
 

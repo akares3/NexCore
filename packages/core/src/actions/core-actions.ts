@@ -15,9 +15,12 @@ import {
   type ReplayDeadLetterResult,
 } from '../outbox-recovery.js';
 import {
+  clearUserPinLockoutMirror,
   computeLockoutPolicy,
+  getEffectiveUserLockoutState,
   hashPinOrPassword,
   sha256Hex,
+  verifyDbUserPinWithLockout,
   verifyPinOrPassword,
   type LockoutTier,
 } from '../security.js';
@@ -385,6 +388,10 @@ export const coreUserCreateAction = defineAction<UserCreateInput, UserCreateOutp
   entityType: 'users',
   validate: (raw) => {
     const obj = asRecord(raw, 'core.user.create');
+    const pinCode = requireString(obj, 'pin_code', 'core.user.create');
+    if (pinCode.length < 4 || pinCode.length > 16) {
+      throw new Error('core.user.create.pin_code must be between 4 and 16 characters');
+    }
     return {
       id: optionalString(obj, 'id'),
       organization_id: requireString(obj, 'organization_id', 'core.user.create'),
@@ -393,11 +400,28 @@ export const coreUserCreateAction = defineAction<UserCreateInput, UserCreateOutp
       email: optionalString(obj, 'email'),
       password: optionalString(obj, 'password'),
       role_id: requireString(obj, 'role_id', 'core.user.create'),
-      pin_code: requireString(obj, 'pin_code', 'core.user.create'),
+      pin_code: pinCode,
     };
   },
   getEntityId: (_input, output) => output.id,
   handler: (ctx, input) => {
+    if (ctx.actorType === 'user') {
+      const actor = resolveActorRoleAndBranch(ctx.db, ctx.actorId);
+      if (!actor) {
+        throw new Error('RBAC_DENIED: unknown actor');
+      }
+      if (input.role_id === 'role_ai_agent') {
+        throw new Error('INVALID_ROLE_ASSIGNMENT: cannot assign role_ai_agent to human staff');
+      }
+      if (input.role_id === 'role_owner' && actor.role_code !== 'owner') {
+        throw new Error('RBAC_DENIED: OWNER_ROLE_REQUIRED to create an owner user');
+      }
+      if (actor.role_code !== 'owner' && actor.branch_id) {
+        if (!input.branch_id || input.branch_id !== actor.branch_id) {
+          throw new Error('RBAC_DENIED: CROSS_BRANCH_USER_MANAGE_DENIED');
+        }
+      }
+    }
     const id = input.id ?? `usr_${crypto.randomUUID()}`;
     const createdAt = new Date().toISOString();
     const pinHash = hashPinOrPassword(input.pin_code);
@@ -491,6 +515,9 @@ export const coreAuthVerifyPinAction = defineAction<VerifyPinInput, VerifyPinOut
     if (!user || user.is_active !== 1) {
       throw new Error(`User not found or inactive: ${input.user_id}`);
     }
+    if (user.role_id === 'role_ai_agent') {
+      throw new Error('RBAC_DENIED: ai_agent service accounts cannot authenticate via PIN');
+    }
 
     const device = ctx.db
       .prepare('SELECT id, is_active FROM devices WHERE id = ?')
@@ -500,26 +527,30 @@ export const coreAuthVerifyPinAction = defineAction<VerifyPinInput, VerifyPinOut
     }
 
     const nowMs = input.now_ms ?? Date.now();
-    if (user.pin_locked_until !== null) {
-      const lockExpiryMs = Date.parse(user.pin_locked_until);
-      if (Number.isFinite(lockExpiryMs) && lockExpiryMs > nowMs) {
-        const currentPolicy = computeLockoutPolicy(user.pin_failed_attempts, nowMs);
-        return {
-          authenticated: false,
-          user_id: user.id,
-          device_id: input.device_id,
-          role_id: user.role_id,
-          failed_attempts: user.pin_failed_attempts,
-          locked: true,
-          locked_until: user.pin_locked_until,
-          lockout_tier: currentPolicy.tier,
-          reason: 'ACCOUNT_LOCKED',
-        };
-      }
+    const effectiveLockout = getEffectiveUserLockoutState(
+      ctx.db,
+      user.id,
+      user.pin_failed_attempts,
+      user.pin_locked_until,
+    );
+    if (effectiveLockout.lockedUntilMs !== null && effectiveLockout.lockedUntilMs > nowMs) {
+      const currentPolicy = computeLockoutPolicy(effectiveLockout.failedAttempts, nowMs);
+      return {
+        authenticated: false,
+        user_id: user.id,
+        device_id: input.device_id,
+        role_id: user.role_id,
+        failed_attempts: effectiveLockout.failedAttempts,
+        locked: true,
+        locked_until: new Date(effectiveLockout.lockedUntilMs).toISOString(),
+        lockout_tier: currentPolicy.tier,
+        reason: 'ACCOUNT_LOCKED',
+      };
     }
 
     const matched = verifyPinOrPassword(input.pin_code, user.pin_code_hash);
     if (matched) {
+      clearUserPinLockoutMirror(ctx.db, user.id);
       ctx.db
         .prepare('UPDATE users SET pin_failed_attempts = 0, pin_locked_until = NULL WHERE id = ?')
         .run(user.id);
@@ -614,9 +645,11 @@ export const coreRbacOverrideAction = defineAction<RbacOverrideInput, RbacOverri
       throw new Error(`RBAC_OVERRIDE_DENIED: ${input.manager_user_id} lacks core.rbac.override`);
     }
 
-    if (!verifyPinOrPassword(input.manager_pin, manager.pin_code_hash)) {
-      throw new Error('RBAC_OVERRIDE_DENIED: invalid manager PIN');
-    }
+    verifyDbUserPinWithLockout(ctx.db, {
+      userId: input.manager_user_id,
+      rawPin: input.manager_pin,
+      errorPrefix: 'RBAC_OVERRIDE_DENIED',
+    });
 
     if (input.target_user_id) {
       const target = ctx.db
@@ -625,6 +658,7 @@ export const coreRbacOverrideAction = defineAction<RbacOverrideInput, RbacOverri
       if (!target) {
         throw new Error(`Target user not found: ${input.target_user_id}`);
       }
+      clearUserPinLockoutMirror(ctx.db, input.target_user_id);
       ctx.db
         .prepare('UPDATE users SET pin_failed_attempts = 0, pin_locked_until = NULL WHERE id = ?')
         .run(input.target_user_id);
@@ -708,7 +742,12 @@ export interface AuditListInput {
   branch_id?: string;
   from_date?: string;
   to_date?: string;
+  action_name?: string;
+  actor_type?: 'user' | 'ai_agent' | 'system';
+  actor_id?: string;
+  entity_type?: string;
   limit: number;
+  offset: number;
 }
 
 export interface AuditLogEntry {
@@ -719,11 +758,16 @@ export interface AuditLogEntry {
   action_name: string;
   entity_type: string;
   entity_id: string;
+  reason: string | null;
+  override_by_user_id: string | null;
   idempotency_key: string;
 }
 
 export interface AuditListOutput {
   count: number;
+  total_count: number;
+  limit: number;
+  offset: number;
   entries: AuditLogEntry[];
 }
 
@@ -731,45 +775,95 @@ export const coreAuditListAction = defineAction<AuditListInput, AuditListOutput>
   name: 'core.audit.list',
   module: 'core',
   permissionCode: 'core.audit.read',
-  description: 'Lists audit_logs entries filtered by optional date range.',
+  description: 'Lists audit_logs entries with pagination and optional date/action/actor filters.',
   supportsIdempotency: false,
   supportsDryRun: false,
   isWrite: false,
   entityType: 'audit_logs',
   validate: (raw) => {
     const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'core.audit.list');
-    const limit = optionalInt(obj, 'limit') ?? 100;
+    const rawLimit = optionalInt(obj, 'limit') ?? 100;
+    const rawOffset = optionalInt(obj, 'offset') ?? 0;
+    const rawActorType = optionalString(obj, 'actor_type');
+    let actorType: 'user' | 'ai_agent' | 'system' | undefined;
+    if (rawActorType !== undefined) {
+      if (rawActorType !== 'user' && rawActorType !== 'ai_agent' && rawActorType !== 'system') {
+        throw new Error('actor_type must be user, ai_agent, or system');
+      }
+      actorType = rawActorType;
+    }
     return {
       branch_id: optionalString(obj, 'branch_id'),
       from_date: optionalString(obj, 'from_date'),
       to_date: optionalString(obj, 'to_date'),
-      limit,
+      action_name: optionalString(obj, 'action_name'),
+      actor_type: actorType,
+      actor_id: optionalString(obj, 'actor_id'),
+      entity_type: optionalString(obj, 'entity_type'),
+      limit: Math.max(1, Math.min(500, rawLimit)),
+      offset: Math.max(0, rawOffset),
     };
   },
   getEntityId: () => 'audit_logs_query',
   handler: (ctx, input) => {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
+    if (input.branch_id) {
+      clauses.push('COALESCE(d.branch_id, u.branch_id) = ?');
+      params.push(input.branch_id);
+    }
     if (input.from_date) {
-      clauses.push('timestamp >= ?');
+      clauses.push('audit_logs.timestamp >= ?');
       params.push(input.from_date);
     }
     if (input.to_date) {
-      clauses.push('timestamp <= ?');
+      clauses.push('audit_logs.timestamp <= ?');
       params.push(input.to_date);
     }
+    if (input.action_name) {
+      clauses.push('audit_logs.action_name = ?');
+      params.push(input.action_name);
+    }
+    if (input.actor_type) {
+      clauses.push('audit_logs.actor_type = ?');
+      params.push(input.actor_type);
+    }
+    if (input.actor_id) {
+      clauses.push('audit_logs.actor_id = ?');
+      params.push(input.actor_id);
+    }
+    if (input.entity_type) {
+      clauses.push('audit_logs.entity_type = ?');
+      params.push(input.entity_type);
+    }
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    params.push(input.limit);
+    const joinSql = input.branch_id
+      ? 'LEFT JOIN devices d ON d.id = audit_logs.device_id LEFT JOIN users u ON u.id = audit_logs.actor_id'
+      : '';
+    const countRow = ctx.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM audit_logs ${joinSql} ${whereSql}`)
+      .get(...params) as { cnt: number } | undefined;
+    const totalCount = Number(countRow?.cnt ?? 0);
+
     const entries = ctx.db
       .prepare(
-        `SELECT id, timestamp, actor_type, actor_id, action_name, entity_type, entity_id, idempotency_key
+        `SELECT audit_logs.id, audit_logs.timestamp, audit_logs.actor_type, audit_logs.actor_id,
+                audit_logs.action_name, audit_logs.entity_type, audit_logs.entity_id,
+                audit_logs.reason, audit_logs.override_by_user_id, audit_logs.idempotency_key
          FROM audit_logs
+         ${joinSql}
          ${whereSql}
-         ORDER BY rowid DESC
-         LIMIT ?`,
+         ORDER BY audit_logs.rowid DESC
+         LIMIT ? OFFSET ?`,
       )
-      .all(...params) as unknown as AuditLogEntry[];
-    return { count: entries.length, entries };
+      .all(...params, input.limit, input.offset) as unknown as AuditLogEntry[];
+    return {
+      count: entries.length,
+      total_count: totalCount,
+      limit: input.limit,
+      offset: input.offset,
+      entries,
+    };
   },
 });
 
@@ -841,6 +935,52 @@ function resolveActorRoleAndBranch(
   return row ?? null;
 }
 
+/**
+ * Ensures a non-login `role_ai_agent` service-account row exists in `users` so `audit_logs.actor_id`
+ * records real MCP token identities (`mcp_token:<id>`) while strictly satisfying SQLite foreign keys
+ * without touching the 61-table DDL.
+ */
+export function ensureAiAgentServiceAccount(
+  db: DatabaseSync,
+  params: { actorId: string; branchId?: string | null; label?: string | null },
+): string {
+  const existing = db
+    .prepare('SELECT id FROM users WHERE id = ?')
+    .get(params.actorId) as { id: string } | undefined;
+  if (existing) {
+    return existing.id;
+  }
+
+  let orgId = 'org_default';
+  if (params.branchId) {
+    const br = db
+      .prepare('SELECT organization_id FROM branches WHERE id = ?')
+      .get(params.branchId) as { organization_id: string } | undefined;
+    if (br?.organization_id) {
+      orgId = br.organization_id;
+    }
+  } else {
+    const org = db.prepare('SELECT id FROM organizations LIMIT 1').get() as { id: string } | undefined;
+    if (org?.id) {
+      orgId = org.id;
+    }
+  }
+
+  const displayName = params.label?.trim()
+    ? `AI Agent (${params.label.trim()})`
+    : `AI Agent (${params.actorId})`;
+  const nowIso = new Date().toISOString();
+
+  db.prepare(
+    `INSERT OR IGNORE INTO users (
+       id, organization_id, branch_id, name, email, password_hash,
+       pin_code_hash, pin_failed_attempts, pin_locked_until, role_id, is_active, created_at
+     ) VALUES (?, ?, ?, ?, NULL, NULL, '!disabled_ai_agent_service_account!', 0, NULL, 'role_ai_agent', 1, ?)`,
+  ).run(params.actorId, orgId, params.branchId ?? null, displayName, nowIso);
+
+  return params.actorId;
+}
+
 export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpTokenIssueOutput>({
   name: 'core.mcpToken.issue',
   module: 'core',
@@ -899,6 +1039,12 @@ export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpToken
         ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)`,
       )
       .run(tokenId, tokenHash, input.branch_id, effectiveIssuedBy, expiresAt, createdAt);
+
+    ensureAiAgentServiceAccount(ctx.db, {
+      actorId: `mcp_token:${tokenId}`,
+      branchId: input.branch_id,
+      label,
+    });
 
     if (allBranches || label !== null) {
       ctx.db
@@ -1099,6 +1245,9 @@ export const coreMcpTokenRevokeAction = defineAction<McpTokenRevokeInput, McpTok
     ctx.db
       .prepare('UPDATE mcp_tokens SET revoked_at = ?, revoke_reason = ? WHERE id = ?')
       .run(revokedAt, input.reason, input.token_id);
+    ctx.db
+      .prepare("UPDATE users SET is_active = 0 WHERE id = ? AND role_id = 'role_ai_agent'")
+      .run(`mcp_token:${input.token_id}`);
     return {
       token_id: input.token_id,
       revoked_at: revokedAt,
@@ -1346,5 +1495,693 @@ export const coreBackupRestoreAction = defineAction<BackupRestoreInput, RestoreB
       restoreDeviceId: input.restore_device_id,
       passphrase: input.passphrase,
     });
+  },
+});
+
+// ============================================================
+// 19. core.branch.update (Audited Branch Edit + Last-Branch Protection)
+// ============================================================
+export interface BranchUpdateInput {
+  branch_id: string;
+  name?: string;
+  address?: string | null;
+  phone?: string | null;
+  drawer_expense_max_piasters?: number;
+  cashier_max_shift_discount_piasters?: number;
+  shift_shortage_tolerance_piasters?: number;
+  is_active?: 0 | 1;
+}
+
+export interface BranchUpdateOutput {
+  id: string;
+  code: string;
+  name: string;
+  address: string | null;
+  phone: string | null;
+  drawer_expense_max_piasters: number;
+  cashier_max_shift_discount_piasters: number;
+  shift_shortage_tolerance_piasters: number;
+  is_active: number;
+}
+
+export const coreBranchUpdateAction = defineAction<BranchUpdateInput, BranchUpdateOutput>({
+  name: 'core.branch.update',
+  module: 'core',
+  permissionCode: 'core.branch.manage',
+  description: 'Updates branch profile, operational limits, or active status with last-branch protection.',
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'branches',
+  validate: (raw) => {
+    const obj = asRecord(raw, 'core.branch.update');
+    const branchId = requireString(obj, 'branch_id', 'core.branch.update');
+    const isActiveRaw = obj['is_active'];
+    let isActive: 0 | 1 | undefined;
+    if (isActiveRaw !== undefined && isActiveRaw !== null) {
+      isActive =
+        isActiveRaw === true || isActiveRaw === 1 || isActiveRaw === '1' ? 1 : 0;
+    }
+    const addressRaw = obj['address'];
+    const phoneRaw = obj['phone'];
+    return {
+      branch_id: branchId,
+      name: optionalString(obj, 'name'),
+      address:
+        addressRaw === null
+          ? null
+          : typeof addressRaw === 'string'
+            ? addressRaw.trim() || null
+            : undefined,
+      phone:
+        phoneRaw === null
+          ? null
+          : typeof phoneRaw === 'string'
+            ? phoneRaw.trim() || null
+            : undefined,
+      drawer_expense_max_piasters: optionalInt(obj, 'drawer_expense_max_piasters'),
+      cashier_max_shift_discount_piasters: optionalInt(obj, 'cashier_max_shift_discount_piasters'),
+      shift_shortage_tolerance_piasters: optionalInt(obj, 'shift_shortage_tolerance_piasters'),
+      is_active: isActive,
+    };
+  },
+  getEntityId: (input) => input.branch_id,
+  handler: (ctx, input) => {
+    const current = ctx.db
+      .prepare(
+        `SELECT id, code, name, address, phone, drawer_expense_max_piasters,
+                cashier_max_shift_discount_piasters, shift_shortage_tolerance_piasters, is_active
+         FROM branches WHERE id = ?`,
+      )
+      .get(input.branch_id) as unknown as BranchUpdateOutput | undefined;
+    if (!current) {
+      throw new Error(`BRANCH_NOT_FOUND: '${input.branch_id}'`);
+    }
+
+    const nextActive = input.is_active !== undefined ? input.is_active : current.is_active;
+    if (current.is_active === 1 && nextActive === 0) {
+      const cntRow = ctx.db
+        .prepare('SELECT COUNT(*) AS cnt FROM branches WHERE is_active = 1')
+        .get() as { cnt: number } | undefined;
+      if (Number(cntRow?.cnt ?? 0) <= 1) {
+        throw new Error('LAST_ACTIVE_BRANCH_PROTECTED: cannot deactivate the last active branch');
+      }
+    }
+
+    const nextName = input.name ?? current.name;
+    const nextAddress = input.address !== undefined ? input.address : current.address;
+    const nextPhone = input.phone !== undefined ? input.phone : current.phone;
+    const nextDrawerMax = Math.max(
+      0,
+      input.drawer_expense_max_piasters ?? current.drawer_expense_max_piasters,
+    );
+    const nextDiscountMax = Math.max(
+      0,
+      input.cashier_max_shift_discount_piasters ?? current.cashier_max_shift_discount_piasters,
+    );
+    const nextTolerance = Math.max(
+      0,
+      input.shift_shortage_tolerance_piasters ?? current.shift_shortage_tolerance_piasters,
+    );
+
+    ctx.db
+      .prepare(
+        `UPDATE branches
+         SET name = ?, address = ?, phone = ?,
+             drawer_expense_max_piasters = ?,
+             cashier_max_shift_discount_piasters = ?,
+             shift_shortage_tolerance_piasters = ?,
+             is_active = ?
+         WHERE id = ?`,
+      )
+      .run(
+        nextName,
+        nextAddress,
+        nextPhone,
+        nextDrawerMax,
+        nextDiscountMax,
+        nextTolerance,
+        nextActive,
+        input.branch_id,
+      );
+
+    return {
+      id: current.id,
+      code: current.code,
+      name: nextName,
+      address: nextAddress,
+      phone: nextPhone,
+      drawer_expense_max_piasters: nextDrawerMax,
+      cashier_max_shift_discount_piasters: nextDiscountMax,
+      shift_shortage_tolerance_piasters: nextTolerance,
+      is_active: nextActive,
+    };
+  },
+});
+
+// ============================================================
+// 20. core.user.update (Audited Staff Edit + PIN Reset + Last-Owner Guard)
+// ============================================================
+export interface UserUpdateInput {
+  user_id: string;
+  name?: string;
+  role_id?: string;
+  branch_id?: string | null;
+  pin_code?: string;
+  is_active?: 0 | 1;
+}
+
+export interface UserUpdateOutput {
+  id: string;
+  name: string;
+  role_id: string;
+  branch_id: string | null;
+  is_active: number;
+  pin_updated: boolean;
+}
+
+export const coreUserUpdateAction = defineAction<UserUpdateInput, UserUpdateOutput>({
+  name: 'core.user.update',
+  module: 'core',
+  permissionCode: 'core.user.manage',
+  description:
+    'Updates staff profile, role, branch assignment, active status, or Argon2id PIN with last-owner protection.',
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'users',
+  validate: (raw) => {
+    const obj = asRecord(raw, 'core.user.update');
+    const userId = requireString(obj, 'user_id', 'core.user.update');
+    const isActiveRaw = obj['is_active'];
+    let isActive: 0 | 1 | undefined;
+    if (isActiveRaw !== undefined && isActiveRaw !== null) {
+      isActive =
+        isActiveRaw === true || isActiveRaw === 1 || isActiveRaw === '1' ? 1 : 0;
+    }
+    const pinRaw = optionalString(obj, 'pin_code');
+    if (pinRaw !== undefined && (pinRaw.length < 4 || pinRaw.length > 16)) {
+      throw new Error('core.user.update.pin_code must be between 4 and 16 characters');
+    }
+    const branchRaw = obj['branch_id'];
+    return {
+      user_id: userId,
+      name: optionalString(obj, 'name'),
+      role_id: optionalString(obj, 'role_id'),
+      branch_id:
+        branchRaw === null
+          ? null
+          : typeof branchRaw === 'string'
+            ? branchRaw.trim() || null
+            : undefined,
+      pin_code: pinRaw,
+      is_active: isActive,
+    };
+  },
+  getEntityId: (input) => input.user_id,
+  handler: (ctx, input) => {
+    const current = ctx.db
+      .prepare('SELECT id, name, role_id, branch_id, is_active FROM users WHERE id = ?')
+      .get(input.user_id) as unknown as
+      | { id: string; name: string; role_id: string; branch_id: string | null; is_active: number }
+      | undefined;
+    if (!current) {
+      throw new Error(`USER_NOT_FOUND: '${input.user_id}'`);
+    }
+    if (current.role_id === 'role_ai_agent') {
+      throw new Error('AI_SERVICE_ACCOUNT_IMMUTABLE: cannot edit service account via core.user.update');
+    }
+
+    const nextRoleId = input.role_id ?? current.role_id;
+    if (nextRoleId === 'role_ai_agent') {
+      throw new Error('INVALID_ROLE_ASSIGNMENT: cannot assign role_ai_agent to human staff');
+    }
+    const roleExists = ctx.db.prepare('SELECT id FROM roles WHERE id = ?').get(nextRoleId);
+    if (!roleExists) {
+      throw new Error(`ROLE_NOT_FOUND: '${nextRoleId}'`);
+    }
+
+    const nextActive = input.is_active !== undefined ? input.is_active : current.is_active;
+    const nextBranchId = input.branch_id !== undefined ? input.branch_id : current.branch_id;
+
+    if (ctx.actorType === 'user') {
+      const actor = resolveActorRoleAndBranch(ctx.db, ctx.actorId);
+      if (!actor) {
+        throw new Error('RBAC_DENIED: unknown actor');
+      }
+      if (actor.role_code !== 'owner') {
+        if (current.role_id === 'role_owner') {
+          throw new Error('RBAC_DENIED: OWNER_ROLE_REQUIRED to modify an owner account');
+        }
+        if (nextRoleId === 'role_owner') {
+          throw new Error('RBAC_DENIED: OWNER_ROLE_REQUIRED to assign owner role');
+        }
+        if (
+          actor.branch_id &&
+          (current.branch_id !== actor.branch_id || nextBranchId !== actor.branch_id)
+        ) {
+          throw new Error('RBAC_DENIED: CROSS_BRANCH_USER_MANAGE_DENIED');
+        }
+      }
+    }
+
+    const wasActiveOwner = current.role_id === 'role_owner' && current.is_active === 1;
+    const willBeActiveOwner = nextRoleId === 'role_owner' && nextActive === 1;
+    if (wasActiveOwner && !willBeActiveOwner) {
+      const ownerCnt = ctx.db
+        .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role_id = 'role_owner' AND is_active = 1")
+        .get() as { cnt: number } | undefined;
+      if (Number(ownerCnt?.cnt ?? 0) <= 1) {
+        throw new Error(
+          'LAST_ACTIVE_OWNER_PROTECTED: cannot deactivate or demote the last active owner',
+        );
+      }
+    }
+
+    const nextName = input.name ?? current.name;
+    const pinUpdated = Boolean(input.pin_code);
+
+    if (input.pin_code) {
+      clearUserPinLockoutMirror(ctx.db, input.user_id);
+      const nextHash = hashPinOrPassword(input.pin_code);
+      ctx.db
+        .prepare(
+          `UPDATE users
+           SET name = ?, role_id = ?, branch_id = ?, is_active = ?,
+               pin_code_hash = ?, pin_failed_attempts = 0, pin_locked_until = NULL
+           WHERE id = ?`,
+        )
+        .run(nextName, nextRoleId, nextBranchId, nextActive, nextHash, input.user_id);
+    } else {
+      ctx.db
+        .prepare(
+          `UPDATE users
+           SET name = ?, role_id = ?, branch_id = ?, is_active = ?
+           WHERE id = ?`,
+        )
+        .run(nextName, nextRoleId, nextBranchId, nextActive, input.user_id);
+    }
+
+    return {
+      id: current.id,
+      name: nextName,
+      role_id: nextRoleId,
+      branch_id: nextBranchId,
+      is_active: nextActive,
+      pin_updated: pinUpdated,
+    };
+  },
+});
+
+// ============================================================
+// 21 & 22. Extensible Print Template Engine & Branch Letterhead
+// ============================================================
+export type PrintPaperWidth = '80mm' | '58mm' | 'A4';
+export type PrintTemplateKind =
+  | 'customer_receipt'
+  | 'delivery_receipt'
+  | 'kitchen_ticket'
+  | 'daily_close'
+  | 'a4_invoice';
+
+export interface BranchLetterheadConfig {
+  branch_id: string;
+  display_name: string;
+  logo_url: string;
+  show_logo: boolean;
+  phone: string;
+  address: string;
+  tax_id: string;
+  footer_note: string;
+  default_paper_width: PrintPaperWidth;
+}
+
+export interface ReceiptTemplateDefinition {
+  id: string;
+  name_ar: string;
+  kind: PrintTemplateKind;
+  paper_width: PrintPaperWidth;
+  header_title_ar: string;
+  return_title_ar: string;
+  show_logo: boolean;
+  show_prices: boolean;
+  show_customer: boolean;
+  show_vat: boolean;
+  show_cashier: boolean;
+  footer_text: string;
+  is_builtin: boolean;
+  is_default: boolean;
+}
+
+export const DEFAULT_ARABIC_PRINT_TEMPLATES: readonly ReceiptTemplateDefinition[] = [
+  {
+    id: 'thermal_80_customer',
+    name_ar: 'إيصال عميل حراري 80mm',
+    kind: 'customer_receipt',
+    paper_width: '80mm',
+    header_title_ar: 'إيصال مبيعات',
+    return_title_ar: 'إشعار مرتجع',
+    show_logo: true,
+    show_prices: true,
+    show_customer: true,
+    show_vat: true,
+    show_cashier: true,
+    footer_text: 'شكراً لزيارتكم — Powered by ©Nex Solutions',
+    is_builtin: true,
+    is_default: true,
+  },
+  {
+    id: 'thermal_80_delivery',
+    name_ar: 'إيصال دليفري حراري 80mm',
+    kind: 'delivery_receipt',
+    paper_width: '80mm',
+    header_title_ar: 'طلب توصيل (دليفري)',
+    return_title_ar: 'إشعار مرتجع دليفري',
+    show_logo: true,
+    show_prices: true,
+    show_customer: true,
+    show_vat: true,
+    show_cashier: true,
+    footer_text: 'يرجى مراجعة الطلب عند الاستلام — Powered by ©Nex Solutions',
+    is_builtin: true,
+    is_default: true,
+  },
+  {
+    id: 'thermal_80_kitchen',
+    name_ar: 'بون تحضير مطبخ / بار 80mm',
+    kind: 'kitchen_ticket',
+    paper_width: '80mm',
+    header_title_ar: 'بون تحضير',
+    return_title_ar: 'إلغاء تحضير',
+    show_logo: false,
+    show_prices: false,
+    show_customer: false,
+    show_vat: false,
+    show_cashier: true,
+    footer_text: 'NexKitchen — Powered by ©Nex Solutions',
+    is_builtin: true,
+    is_default: true,
+  },
+  {
+    id: 'thermal_80_daily_close',
+    name_ar: 'تقرير إغلاق وردية / يوم 80mm',
+    kind: 'daily_close',
+    paper_width: '80mm',
+    header_title_ar: 'تقرير إغلاق الوردية',
+    return_title_ar: 'تقرير إغلاق الوردية',
+    show_logo: true,
+    show_prices: true,
+    show_customer: false,
+    show_vat: true,
+    show_cashier: true,
+    footer_text: 'معتمد محاسبياً — Powered by ©Nex Solutions',
+    is_builtin: true,
+    is_default: true,
+  },
+  {
+    id: 'a4_invoice',
+    name_ar: 'فاتورة رسمية A4',
+    kind: 'a4_invoice',
+    paper_width: 'A4',
+    header_title_ar: 'فاتورة ضريبية مبسطة',
+    return_title_ar: 'إشعار دائن / مرتجع',
+    show_logo: true,
+    show_prices: true,
+    show_customer: true,
+    show_vat: true,
+    show_cashier: true,
+    footer_text: 'Powered by ©Nex Solutions',
+    is_builtin: true,
+    is_default: true,
+  },
+];
+
+export interface PrintTemplateListOutput {
+  branch_id: string;
+  letterhead: BranchLetterheadConfig;
+  templates: ReceiptTemplateDefinition[];
+}
+
+function loadPrintConfigForBranch(db: DatabaseSync, branchId: string): PrintTemplateListOutput {
+  const org = db
+    .prepare('SELECT name FROM organizations LIMIT 1')
+    .get() as { name: string } | undefined;
+  const branch = db
+    .prepare('SELECT id, name, address, phone FROM branches WHERE id = ?')
+    .get(branchId) as
+    | { id: string; name: string; address: string | null; phone: string | null }
+    | undefined;
+
+  const defaultLetterhead: BranchLetterheadConfig = {
+    branch_id: branchId,
+    display_name: branch?.name ? `${org?.name ?? 'NexCore'} — ${branch.name}` : (org?.name ?? 'NexCore'),
+    logo_url: '/brand/nc-logo-dark.png',
+    show_logo: true,
+    phone: branch?.phone ?? '',
+    address: branch?.address ?? '',
+    tax_id: '',
+    footer_note: 'شكراً لتعاملكم معنا',
+    default_paper_width: '80mm',
+  };
+
+  const lhRow = db
+    .prepare('SELECT value_json FROM settings WHERE key = ? AND branch_id = ?')
+    .get(`print_letterhead:${branchId}`, branchId) as { value_json: string } | undefined;
+
+  let letterhead = defaultLetterhead;
+  if (lhRow) {
+    try {
+      const parsed = JSON.parse(lhRow.value_json) as Partial<BranchLetterheadConfig>;
+      letterhead = { ...defaultLetterhead, ...parsed, branch_id: branchId };
+    } catch {
+      // Fallback to default letterhead
+    }
+  }
+
+  const tplMap = new Map<string, ReceiptTemplateDefinition>();
+  for (const builtin of DEFAULT_ARABIC_PRINT_TEMPLATES) {
+    tplMap.set(builtin.id, { ...builtin });
+  }
+
+  const customRow = db
+    .prepare("SELECT value_json FROM settings WHERE key = 'print_templates:registry' AND branch_id = 'GLOBAL'")
+    .get() as { value_json: string } | undefined;
+
+  if (customRow) {
+    try {
+      const parsed = JSON.parse(customRow.value_json) as ReceiptTemplateDefinition[];
+      if (Array.isArray(parsed)) {
+        for (const tpl of parsed) {
+          if (tpl && typeof tpl.id === 'string' && tpl.id.trim()) {
+            const base = tplMap.get(tpl.id);
+            tplMap.set(tpl.id, base ? { ...base, ...tpl, is_builtin: base.is_builtin } : { ...tpl, is_builtin: false });
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed JSON
+    }
+  }
+
+  return {
+    branch_id: branchId,
+    letterhead,
+    templates: Array.from(tplMap.values()),
+  };
+}
+
+export const corePrintTemplateListAction = defineAction<
+  { branch_id?: string },
+  PrintTemplateListOutput
+>({
+  name: 'core.printTemplate.list',
+  module: 'core',
+  permissionCode: 'pos.order.read',
+  description: 'Returns branch print letterhead configuration and all built-in + custom Arabic print templates.',
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'settings',
+  validate: (raw) => {
+    const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'core.printTemplate.list');
+    return {
+      branch_id: optionalString(obj, 'branch_id'),
+    };
+  },
+  getEntityId: (input) => input.branch_id ?? 'GLOBAL',
+  handler: (ctx, input) => {
+    const branchRow =
+      input.branch_id
+        ? { id: input.branch_id }
+        : ((ctx.db.prepare('SELECT id FROM branches WHERE is_active = 1 ORDER BY created_at ASC LIMIT 1').get() as
+            | { id: string }
+            | undefined) ?? { id: 'branch_br1' });
+    return loadPrintConfigForBranch(ctx.db, branchRow.id);
+  },
+});
+
+export interface PrintTemplateSaveInput {
+  branch_id: string;
+  letterhead?: Partial<BranchLetterheadConfig>;
+  template?: Partial<ReceiptTemplateDefinition> & { id: string };
+}
+
+export const corePrintTemplateSaveAction = defineAction<
+  PrintTemplateSaveInput,
+  PrintTemplateListOutput
+>({
+  name: 'core.printTemplate.save',
+  module: 'core',
+  permissionCode: 'core.branch.manage',
+  description:
+    'Saves branch letterhead settings and/or upserts a customized or newly created Arabic print template.',
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'settings',
+  validate: (raw) => {
+    const obj = asRecord(raw, 'core.printTemplate.save');
+    const branchId = requireString(obj, 'branch_id', 'core.printTemplate.save');
+    const lh =
+      obj['letterhead'] && typeof obj['letterhead'] === 'object' && !Array.isArray(obj['letterhead'])
+        ? (obj['letterhead'] as Partial<BranchLetterheadConfig>)
+        : undefined;
+    const tplRaw =
+      obj['template'] && typeof obj['template'] === 'object' && !Array.isArray(obj['template'])
+        ? (obj['template'] as Record<string, unknown>)
+        : undefined;
+    let tpl: (Partial<ReceiptTemplateDefinition> & { id: string }) | undefined;
+    if (tplRaw) {
+      const id = requireString(tplRaw, 'id', 'core.printTemplate.save.template');
+      tpl = {
+        ...(tplRaw as Partial<ReceiptTemplateDefinition>),
+        id,
+      };
+    }
+    if (!lh && !tpl) {
+      throw new Error('core.printTemplate.save requires letterhead or template');
+    }
+    return { branch_id: branchId, letterhead: lh, template: tpl };
+  },
+  getEntityId: (input) => input.template?.id ?? `print_letterhead:${input.branch_id}`,
+  handler: (ctx, input) => {
+    const nowIso = new Date().toISOString();
+    const current = loadPrintConfigForBranch(ctx.db, input.branch_id);
+
+    if (input.letterhead) {
+      const nextLh: BranchLetterheadConfig = {
+        ...current.letterhead,
+        ...input.letterhead,
+        branch_id: input.branch_id,
+      };
+      ctx.db
+        .prepare(
+          `INSERT INTO settings (key, branch_id, value_json, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(key, branch_id) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+        )
+        .run(`print_letterhead:${input.branch_id}`, input.branch_id, JSON.stringify(nextLh), nowIso);
+    }
+
+    if (input.template) {
+      const byId = new Map(current.templates.map((t) => [t.id, t]));
+      const existing = byId.get(input.template.id);
+      const merged: ReceiptTemplateDefinition = existing
+        ? { ...existing, ...input.template, is_builtin: existing.is_builtin }
+        : {
+            id: input.template.id,
+            name_ar: input.template.name_ar?.trim() || input.template.id,
+            kind: input.template.kind ?? 'customer_receipt',
+            paper_width: input.template.paper_width ?? '80mm',
+            header_title_ar: input.template.header_title_ar?.trim() || 'إيصال مبيعات',
+            return_title_ar: input.template.return_title_ar?.trim() || 'إشعار مرتجع',
+            show_logo: input.template.show_logo ?? true,
+            show_prices: input.template.show_prices ?? true,
+            show_customer: input.template.show_customer ?? true,
+            show_vat: input.template.show_vat ?? true,
+            show_cashier: input.template.show_cashier ?? true,
+            footer_text: input.template.footer_text?.trim() || 'Powered by ©Nex Solutions',
+            is_builtin: false,
+            is_default: input.template.is_default ?? false,
+          };
+      byId.set(merged.id, merged);
+      ctx.db
+        .prepare(
+          `INSERT INTO settings (key, branch_id, value_json, updated_at)
+           VALUES ('print_templates:registry', 'GLOBAL', ?, ?)
+           ON CONFLICT(key, branch_id) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+        )
+        .run(JSON.stringify(Array.from(byId.values())), nowIso);
+    }
+
+    return loadPrintConfigForBranch(ctx.db, input.branch_id);
+  },
+});
+
+export interface BackupListInput {
+  branch_id?: string;
+  limit: number;
+}
+
+export interface BackupListEntry {
+  id: string;
+  branch_id: string;
+  backup_type: string;
+  file_path: string;
+  key_fingerprint: string;
+  sha256_checksum: string;
+  encryption_verified: number;
+  verified_restore: number;
+  created_at: string;
+}
+
+export interface BackupListOutput {
+  backups: BackupListEntry[];
+}
+
+export const coreBackupListAction = defineAction<BackupListInput, BackupListOutput>({
+  name: 'core.backup.list',
+  module: 'core',
+  permissionCode: 'core.backup.read',
+  additionalPermissionCodes: ['core.backup.manage'],
+  description: 'Lists encrypted database backup records filtered optionally by branch_id.',
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'backups_log',
+  validate(raw) {
+    const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'core.backup.list');
+    const rawLimit = optionalInt(obj, 'limit') ?? 30;
+    return {
+      branch_id: optionalString(obj, 'branch_id'),
+      limit: Math.max(1, Math.min(200, rawLimit)),
+    };
+  },
+  getEntityId: (input) => input.branch_id ?? 'backups_list',
+  handler: (ctx, input) => {
+    const backups = (
+      input.branch_id
+        ? ctx.db
+            .prepare(
+              `SELECT id, branch_id, backup_type, file_path, key_fingerprint,
+                      sha256_checksum, encryption_verified, verified_restore, created_at
+               FROM backups_log
+               WHERE branch_id = ?
+               ORDER BY created_at DESC, rowid DESC
+               LIMIT ?`,
+            )
+            .all(input.branch_id, input.limit)
+        : ctx.db
+            .prepare(
+              `SELECT id, branch_id, backup_type, file_path, key_fingerprint,
+                      sha256_checksum, encryption_verified, verified_restore, created_at
+               FROM backups_log
+               ORDER BY created_at DESC, rowid DESC
+               LIMIT ?`,
+            )
+            .all(input.limit)
+    ) as unknown as BackupListEntry[];
+
+    return { backups };
   },
 });

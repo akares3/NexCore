@@ -76,8 +76,14 @@ export const LOCAL_AGENT_DESCRIPTORS: readonly AgentDescriptor[] = [
     displayNameAr: 'مساعد Antigravity المحلي',
     kind: 'cli_agent',
     commandNames: ['agy'],
-    configPathsRelativeToHome: ['.gemini/antigravity/mcp_config.json'],
-    authPathsRelativeToHome: ['.gemini/antigravity/mcp_config.json', '.gemini/oauth_creds.json'],
+    configPathsRelativeToHome: ['.gemini/config/mcp_config.json', '.gemini/config/config.json'],
+    authPathsRelativeToHome: [
+      '.gemini/config/config.json',
+      '.gemini/antigravity/antigravity_state.pbtxt',
+      '.gemini/antigravity/installation_id',
+      '.gemini/config/mcp_config.json',
+      '.gemini/oauth_creds.json',
+    ],
     authEnvKeys: [],
     supportsAutoConnect: true,
   },
@@ -343,11 +349,17 @@ export class LocalAgentScanner {
       .map((d) => d.trim())
       .filter((d) => d.length > 0);
 
-    // Include common npm global shim folder on Windows and ~/.local/bin on POSIX
+    // Include common npm global shim folder and local AppData CLI bins on Windows, and ~/.local/bin on POSIX
     if (this.platform === 'win32') {
       const npmBin = path.join(this.appDataDir, 'npm');
       if (!pathDirs.includes(npmBin)) {
         pathDirs.push(npmBin);
+      }
+      const localAppData =
+        this.env['LOCALAPPDATA'] ?? path.join(this.homeDir, 'AppData', 'Local');
+      const agyBin = path.join(localAppData, 'agy', 'bin');
+      if (!pathDirs.includes(agyBin)) {
+        pathDirs.push(agyBin);
       }
     } else {
       const localBin = path.join(this.homeDir, '.local', 'bin');

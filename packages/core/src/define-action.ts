@@ -31,8 +31,9 @@ export interface ActionTransactionContext {
 
 export interface ActionDefinition<TInput, TOutput> {
   name: string;
-  module: 'core' | 'inventory' | 'accounting' | 'pos' | 'kds';
+  module: 'core' | 'inventory' | 'accounting' | 'pos' | 'kds' | 'crm' | 'pulse' | 'pilot';
   permissionCode: string;
+  additionalPermissionCodes?: readonly string[];
   description: string;
   supportsIdempotency: boolean;
   supportsDryRun: boolean;
@@ -43,6 +44,50 @@ export interface ActionDefinition<TInput, TOutput> {
   getEntityId?: (input: TInput, output: TOutput) => string;
   buildOutboxEvent?: (input: TInput, output: TOutput) => OutboxEventInput | null;
   handler: (ctx: ActionTransactionContext, input: TInput) => TOutput;
+}
+
+export interface ActionPluginGuardContext {
+  db: DatabaseSync;
+  actionName: string;
+  module: string;
+  rawInput: unknown;
+  branchId?: string | null;
+  mode: 'strict' | 'explicit_only';
+}
+
+export type ActionPluginGuardFn = (ctx: ActionPluginGuardContext) => void;
+export type ActionVisibilityFilterFn = (
+  db: DatabaseSync,
+  actionName: string,
+  branchId: string,
+) => boolean;
+
+let registeredActionPluginGuard: ActionPluginGuardFn | null = null;
+let registeredActionVisibilityFilter: ActionVisibilityFilterFn | null = null;
+
+export function registerActionPluginGuard(guard: ActionPluginGuardFn | null): void {
+  registeredActionPluginGuard = guard;
+}
+
+export function assertActionPluginEntitlement(ctx: ActionPluginGuardContext): void {
+  if (registeredActionPluginGuard) {
+    registeredActionPluginGuard(ctx);
+  }
+}
+
+export function registerActionVisibilityFilter(filter: ActionVisibilityFilterFn | null): void {
+  registeredActionVisibilityFilter = filter;
+}
+
+export function isActionVisibleForBranch(
+  db: DatabaseSync,
+  actionName: string,
+  branchId: string | null | undefined,
+): boolean {
+  if (!registeredActionVisibilityFilter || !branchId) {
+    return true;
+  }
+  return registeredActionVisibilityFilter(db, actionName, branchId);
 }
 
 export interface ActionExecutionOptions {
@@ -56,6 +101,8 @@ export interface ActionExecutionOptions {
   overrideByUserId?: string | null;
   crashAt?: CrashPoint;
   outboxHandlers?: Record<string, OutboxEventHandler>;
+  enforcePluginEntitlements?: boolean | 'explicit_only';
+  branchId?: string | null;
 }
 
 export interface ActionExecutionResult<TOutput> {
@@ -103,17 +150,25 @@ function enforceRbacPolicy(
   actorType: 'user' | 'ai_agent' | 'system',
   actorId: string | null,
   permissionCode: string,
+  additionalPermissionCodes: readonly string[] | undefined,
   isWrite: boolean,
   dryRun: boolean,
   overrideByUserId: string | null,
 ): void {
+  const acceptedPermissions = additionalPermissionCodes?.length
+    ? Array.from(new Set([permissionCode, ...additionalPermissionCodes]))
+    : [permissionCode];
+  const placeholders = acceptedPermissions.map(() => '?').join(', ');
+
   if (actorType === 'ai_agent') {
     if (isWrite && !dryRun) {
       throw new Error('RBAC_DENIED: ai_agent role is strictly read-only');
     }
     const perm = db
-      .prepare('SELECT 1 AS allowed FROM role_permissions WHERE role_id = ? AND permission_code = ?')
-      .get('role_ai_agent', permissionCode) as { allowed: number } | undefined;
+      .prepare(
+        `SELECT 1 AS allowed FROM role_permissions WHERE role_id = ? AND permission_code IN (${placeholders}) LIMIT 1`,
+      )
+      .get('role_ai_agent', ...acceptedPermissions) as { allowed: number } | undefined;
     if (!perm) {
       throw new Error(`RBAC_DENIED: ai_agent lacks permission ${permissionCode}`);
     }
@@ -141,8 +196,10 @@ function enforceRbacPolicy(
     }
 
     const directPerm = db
-      .prepare('SELECT 1 AS allowed FROM role_permissions WHERE role_id = ? AND permission_code = ?')
-      .get(userRow.role_id, permissionCode) as { allowed: number } | undefined;
+      .prepare(
+        `SELECT 1 AS allowed FROM role_permissions WHERE role_id = ? AND permission_code IN (${placeholders}) LIMIT 1`,
+      )
+      .get(userRow.role_id, ...acceptedPermissions) as { allowed: number } | undefined;
 
     if (!directPerm) {
       if (overrideByUserId) {
@@ -263,10 +320,22 @@ export function defineAction<TInput, TOutput>(
       actorType,
       actorId,
       definition.permissionCode,
+      definition.additionalPermissionCodes,
       isWrite,
       dryRun,
       overrideByUserId,
     );
+
+    if (options.enforcePluginEntitlements) {
+      assertActionPluginEntitlement({
+        db: options.db,
+        actionName: definition.name,
+        module: definition.module,
+        rawInput,
+        branchId: options.branchId ?? null,
+        mode: options.enforcePluginEntitlements === 'explicit_only' ? 'explicit_only' : 'strict',
+      });
+    }
 
     const validatedInput = definition.validate(rawInput);
     const idempotencyKey = options.idempotencyKey ?? crypto.randomUUID();
@@ -296,6 +365,26 @@ export function defineAction<TInput, TOutput>(
           outboxEventId: null,
           data,
         };
+      }
+      if (options.db.isTransaction) {
+        const sp = `sp_dry_${crypto.randomUUID().replace(/-/g, '')}`;
+        options.db.exec(`SAVEPOINT "${sp}";`);
+        try {
+          const data = definition.handler(txContext, validatedInput);
+          options.db.exec(`ROLLBACK TO "${sp}"; RELEASE "${sp}";`);
+          return {
+            ok: true,
+            action: definition.name,
+            dryRun: true,
+            deduplicated: false,
+            auditId: null,
+            outboxEventId: null,
+            data,
+          };
+        } catch (err) {
+          options.db.exec(`ROLLBACK TO "${sp}"; RELEASE "${sp}";`);
+          throw err;
+        }
       }
       options.db.exec('BEGIN IMMEDIATE;');
       try {

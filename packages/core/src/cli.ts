@@ -91,6 +91,7 @@ async function loadInstalledModules(): Promise<void> {
     path.resolve(currentDir, '../../../modules/inventory/dist/index.js'),
     path.resolve(currentDir, '../../../modules/accounting/dist/index.js'),
     path.resolve(currentDir, '../../../modules/pos/dist/index.js'),
+    path.resolve(currentDir, '../../../packages/plugin-harness/dist/index.js'),
   ];
   for (const entryPath of moduleEntrypoints) {
     if (fs.existsSync(entryPath)) {
@@ -211,6 +212,7 @@ export async function runCli(argv: string[]): Promise<number> {
       idempotencyKey,
       reason,
       overrideByUserId,
+      enforcePluginEntitlements: flags['enforce-plugins'] === true ? true : 'explicit_only',
     });
 
     console.log(JSON.stringify(result));

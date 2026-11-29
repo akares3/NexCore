@@ -1,15 +1,27 @@
 export {
+  extractConfirmedEntityId,
+  prepareProposalPayloadWithStableId,
+} from './proposal-utils.js';
+export type { PreparedProposalPayload } from './proposal-utils.js';
+export {
   CrashInjectionError,
+  assertActionPluginEntitlement,
   defineAction,
   executeRegisteredAction,
+  isActionVisibleForBranch,
   listRegisteredActions,
+  registerActionPluginGuard,
+  registerActionVisibilityFilter,
   resolveCrashPointFromEnv,
 } from './define-action.js';
 export type {
   ActionDefinition,
   ActionExecutionOptions,
   ActionExecutionResult,
+  ActionPluginGuardContext,
+  ActionPluginGuardFn,
   ActionTransactionContext,
+  ActionVisibilityFilterFn,
   CrashPoint,
   DefinedAction,
   RegisteredActionMetadata,
@@ -30,9 +42,14 @@ export type {
   ReplayDeadLetterResult,
 } from './outbox-recovery.js';
 export {
+  assertPathWithinAllowedRoots,
+  clearUserPinLockoutMirror,
   computeLockoutPolicy,
+  getEffectiveUserLockoutState,
   hashPinOrPassword,
+  recordFailedPinAttemptInMirror,
   sha256Hex,
+  verifyDbUserPinWithLockout,
   verifyPinOrPassword,
 } from './security.js';
 export type { LockoutDecision, LockoutTier } from './security.js';
@@ -57,6 +74,7 @@ export type { SystemPingInput, SystemPingOutput } from './actions/system-ping.js
 export {
   coreAuditListAction,
   coreAuthVerifyPinAction,
+  coreBackupListAction,
   coreBackupRestoreAction,
   coreBackupRunAction,
   coreBackupRunDailyAction,
@@ -74,10 +92,22 @@ export {
   coreTaxPolicyCreateAction,
   coreUserCreateAction,
 } from './actions/core-actions.js';
+export { coreDocumentContextAction } from './actions/document-context.js';
+export type {
+  DocumentConnection,
+  DocumentContextInput,
+  DocumentContextOutput,
+  DocumentContextTone,
+  DocumentContextType,
+  DocumentTimelineItem,
+} from './actions/document-context.js';
 export type {
   AuditListInput,
   AuditListOutput,
   AuditLogEntry,
+  BackupListEntry,
+  BackupListInput,
+  BackupListOutput,
   BackupRestoreInput,
   BackupRunInput,
   BackupVerifyInput,

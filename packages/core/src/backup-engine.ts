@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { argon2id } from '@noble/hashes/argon2.js';
 import { openDatabase } from '@nexcore/database';
+import { assertPathWithinAllowedRoots } from './security.js';
 
 const BACKUP_MAGIC = Buffer.from('NXCBK01\0', 'ascii');
 const SQLITE_HEADER_PREFIX = Buffer.from('SQLite format 3\0', 'ascii');
@@ -127,7 +128,18 @@ export function resolveBackupPassphrase(explicitPassphrase?: string): string {
   if (fromEnv && fromEnv.length > 0) {
     return fromEnv;
   }
-  return 'nexcore-default-branch-passphrase';
+  const keyBaseDir = process.env['NEXCORE_BACKUP_DIR'] ?? path.join(os.homedir(), '.nexcore', 'backups');
+  fs.mkdirSync(keyBaseDir, { recursive: true });
+  const keyFilePath = path.join(keyBaseDir, '.backup-master.key');
+  if (fs.existsSync(keyFilePath)) {
+    const existing = fs.readFileSync(keyFilePath, 'utf8').trim();
+    if (existing.length >= 32) {
+      return existing;
+    }
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  fs.writeFileSync(keyFilePath, `${generated}\n`, { encoding: 'utf8', mode: 0o600 });
+  return generated;
 }
 
 function deriveAes256Key(passphrase: string, salt: Buffer): Buffer {
@@ -152,6 +164,36 @@ function collectRowCountSnapshot(db: DatabaseSync): Record<string, number> {
 export function defaultBackupDirectory(branchId: string): string {
   const baseDir = process.env['NEXCORE_BACKUP_DIR'] ?? path.join(os.homedir(), '.nexcore', 'backups');
   return path.join(baseDir, branchId);
+}
+
+function getAllowedBackupDirs(): string[] {
+  const dirs = [
+    process.env['NEXCORE_BACKUP_DIR'] ?? path.join(os.homedir(), '.nexcore', 'backups'),
+    os.tmpdir(),
+  ];
+  return dirs;
+}
+
+function getAllowedRestoreDirs(): string[] {
+  return [
+    process.env['NEXCORE_RESTORE_DIR'] ?? path.join(os.homedir(), '.nexcore', 'restores'),
+    process.env['NEXCORE_BACKUP_DIR'] ?? path.join(os.homedir(), '.nexcore', 'backups'),
+    os.tmpdir(),
+  ];
+}
+
+function assertNotActiveDatabasePath(db: DatabaseSync, resolvedTarget: string): void {
+  const dbFiles = db.prepare('PRAGMA database_list;').all() as Array<{ file?: string }>;
+  const isWin = process.platform === 'win32';
+  const normTarget = isWin ? resolvedTarget.toLowerCase() : resolvedTarget;
+  for (const row of dbFiles) {
+    if (row.file && row.file !== '') {
+      const normDb = isWin ? path.resolve(row.file).toLowerCase() : path.resolve(row.file);
+      if (normDb === normTarget) {
+        throw new Error('PATH_FORBIDDEN: cannot restore backup directly over active database file');
+      }
+    }
+  }
 }
 
 /**
@@ -214,7 +256,12 @@ export function createEncryptedBackup(
   const now = options.now ?? new Date();
   const createdAt = now.toISOString();
   const backupId = `bkp_${crypto.randomUUID()}`;
-  const outDir = options.outputDir ?? defaultBackupDirectory(options.branchId);
+  const outDir = options.outputDir
+    ? assertPathWithinAllowedRoots(options.outputDir, getAllowedBackupDirs(), {
+        label: 'backup output_dir',
+        allowExactRoot: true,
+      })
+    : defaultBackupDirectory(options.branchId);
   fs.mkdirSync(outDir, { recursive: true });
 
   const filePath = path.join(outDir, `${options.backupType}_${backupId}.nxcbk`);
@@ -433,7 +480,11 @@ export function restoreEncryptedBackup(
   const passphrase = resolveBackupPassphrase(options.passphrase);
   const plaintextDb = decryptBackupPayload(fileBytes, passphrase, row.salt, row.nonce);
 
-  const targetPath = path.resolve(options.targetPath);
+  const targetPath = assertPathWithinAllowedRoots(options.targetPath, getAllowedRestoreDirs(), {
+    label: 'backup restore target_path',
+    allowedExtensions: ['.db', '.sqlite', '.sqlite3'],
+  });
+  assertNotActiveDatabasePath(db, targetPath);
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   fs.writeFileSync(targetPath, plaintextDb);
 

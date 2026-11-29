@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { argon2id } from '@noble/hashes/argon2.js';
 
 const ARGON2_MEMORY_KB = 19456;
@@ -134,4 +136,188 @@ export function computeLockoutPolicy(failedAttempts: number, nowMs = Date.now())
  */
 export function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+interface PinLockoutMirrorEntry {
+  failedAttempts: number;
+  lockedUntilMs: number | null;
+}
+
+const pinLockoutMirrorByDb = new WeakMap<DatabaseSync, Map<string, PinLockoutMirrorEntry>>();
+
+function getDbLockoutMap(db: DatabaseSync): Map<string, PinLockoutMirrorEntry> {
+  let map = pinLockoutMirrorByDb.get(db);
+  if (!map) {
+    map = new Map<string, PinLockoutMirrorEntry>();
+    pinLockoutMirrorByDb.set(db, map);
+  }
+  return map;
+}
+
+export function clearUserPinLockoutMirror(db: DatabaseSync, userId: string): void {
+  const map = pinLockoutMirrorByDb.get(db);
+  if (map) {
+    map.delete(userId);
+  }
+}
+
+export function getEffectiveUserLockoutState(
+  db: DatabaseSync,
+  userId: string,
+  dbFailedAttempts: number,
+  dbLockedUntil: string | null,
+): PinLockoutMirrorEntry {
+  const mem = pinLockoutMirrorByDb.get(db)?.get(userId);
+  const dbLockedMs = dbLockedUntil !== null ? Date.parse(dbLockedUntil) : Number.NaN;
+  const normalizedDbMs = Number.isFinite(dbLockedMs) ? dbLockedMs : null;
+  const failedAttempts = Math.max(dbFailedAttempts, mem?.failedAttempts ?? 0);
+  let lockedUntilMs: number | null = normalizedDbMs;
+  if (mem?.lockedUntilMs !== null && mem?.lockedUntilMs !== undefined) {
+    lockedUntilMs =
+      lockedUntilMs !== null ? Math.max(lockedUntilMs, mem.lockedUntilMs) : mem.lockedUntilMs;
+  }
+  return { failedAttempts, lockedUntilMs };
+}
+
+export function recordFailedPinAttemptInMirror(
+  db: DatabaseSync,
+  userId: string,
+  failedAttempts: number,
+  lockedUntilIso: string | null,
+): void {
+  const lockedMs = lockedUntilIso !== null ? Date.parse(lockedUntilIso) : Number.NaN;
+  getDbLockoutMap(db).set(userId, {
+    failedAttempts,
+    lockedUntilMs: Number.isFinite(lockedMs) ? lockedMs : null,
+  });
+}
+
+/**
+ * Verifies a user's PIN with 5/10/15 progressive lockout that survives transaction rollbacks
+ * when called inside throwing action handlers.
+ */
+export function verifyDbUserPinWithLockout(
+  db: DatabaseSync,
+  params: {
+    userId: string;
+    rawPin: string;
+    nowMs?: number;
+    errorPrefix?: 'INVALID_PIN' | 'RBAC_OVERRIDE_DENIED';
+  },
+): void {
+  const row = db
+    .prepare(
+      `SELECT id, is_active, pin_code_hash, pin_failed_attempts, pin_locked_until
+       FROM users
+       WHERE id = ?`,
+    )
+    .get(params.userId) as
+    | {
+        id: string;
+        is_active: number;
+        pin_code_hash: string;
+        pin_failed_attempts: number;
+        pin_locked_until: string | null;
+      }
+    | undefined;
+
+  if (!row || row.is_active !== 1) {
+    throw new Error(`USER_NOT_FOUND_OR_INACTIVE: '${params.userId}'`);
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const state = getEffectiveUserLockoutState(
+    db,
+    row.id,
+    row.pin_failed_attempts,
+    row.pin_locked_until,
+  );
+
+  if (state.lockedUntilMs !== null && state.lockedUntilMs > nowMs) {
+    const lockedIso = new Date(state.lockedUntilMs).toISOString();
+    if (params.errorPrefix === 'RBAC_OVERRIDE_DENIED') {
+      throw new Error(`RBAC_OVERRIDE_DENIED: PIN_LOCKED for user '${row.id}' until ${lockedIso}`);
+    }
+    throw new Error(`PIN_LOCKED: user '${row.id}' is locked until ${lockedIso}`);
+  }
+
+  if (verifyPinOrPassword(params.rawPin, row.pin_code_hash)) {
+    clearUserPinLockoutMirror(db, row.id);
+    db.prepare('UPDATE users SET pin_failed_attempts = 0, pin_locked_until = NULL WHERE id = ?').run(
+      row.id,
+    );
+    return;
+  }
+
+  const nextAttempts = state.failedAttempts + 1;
+  const policy = computeLockoutPolicy(nextAttempts, nowMs);
+  recordFailedPinAttemptInMirror(db, row.id, nextAttempts, policy.lockedUntil);
+  db.prepare('UPDATE users SET pin_failed_attempts = ?, pin_locked_until = ? WHERE id = ?').run(
+    nextAttempts,
+    policy.lockedUntil,
+    row.id,
+  );
+
+  if (params.errorPrefix === 'RBAC_OVERRIDE_DENIED') {
+    throw new Error(
+      policy.locked
+        ? `RBAC_OVERRIDE_DENIED: invalid manager PIN (PIN_LOCKED until ${policy.lockedUntil ?? ''})`
+        : 'RBAC_OVERRIDE_DENIED: invalid manager PIN',
+    );
+  }
+  if (policy.locked) {
+    throw new Error(
+      `PIN_LOCKED (INVALID_PIN): user '${row.id}' locked until ${policy.lockedUntil ?? ''} after ${nextAttempts} failed attempts`,
+    );
+  }
+  throw new Error(`INVALID_PIN: PIN verification failed for user '${row.id}'`);
+}
+
+/**
+ * Ensures a user-supplied filesystem path resolves strictly inside one of the approved root directories.
+ */
+export function assertPathWithinAllowedRoots(
+  candidatePath: string,
+  allowedRoots: readonly string[],
+  options: {
+    label: string;
+    allowExactRoot?: boolean;
+    allowedExtensions?: readonly string[];
+  },
+): string {
+  if (!candidatePath || candidatePath.includes('\0')) {
+    throw new Error(`PATH_FORBIDDEN: ${options.label} contains invalid characters`);
+  }
+  const resolved = path.resolve(candidatePath);
+  const baseNameLower = path.basename(resolved).toLowerCase();
+  if (baseNameLower === 'developer-gate.json') {
+    throw new Error(`PATH_FORBIDDEN: ${options.label} cannot target protected system files`);
+  }
+  if (options.allowedExtensions && options.allowedExtensions.length > 0) {
+    const ext = path.extname(resolved).toLowerCase();
+    if (!options.allowedExtensions.includes(ext)) {
+      throw new Error(
+        `PATH_FORBIDDEN: ${options.label} extension '${ext || '(none)'}' is not allowed`,
+      );
+    }
+  }
+  const isWin = process.platform === 'win32';
+  const normResolved = isWin ? resolved.toLowerCase() : resolved;
+
+  for (const root of allowedRoots) {
+    if (!root) continue;
+    const rootResolved = path.resolve(root);
+    const normRoot = isWin ? rootResolved.toLowerCase() : rootResolved;
+    const rel = path.relative(normRoot, normResolved);
+    if (rel === '' && options.allowExactRoot) {
+      return resolved;
+    }
+    if (rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      return resolved;
+    }
+  }
+
+  throw new Error(
+    `PATH_FORBIDDEN: ${options.label} ('${resolved}') must stay within approved directories`,
+  );
 }

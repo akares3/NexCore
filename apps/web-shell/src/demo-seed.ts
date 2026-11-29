@@ -418,7 +418,7 @@ export function seedCairoDemoDatabase(db: DatabaseSync): CairoDemoSeedResult {
   }
 
   // Record 1 real posted supplier purchase invoice (+5 caps in wh_central = 40 total) with GL + VAT Input
-  const purchaseRes = executeRegisteredAction(
+  executeRegisteredAction(
     'inventory.stock.recordPurchase',
     {
       id: 'pinv_demo_001',
@@ -446,55 +446,6 @@ export function seedCairoDemoDatabase(db: DatabaseSync): CairoDemoSeedResult {
       deviceId: 'device_srv_br1',
       idempotencyKey: 'demo-purch-001',
     },
-  ).data as {
-    purchase_invoice_id: string;
-    subtotal_piasters: number;
-    vat_input_receivable_piasters: number;
-    total_piasters: number;
-  };
-
-  const purchaseJe = executeRegisteredAction(
-    'accounting.journal.post',
-    {
-      branch_id: 'branch_br1',
-      description: 'فاتورة مشتريات INV-2026-001 — شركة النيل للنسيج والملابس',
-      reference_type: 'purchase_invoice',
-      reference_id: purchaseRes.purchase_invoice_id,
-      lines: [
-        {
-          system_role: 'inventory_asset',
-          debit_piasters: purchaseRes.subtotal_piasters,
-          credit_piasters: 0,
-          memo: 'إضافة مخزون كاب كتان بيج (INV-2026-001)',
-        },
-        {
-          system_role: 'vat_input_receivable',
-          debit_piasters: purchaseRes.vat_input_receivable_piasters,
-          credit_piasters: 0,
-          memo: 'ضريبة مدخلات 14% على المشتريات',
-        },
-        {
-          system_role: 'supplier_payable',
-          subledger_entity_type: 'supplier',
-          subledger_entity_id: 'sup_nile_textiles',
-          debit_piasters: 0,
-          credit_piasters: purchaseRes.total_piasters,
-          memo: 'مستحق لشركة النيل للنسيج والملابس',
-        },
-      ],
-    },
-    {
-      db,
-      actorType: 'user',
-      actorId: 'user_owner_default',
-      deviceId: 'device_srv_br1',
-      idempotencyKey: 'demo-purch-je-001',
-    },
-  ).data as { journal_entry_id: string };
-
-  db.prepare('UPDATE purchase_invoices SET journal_entry_id = ? WHERE id = ?').run(
-    purchaseJe.journal_entry_id,
-    purchaseRes.purchase_invoice_id,
   );
 
   // Seed sample retail customers for NexCRM lookup

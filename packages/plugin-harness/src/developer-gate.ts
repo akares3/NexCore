@@ -69,7 +69,18 @@ export class LocalDeveloperPinProvider implements PluginEntitlementProvider {
       return { allowed: true };
     }
 
-    const state = this.loadState();
+    let state: StoredDeveloperGateState;
+    try {
+      state = this.loadState();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        allowed: false,
+        reason: msg.startsWith('DEVELOPER_GATE_CORRUPTED')
+          ? 'DEVELOPER_GATE_CORRUPTED'
+          : 'DEVELOPER_PIN_REQUIRED',
+      };
+    }
     const nowMs = Date.now();
 
     if (state.locked_until) {
@@ -171,15 +182,32 @@ export class LocalDeveloperPinProvider implements PluginEntitlementProvider {
       try {
         const raw = fs.readFileSync(this.gateFilePath, 'utf8');
         const parsed = JSON.parse(raw) as Partial<StoredDeveloperGateState>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Invalid developer gate JSON structure');
+        }
+        const resolvedPinHash = envHash || (typeof parsed.pin_hash === 'string' && parsed.pin_hash.length > 0 ? parsed.pin_hash : null);
+        if (!resolvedPinHash) {
+          throw new Error('Missing pin_hash in developer gate file');
+        }
         return {
-          pin_hash: envHash || parsed.pin_hash || hashPinOrPassword(this.initialPin),
+          pin_hash: resolvedPinHash,
           failed_attempts: typeof parsed.failed_attempts === 'number' ? parsed.failed_attempts : 0,
           last_failed_at: typeof parsed.last_failed_at === 'string' ? parsed.last_failed_at : null,
           locked_until: typeof parsed.locked_until === 'string' ? parsed.locked_until : null,
           updated_at: typeof parsed.updated_at === 'string' ? parsed.updated_at : new Date().toISOString(),
         };
-      } catch {
-        // Corrupted file -> fallback to fresh initialized state
+      } catch (err) {
+        if (envHash) {
+          return {
+            pin_hash: envHash,
+            failed_attempts: 0,
+            last_failed_at: null,
+            locked_until: null,
+            updated_at: new Date().toISOString(),
+          };
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`DEVELOPER_GATE_CORRUPTED: ${msg}`);
       }
     }
 

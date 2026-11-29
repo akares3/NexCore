@@ -17,34 +17,35 @@ import type { StockTransferRecord } from '@nexcore/inventory';
 import {
   AgentAutoConnector,
   LocalAgentScanner,
+  LocalTrainedModelAdapter,
   NexPilotPluginCreator,
-  type PluginCreatorRequest,
+  NexPilotProviderRegistry,
 } from '@nexcore/nexpilot';
 import {
   LocalDeveloperPinProvider,
   NexCorePluginHarness,
   NexCorePluginManager,
-  approveAndExecuteProposal,
-  createDryRunProposal,
-  listCustomerSummaries,
+  VERTICAL_PRESET_DEFINITIONS,
+  getBranchActivePreset,
+  isVerticalPresetName,
   listProposals,
-  rejectProposal,
   type ExternalPluginManifest,
+  type NexCorePluginRuntime,
   type PluginEntitlementProvider,
   type VerticalPresetName,
 } from '@nexcore/plugin-harness';
 import {
   CloudSyncEngine,
   InMemoryCloudSyncTransport,
-  captureBranchOperationsToSyncOutbox,
-  captureBranchStockToSyncOutbox,
-  computeCloudBranchStockMatrix,
-  computeCloudOwnerBranchSummary,
-  computeLocalOwnerBranchSummary,
-  verifyBranchStockMatrixParity,
-  verifyOwnerDashboardParity,
 } from '@nexcore/sync-engine';
 import { seedCairoDemoDatabase, seedFreshCompanyDatabase } from './demo-seed.js';
+import {
+  LocalPrintTransportProvider,
+  PluginDisabledHttpError,
+  createWebShellPluginRuntime,
+  type PrintTransportProvider,
+  type WebShellHookLogEntry,
+} from './plugins/index.js';
 import {
   InMemorySessionStore,
   buildClearSessionCookieHeader,
@@ -91,6 +92,8 @@ export interface RunningWebShellServer {
   port: number;
   url: string;
   getDb: () => DatabaseSync;
+  runtime: NexCorePluginRuntime;
+  hookLog: readonly WebShellHookLogEntry[];
   close: () => Promise<void>;
 }
 
@@ -166,31 +169,41 @@ function sendStaticFile(res: http.ServerResponse, filePath: string): void {
   res.end(data);
 }
 
-async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = [];
-  let totalBytes = 0;
-  for await (const chunk of req) {
-    const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer);
-    totalBytes += buf.length;
-    if (totalBytes > MAX_JSON_BODY_BYTES) {
-      throw new HttpError(413, 'PAYLOAD_TOO_LARGE: حجم الطلب يتجاوز الحد الأقصى 1 ميجابايت');
+const parsedJsonBodyCache = new WeakMap<http.IncomingMessage, Promise<Record<string, unknown>>>();
+
+function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const cached = parsedJsonBodyCache.get(req);
+  if (cached) {
+    return cached;
+  }
+  const promise = (async () => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    for await (const chunk of req) {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer);
+      totalBytes += buf.length;
+      if (totalBytes > MAX_JSON_BODY_BYTES) {
+        throw new HttpError(413, 'PAYLOAD_TOO_LARGE: حجم الطلب يتجاوز الحد الأقصى 1 ميجابايت');
+      }
+      chunks.push(buf);
     }
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  if (!raw) {
-    return {};
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new HttpError(400, 'INVALID_JSON: صيغة البيانات غير صالحة');
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new HttpError(400, 'Request JSON body must be an object');
-  }
-  return parsed as Record<string, unknown>;
+    const raw = Buffer.concat(chunks).toString('utf8').trim();
+    if (!raw) {
+      return {};
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new HttpError(400, 'INVALID_JSON: صيغة البيانات غير صالحة');
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new HttpError(400, 'Request JSON body must be an object');
+    }
+    return parsed as Record<string, unknown>;
+  })();
+  parsedJsonBodyCache.set(req, promise);
+  return promise;
 }
 
 function sanitizeFilenameSegment(raw: string): string {
@@ -203,22 +216,120 @@ function requireRole(roleCode: string, allowedRoles: readonly string[]): void {
   }
 }
 
+function assertBranchAccess(
+  session: { roleCode: string; branchId: string | null },
+  targetBranchId: string | null | undefined,
+): void {
+  if (session.roleCode === 'owner' || !session.branchId || !targetBranchId) {
+    return;
+  }
+  if (targetBranchId !== session.branchId) {
+    throw new HttpError(
+      403,
+      `CROSS_BRANCH: branch '${targetBranchId}' is outside user branch '${session.branchId}'`,
+    );
+  }
+}
+
+function resolvePayloadTargetBranchId(
+  db: DatabaseSync,
+  rawPayload: Record<string, unknown>,
+): { branchId: string | null; allowedBranches?: string[] } {
+  const readStr = (key: string): string | null => {
+    const val = rawPayload[key];
+    return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+  };
+  const direct = readStr('branch_id');
+  if (direct) {
+    return { branchId: direct };
+  }
+  const warehouseId = readStr('warehouse_id') ?? readStr('from_warehouse_id');
+  if (warehouseId) {
+    const wh = db.prepare('SELECT branch_id FROM warehouses WHERE id = ?').get(warehouseId) as
+      | { branch_id: string }
+      | undefined;
+    if (wh?.branch_id) return { branchId: wh.branch_id };
+  }
+  const toWarehouseId = readStr('to_warehouse_id');
+  if (toWarehouseId) {
+    const wh = db.prepare('SELECT branch_id FROM warehouses WHERE id = ?').get(toWarehouseId) as
+      | { branch_id: string }
+      | undefined;
+    if (wh?.branch_id) return { branchId: wh.branch_id };
+  }
+  const shiftId = readStr('shift_id');
+  if (shiftId) {
+    const sh = db.prepare('SELECT branch_id FROM shifts WHERE id = ?').get(shiftId) as
+      | { branch_id: string }
+      | undefined;
+    if (sh?.branch_id) return { branchId: sh.branch_id };
+  }
+  const orderId = readStr('order_id');
+  if (orderId) {
+    const ord = db.prepare('SELECT branch_id FROM orders WHERE id = ?').get(orderId) as
+      | { branch_id: string }
+      | undefined;
+    if (ord?.branch_id) return { branchId: ord.branch_id };
+  }
+  const ticketId = readStr('ticket_id');
+  if (ticketId) {
+    const kt = db
+      .prepare('SELECT o.branch_id FROM kds_tickets k JOIN orders o ON o.id = k.order_id WHERE k.id = ?')
+      .get(ticketId) as { branch_id: string } | undefined;
+    if (kt?.branch_id) return { branchId: kt.branch_id };
+  }
+  const purchaseInvoiceId = readStr('purchase_invoice_id');
+  if (purchaseInvoiceId) {
+    const inv = db
+      .prepare('SELECT branch_id FROM purchase_invoices WHERE id = ?')
+      .get(purchaseInvoiceId) as { branch_id: string } | undefined;
+    if (inv?.branch_id) return { branchId: inv.branch_id };
+  }
+  const transferId = readStr('transfer_id');
+  if (transferId) {
+    const row = db
+      .prepare('SELECT branch_id, value_json FROM settings WHERE key = ?')
+      .get(`stock_transfer:${transferId}`) as
+      | { branch_id: string; value_json: string }
+      | undefined;
+    if (row) {
+      let destBranchId: string | null = null;
+      try {
+        const parsed = JSON.parse(row.value_json) as { to_branch_id?: string };
+        if (typeof parsed.to_branch_id === 'string') destBranchId = parsed.to_branch_id;
+      } catch {
+        // ignore invalid json
+      }
+      const allowed = [row.branch_id, ...(destBranchId ? [destBranchId] : [])];
+      return { branchId: row.branch_id, allowedBranches: allowed };
+    }
+  }
+  return { branchId: null };
+}
+
 function mapErrorToHttpStatus(message: string): number {
   if (message.includes('UNAUTHENTICATED')) {
     return 401;
   }
   if (
     message.includes('FORBIDDEN') ||
+    message.includes('PLUGIN_DISABLED') ||
     message.includes('RBAC_DENIED') ||
     message.includes('DEVELOPER_PIN_REQUIRED') ||
     message.includes('DEVELOPER_PIN_LOCKED_OUT') ||
+    message.includes('DEVELOPER_GATE_CORRUPTED') ||
     message.includes('INVALID_DEVELOPER_PIN') ||
     message.includes('APPROVER_ROLE_FORBIDDEN') ||
     message.includes('REVIEWER_ROLE_FORBIDDEN') ||
     message.includes('APPROVER_PIN_INVALID') ||
     message.includes('OWNER_PIN_INVALID') ||
     message.includes('MANAGER_PIN_INVALID') ||
-    message.includes('MANAGER_PIN_REQUIRED')
+    message.includes('MANAGER_PIN_REQUIRED') ||
+    message.includes('MANAGER_APPROVAL_REQUIRED') ||
+    message.includes('CROSS_BRANCH') ||
+    message.includes('PATH_FORBIDDEN') ||
+    message.includes('PIN_LOCKED') ||
+    message.includes('INVALID_PIN')
   ) {
     return 403;
   }
@@ -371,6 +482,8 @@ function buildBootstrapState(
   harness: NexCorePluginHarness,
   requestedBranchId: string,
   pluginManager?: NexCorePluginManager,
+  runtime?: NexCorePluginRuntime,
+  session?: { roleCode: string; branchId: string | null },
 ): Record<string, unknown> {
   const branchId = resolveEffectiveBranchId(db, requestedBranchId);
 
@@ -378,17 +491,17 @@ function buildBootstrapState(
     .prepare('SELECT id, name, default_currency FROM organizations LIMIT 1')
     .get() as unknown as { id: string; name: string; default_currency: string } | undefined;
 
-  const branches = db
+  const allBranches = db
     .prepare(
-      `SELECT b.id, b.code, b.name, b.address, b.phone, b.is_local_server,
+      `SELECT b.id, b.code, b.name, b.address, b.phone, b.is_local_server, b.is_active,
               b.drawer_expense_max_piasters, b.cashier_max_shift_discount_piasters,
+              b.shift_shortage_tolerance_piasters,
               COALESCE(
                 (SELECT id FROM branch_tax_policies tp WHERE tp.branch_id = b.id ORDER BY policy_version DESC LIMIT 1),
                 'tax_policy_br1_v1'
               ) AS tax_policy_id
        FROM branches b
-       WHERE b.is_active = 1
-       ORDER BY b.is_local_server DESC, b.name ASC`,
+       ORDER BY b.is_active DESC, b.is_local_server DESC, b.name ASC`,
     )
     .all() as unknown as Array<{
     id: string;
@@ -397,18 +510,20 @@ function buildBootstrapState(
     address: string | null;
     phone: string | null;
     is_local_server: number;
+    is_active: number;
     drawer_expense_max_piasters: number;
     cashier_max_shift_discount_piasters: number;
+    shift_shortage_tolerance_piasters: number;
     tax_policy_id: string;
   }>;
+  const branches = allBranches.filter((b) => b.is_active === 1);
 
-  const warehouses = db
+  const allWarehouses = db
     .prepare(
-      `SELECT w.id, w.branch_id, w.name, b.name AS branch_name, w.is_default_prep_warehouse
+      `SELECT w.id, w.branch_id, w.name, b.name AS branch_name, w.is_default_prep_warehouse, w.is_active
        FROM warehouses w
        JOIN branches b ON b.id = w.branch_id
-       WHERE w.is_active = 1
-       ORDER BY w.is_default_prep_warehouse ASC, b.name ASC, w.name ASC`,
+       ORDER BY w.is_active DESC, w.is_default_prep_warehouse ASC, b.name ASC, w.name ASC`,
     )
     .all() as unknown as Array<{
     id: string;
@@ -416,7 +531,9 @@ function buildBootstrapState(
     name: string;
     branch_name: string;
     is_default_prep_warehouse: number;
+    is_active: number;
   }>;
+  const warehouses = allWarehouses.filter((w) => w.is_active === 1);
 
   const devices = db
     .prepare(
@@ -535,7 +652,14 @@ function buildBootstrapState(
   const openShift = db
     .prepare(
       `SELECT s.id, s.branch_id, s.device_id, s.cashier_user_id, u.name AS cashier_name,
-              s.tax_policy_id, s.status, s.opened_at, s.opening_float_piasters
+              s.tax_policy_id, s.status, s.opened_at, s.opening_float_piasters,
+              COALESCE(
+                (SELECT SUM(o.discount_piasters)
+                 FROM orders o
+                 WHERE o.shift_id = s.id
+                   AND o.status NOT IN ('split_parent', 'merged', 'voided_before_prep', 'voided_after_prep')),
+                0
+              ) AS used_discount_piasters
        FROM shifts s
        JOIN users u ON u.id = s.cashier_user_id
        WHERE s.branch_id = ? AND s.status = 'open'
@@ -553,6 +677,26 @@ function buildBootstrapState(
         status: string;
         opened_at: string;
         opening_float_piasters: number;
+        used_discount_piasters: number;
+      }
+    | undefined;
+
+  const activeTaxPolicyId =
+    openShift?.tax_policy_id ??
+    allBranches.find((b) => b.id === branchId)?.tax_policy_id ??
+    'tax_policy_br1_v1';
+  const activeTaxPolicy = db
+    .prepare(
+      `SELECT id, tax_rate_bps, service_charge_bps, price_includes_tax
+       FROM branch_tax_policies
+       WHERE id = ?`,
+    )
+    .get(activeTaxPolicyId) as unknown as
+    | {
+        id: string;
+        tax_rate_bps: number;
+        service_charge_bps: number;
+        price_includes_tax: number;
       }
     | undefined;
 
@@ -649,22 +793,30 @@ function buildBootstrapState(
 
   const plugins = harness.listPlugins(db, branchId);
   const uiSlots = harness.getActiveUiSlots(db, branchId);
-  const kitchenEnabled = harness.isPluginEnabled(db, branchId, 'nexcore.plugin.nexkitchen');
-  const cashPlugin = plugins.find((p) => p.manifest.id === 'nexcore.plugin.nexcash');
-  const rawMode = cashPlugin?.config['mode'];
-  const activePreset: VerticalPresetName =
-    rawMode === 'fnb' || rawMode === 'hybrid' || rawMode === 'retail'
-      ? rawMode
-      : kitchenEnabled
-        ? 'fnb'
-        : 'retail';
+  const activePreset: VerticalPresetName = getBranchActivePreset(db, branchId);
 
-  const transferRows = db
-    .prepare("SELECT value_json FROM settings WHERE key LIKE 'stock_transfer:%' ORDER BY updated_at DESC")
-    .all() as unknown as Array<{ value_json: string }>;
-  const transfers = transferRows.map((r) => JSON.parse(r.value_json) as StockTransferRecord);
+  const roleCode = session?.roleCode ?? 'owner';
+  const canBackOffice =
+    roleCode === 'owner' || roleCode === 'manager' || roleCode === 'accountant';
+  const isCashEnabled = harness.isPluginEnabled(db, branchId, 'nexcore.plugin.nexcash');
+  const isKitchenEnabled = harness.isPluginEnabled(db, branchId, 'nexcore.plugin.nexkitchen');
+  const isStockEnabled = harness.isPluginEnabled(db, branchId, 'nexcore.plugin.nexstock');
+  const isBooksEnabled = harness.isPluginEnabled(db, branchId, 'nexcore.plugin.nexbooks');
+  const isPilotEnabled = harness.isPluginEnabled(db, branchId, 'nexcore.plugin.nexpilot');
 
-  const proposals = listProposals(db, { branchId });
+  const transferRows =
+    canBackOffice && isStockEnabled
+      ? (db
+          .prepare("SELECT value_json FROM settings WHERE key LIKE 'stock_transfer:%' ORDER BY updated_at DESC")
+          .all() as unknown as Array<{ value_json: string }>)
+      : [];
+  const allTransfers = transferRows.map((r) => JSON.parse(r.value_json) as StockTransferRecord);
+  const transfers =
+    roleCode === 'owner'
+      ? allTransfers
+      : allTransfers.filter((t) => t.from_branch_id === branchId || t.to_branch_id === branchId);
+
+  const proposals = isPilotEnabled ? listProposals(db, { branchId }) : [];
 
   const purchasesCnt = Number(
     (
@@ -685,28 +837,47 @@ function buildBootstrapState(
       0,
   );
 
+  const printConfig = runtime
+    ? runtime.resolveProvider<PrintTransportProvider>('printTransport').getBranchPrintConfig(db, branchId)
+    : executeRegisteredAction(
+        'core.printTemplate.list',
+        { branch_id: branchId },
+        { db, actorType: 'system' },
+      ).data;
+
   return {
     organization: org ?? { id: 'org_default', name: 'NexSolutions', default_currency: 'EGP' },
     data_mode: parseDataMode(db),
     active_branch_id: branchId,
     branches,
+    all_branches: allBranches,
     warehouses,
+    all_warehouses: allWarehouses,
+    print_config: printConfig,
     devices,
     categories,
     stock_matrix: matrixResult,
     item_metadata: metaByItemId,
     item_swatches: itemSwatches,
-    open_shift: openShift ?? null,
-    tables,
+    open_shift: isCashEnabled ? (openShift ?? null) : null,
+    tax_policy: activeTaxPolicy ?? {
+      id: activeTaxPolicyId,
+      tax_rate_bps: 1400,
+      service_charge_bps: 1200,
+      price_includes_tax: 1,
+    },
+    tables: isCashEnabled && isKitchenEnabled ? tables : [],
     users,
     roles,
-    suppliers,
-    expense_categories: expenseCategories,
-    accounts,
+    suppliers: isStockEnabled ? suppliers : [],
+    expense_categories: isBooksEnabled ? expenseCategories : [],
+    accounts: isBooksEnabled ? accounts : [],
     plugins,
     catalog: pluginManager ? pluginManager.listCatalogWithStatus(db, branchId) : [],
     ui_slots: uiSlots,
     active_preset: activePreset,
+    available_presets: Object.values(VERTICAL_PRESET_DEFINITIONS),
+    runtime_loaded_plugins: runtime ? runtime.listLoadedPlugins() : [],
     transfers,
     proposals,
     setup_progress: {
@@ -722,933 +893,11 @@ function buildBootstrapState(
   };
 }
 
-type DocumentContextType = 'order' | 'purchase' | 'transfer' | 'journal_entry' | 'customer';
-type ContextTone = 'neutral' | 'success' | 'warning' | 'danger' | 'info';
 
-interface DocumentConnection {
-  type: string;
-  id: string;
-  label_ar: string;
-  route: string;
-  badge?: string;
-  tone?: ContextTone;
-}
 
-interface DocumentTimelineItem {
-  id: string;
-  timestamp: string;
-  title_ar: string;
-  detail_ar?: string;
-  actor_name: string;
-  override_by_name?: string;
-  kind: string;
-}
 
-interface RawAuditLogRow {
-  id: string;
-  timestamp: string;
-  actor_type: string;
-  action_name: string;
-  entity_type: string;
-  entity_id: string;
-  reason: string | null;
-  actor_name: string;
-  override_by_name: string | null;
-}
 
-const ACCOUNTING_VIEW_ROLES = ['owner', 'manager', 'accountant'] as const;
 
-const AUDIT_ACTION_LABELS_AR: Record<string, string> = {
-  'pos.order.create': 'إنشاء طلب جديد',
-  'pos.order.addItems': 'إضافة أصناف للطلب',
-  'pos.order.payAndComplete': 'تحصيل وسداد الطلب',
-  'pos.order.applyDiscount': 'تطبيق خصم على الطلب',
-  'pos.order.overrideItemPrice': 'تعديل سعر صنف',
-  'pos.order.voidItem': 'إلغاء صنف من الطلب',
-  'pos.order.voidOrder': 'إلغاء الطلب بالكامل',
-  'pos.order.refund': 'مرتجع فاتورة مبيعات',
-  'inventory.purchase.recordWithGl': 'تسجيل فاتورة شراء وترحيل القيد',
-  'inventory.purchase.settleWithGl': 'سداد دفعة لمورد',
-  'inventory.transfer.dispatch': 'صرف تحويل مخزني',
-  'inventory.transfer.confirmReceive': 'استلام تحويل مخزني',
-  'accounting.journal.postManual': 'ترحيل قيد يومية يدوي',
-  'crm.customer.upsert': 'تحديث / إضافة بيانات العميل',
-};
-
-function formatAuditTitleAr(actionName: string): string {
-  return AUDIT_ACTION_LABELS_AR[actionName] ?? `إجراء نظام: ${actionName}`;
-}
-
-function sanitizeAuditReason(reason: string | null): string | undefined {
-  if (!reason) return undefined;
-  const trimmed = reason.trim();
-  if (!trimmed) return undefined;
-  if (/phone_search_hmac|pin_code_hash|national_id_encrypted/i.test(trimmed)) {
-    return undefined;
-  }
-  return trimmed;
-}
-
-function buildAuditTimelineItems(
-  rows: readonly RawAuditLogRow[],
-  canViewAccounting: boolean,
-): DocumentTimelineItem[] {
-  const items: DocumentTimelineItem[] = [];
-  for (const row of rows) {
-    if (
-      !canViewAccounting &&
-      (row.entity_type === 'journal_entry' || row.action_name.startsWith('accounting.'))
-    ) {
-      continue;
-    }
-    const detail = sanitizeAuditReason(row.reason);
-    items.push({
-      id: `audit_${row.id}`,
-      timestamp: row.timestamp,
-      title_ar: formatAuditTitleAr(row.action_name),
-      ...(detail ? { detail_ar: detail } : {}),
-      actor_name: row.actor_name,
-      ...(row.override_by_name ? { override_by_name: row.override_by_name } : {}),
-      kind: 'audit',
-    });
-  }
-  return items;
-}
-
-function queryAuditLogsForEntities(
-  db: DatabaseSync,
-  pairs: ReadonlyArray<{ entityTypes: readonly string[]; entityIds: readonly string[] }>,
-  limit = 50,
-): RawAuditLogRow[] {
-  const clauses: string[] = [];
-  const params: string[] = [];
-  for (const pair of pairs) {
-    if (pair.entityTypes.length === 0 || pair.entityIds.length === 0) continue;
-    const typePlaceholders = pair.entityTypes.map(() => '?').join(', ');
-    const idPlaceholders = pair.entityIds.map(() => '?').join(', ');
-    clauses.push(`(a.entity_type IN (${typePlaceholders}) AND a.entity_id IN (${idPlaceholders}))`);
-    params.push(...pair.entityTypes, ...pair.entityIds);
-  }
-  if (clauses.length === 0) {
-    return [];
-  }
-  return db
-    .prepare(
-      `SELECT a.id, a.timestamp, a.actor_type, a.action_name, a.entity_type, a.entity_id,
-              a.reason,
-              COALESCE(u.name, CASE a.actor_type WHEN 'ai_agent' THEN 'NexPilot AI' ELSE 'النظام' END) AS actor_name,
-              ov.name AS override_by_name
-       FROM audit_logs a
-       LEFT JOIN users u ON u.id = a.actor_id
-       LEFT JOIN users ov ON ov.id = a.override_by_user_id
-       WHERE ${clauses.join(' OR ')}
-       ORDER BY a.timestamp DESC, a.rowid DESC
-       LIMIT ?`,
-    )
-    .all(...params, limit) as unknown as RawAuditLogRow[];
-}
-
-function resolveUserNamesByIds(db: DatabaseSync, ids: readonly string[]): Map<string, string> {
-  const uniqueIds = Array.from(new Set(ids.filter((id) => id.trim().length > 0)));
-  const result = new Map<string, string>();
-  if (uniqueIds.length === 0) return result;
-  const placeholders = uniqueIds.map(() => '?').join(', ');
-  const rows = db
-    .prepare(`SELECT id, name FROM users WHERE id IN (${placeholders})`)
-    .all(...uniqueIds) as unknown as Array<{ id: string; name: string }>;
-  for (const row of rows) {
-    result.set(row.id, row.name);
-  }
-  return result;
-}
-
-function finalizeDocumentContext(
-  docType: DocumentContextType,
-  docId: string,
-  connections: DocumentConnection[],
-  timeline: DocumentTimelineItem[],
-): {
-  ok: true;
-  doc_type: DocumentContextType;
-  doc_id: string;
-  connections: DocumentConnection[];
-  timeline: DocumentTimelineItem[];
-} {
-  const seenConn = new Set<string>();
-  const dedupedConnections: DocumentConnection[] = [];
-  for (const conn of connections) {
-    const key = `${conn.type}:${conn.id}`;
-    if (!seenConn.has(key)) {
-      seenConn.add(key);
-      dedupedConnections.push(conn);
-    }
-  }
-
-  const sortedTimeline = [...timeline]
-    .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
-    .slice(0, 50);
-
-  return {
-    ok: true,
-    doc_type: docType,
-    doc_id: docId,
-    connections: dedupedConnections,
-    timeline: sortedTimeline,
-  };
-}
-
-function buildDocumentContext(
-  db: DatabaseSync,
-  docTypeRaw: string,
-  docId: string,
-  roleCode: string,
-): ReturnType<typeof finalizeDocumentContext> {
-  if (
-    docTypeRaw !== 'order' &&
-    docTypeRaw !== 'purchase' &&
-    docTypeRaw !== 'transfer' &&
-    docTypeRaw !== 'journal_entry' &&
-    docTypeRaw !== 'customer'
-  ) {
-    throw new HttpError(400, 'INVALID_DOC_TYPE');
-  }
-
-  const docType: DocumentContextType = docTypeRaw;
-  if (docType === 'purchase' || docType === 'journal_entry') {
-    try {
-      requireRole(roleCode, ACCOUNTING_VIEW_ROLES);
-    } catch {
-      throw new HttpError(403, 'RBAC_DENIED: FORBIDDEN — ليس لديك صلاحية عرض هذا المستند');
-    }
-  }
-  const canViewAccounting = (ACCOUNTING_VIEW_ROLES as readonly string[]).includes(roleCode);
-
-  if (docType === 'order') {
-    const order = db
-      .prepare(
-        `SELECT o.id, o.shift_id, o.order_number, o.order_type, o.status,
-                o.customer_id, o.customer_name, o.total_piasters, o.paid_piasters,
-                o.amount_due_piasters, o.created_at, o.completed_at, o.voided_at,
-                u.name AS created_by_name, c.name AS linked_customer_name
-         FROM orders o
-         LEFT JOIN users u ON u.id = o.created_by
-         LEFT JOIN customers c ON c.id = o.customer_id
-         WHERE o.id = ?`,
-      )
-      .get(docId) as unknown as
-      | {
-          id: string;
-          shift_id: string;
-          order_number: string;
-          order_type: string;
-          status: string;
-          customer_id: string | null;
-          customer_name: string | null;
-          total_piasters: number;
-          paid_piasters: number;
-          amount_due_piasters: number;
-          created_at: string;
-          completed_at: string | null;
-          voided_at: string | null;
-          created_by_name: string | null;
-          linked_customer_name: string | null;
-        }
-      | undefined;
-
-    if (!order) {
-      throw new HttpError(404, 'DOCUMENT_NOT_FOUND');
-    }
-
-    const connections: DocumentConnection[] = [
-      {
-        type: 'shift',
-        id: order.shift_id,
-        label_ar: `الوردية ${order.shift_id.slice(-6)}`,
-        route: '/shifts',
-        badge: 'وردية',
-        tone: 'neutral',
-      },
-    ];
-
-    if (order.customer_id) {
-      connections.push({
-        type: 'customer',
-        id: order.customer_id,
-        label_ar: order.linked_customer_name ?? order.customer_name ?? 'عميل مرتبط',
-        route: `/customers/${order.customer_id}`,
-        badge: 'عميل',
-        tone: 'info',
-      });
-    }
-
-    const payments = db
-      .prepare(
-        `SELECT id, payment_method, payment_kind, amount_piasters, created_at
-         FROM order_payments
-         WHERE order_id = ?
-         ORDER BY created_at DESC, rowid DESC`,
-      )
-      .all(order.id) as unknown as Array<{
-      id: string;
-      payment_method: string;
-      payment_kind: string;
-      amount_piasters: number;
-      created_at: string;
-    }>;
-
-    const voids = db
-      .prepare(
-        `SELECT ov.id, ov.void_type, ov.void_stage, ov.amount_piasters, ov.reason,
-                ov.journal_entry_id, ov.created_at,
-                u.name AS performed_by_name, app.name AS approved_by_name
-         FROM order_voids ov
-         LEFT JOIN users u ON u.id = ov.performed_by_user_id
-         LEFT JOIN users app ON app.id = ov.approved_by_user_id
-         WHERE ov.order_id = ?
-         ORDER BY ov.created_at DESC, ov.rowid DESC`,
-      )
-      .all(order.id) as unknown as Array<{
-      id: string;
-      void_type: string;
-      void_stage: string;
-      amount_piasters: number;
-      reason: string;
-      journal_entry_id: string | null;
-      created_at: string;
-      performed_by_name: string | null;
-      approved_by_name: string | null;
-    }>;
-
-    const voidIds = voids.map((v) => v.id);
-    const refIds = [order.id, ...voidIds];
-    const refPlaceholders = refIds.map(() => '?').join(', ');
-
-    const movements = db
-      .prepare(
-        `SELECT sm.id, sm.movement_type, w.name AS warehouse_name, i.name AS item_name
-         FROM stock_movements sm
-         JOIN warehouses w ON w.id = sm.warehouse_id
-         JOIN items i ON i.id = sm.item_id
-         WHERE sm.reference_type IN ('order', 'pos_order', 'order_void', 'order_refund')
-           AND sm.reference_id IN (${refPlaceholders})
-         ORDER BY sm.created_at DESC, sm.rowid DESC
-         LIMIT 20`,
-      )
-      .all(...refIds) as unknown as Array<{
-      id: string;
-      movement_type: string;
-      warehouse_name: string;
-      item_name: string;
-    }>;
-
-    for (const mov of movements) {
-      connections.push({
-        type: 'stock_movement',
-        id: mov.id,
-        label_ar: `مخزون: ${mov.item_name} (${mov.warehouse_name})`,
-        route: '/stock',
-        badge: mov.movement_type === 'sale_reversal' ? 'رد مخزون' : 'خصم بيع',
-        tone: mov.movement_type === 'sale_reversal' ? 'warning' : 'neutral',
-      });
-    }
-
-    for (const pay of payments) {
-      connections.push({
-        type: 'payment',
-        id: pay.id,
-        label_ar: `دفعة ${pay.payment_method} (${(pay.amount_piasters / 100).toFixed(2)} ج.م)`,
-        route: `/orders/${order.id}`,
-        badge: pay.payment_kind === 'refund' ? 'مرتجع' : 'تحصيل',
-        tone: pay.payment_kind === 'refund' ? 'danger' : 'success',
-      });
-    }
-
-    for (const v of voids) {
-      connections.push({
-        type: 'order_void',
-        id: v.id,
-        label_ar: v.void_type === 'refund' ? 'مرتجع مالي' : 'إلغاء / خصم',
-        route: `/orders/${order.id}`,
-        badge: v.void_stage,
-        tone: 'danger',
-      });
-    }
-
-    const journalEntryIds: string[] = [];
-    if (canViewAccounting) {
-      const voidJeIds = voids
-        .map((v) => v.journal_entry_id)
-        .filter((id): id is string => typeof id === 'string' && id.length > 0);
-      const jeRows = db
-        .prepare(
-          `SELECT id, entry_number, entry_date, reference_type
-           FROM journal_entries
-           WHERE (reference_type IN ('order', 'pos_order', 'pos_sale', 'pos_cogs', 'pos_refund', 'pos_refund_cogs', 'order_refund', 'order_void')
-                  AND reference_id IN (${refPlaceholders}))
-           ${voidJeIds.length > 0 ? `OR id IN (${voidJeIds.map(() => '?').join(', ')})` : ''}
-           ORDER BY created_at DESC, rowid DESC`,
-        )
-        .all(...refIds, ...voidJeIds) as unknown as Array<{
-        id: string;
-        entry_number: string;
-        entry_date: string;
-        reference_type: string;
-      }>;
-
-      for (const je of jeRows) {
-        journalEntryIds.push(je.id);
-        connections.push({
-          type: 'journal_entry',
-          id: je.id,
-          label_ar: `قيد يومية ${je.entry_number}`,
-          route: '/accounting',
-          badge: je.entry_date,
-          tone: 'info',
-        });
-      }
-    }
-
-    const auditPairs: Array<{ entityTypes: readonly string[]; entityIds: readonly string[] }> = [
-      { entityTypes: ['order'], entityIds: [order.id] },
-    ];
-    if (voidIds.length > 0) {
-      auditPairs.push({ entityTypes: ['order_void'], entityIds: voidIds });
-    }
-    if (canViewAccounting && journalEntryIds.length > 0) {
-      auditPairs.push({ entityTypes: ['journal_entry'], entityIds: journalEntryIds });
-    }
-
-    const timeline: DocumentTimelineItem[] = [
-      ...buildAuditTimelineItems(queryAuditLogsForEntities(db, auditPairs), canViewAccounting),
-      {
-        id: `lifecycle_order_created_${order.id}`,
-        timestamp: order.created_at,
-        title_ar: `فتح الطلب ${order.order_number}`,
-        actor_name: order.created_by_name ?? 'الكاشير',
-        kind: 'lifecycle',
-      },
-    ];
-
-    if (order.completed_at) {
-      timeline.push({
-        id: `lifecycle_order_completed_${order.id}`,
-        timestamp: order.completed_at,
-        title_ar: `إتمام الطلب ${order.order_number}`,
-        actor_name: order.created_by_name ?? 'الكاشير',
-        kind: 'lifecycle',
-      });
-    }
-
-    for (const pay of payments) {
-      timeline.push({
-        id: `lifecycle_pay_${pay.id}`,
-        timestamp: pay.created_at,
-        title_ar:
-          pay.payment_kind === 'refund'
-            ? `رد مبلغ ${(pay.amount_piasters / 100).toFixed(2)} ج.م (${pay.payment_method})`
-            : `سداد ${(pay.amount_piasters / 100).toFixed(2)} ج.م (${pay.payment_method})`,
-        actor_name: order.created_by_name ?? 'الكاشير',
-        kind: 'payment',
-      });
-    }
-
-    for (const v of voids) {
-      timeline.push({
-        id: `lifecycle_void_${v.id}`,
-        timestamp: v.created_at,
-        title_ar: v.void_type === 'refund' ? 'تنفيذ مرتجع' : 'تسجيل إلغاء',
-        detail_ar: v.reason,
-        actor_name: v.performed_by_name ?? 'الكاشير',
-        ...(v.approved_by_name ? { override_by_name: v.approved_by_name } : {}),
-        kind: 'void',
-      });
-    }
-
-    return finalizeDocumentContext('order', docId, connections, timeline);
-  }
-
-  if (docType === 'purchase') {
-    const inv = db
-      .prepare(
-        `SELECT pi.id, pi.invoice_number, pi.invoice_date, pi.status, pi.supplier_id,
-                s.name AS supplier_name, pi.warehouse_id, w.name AS warehouse_name,
-                pi.total_piasters, pi.paid_amount_piasters, pi.journal_entry_id,
-                pi.created_at, u.name AS created_by_name
-         FROM purchase_invoices pi
-         JOIN suppliers s ON s.id = pi.supplier_id
-         JOIN warehouses w ON w.id = pi.warehouse_id
-         LEFT JOIN users u ON u.id = pi.created_by
-         WHERE pi.id = ?`,
-      )
-      .get(docId) as unknown as
-      | {
-          id: string;
-          invoice_number: string;
-          invoice_date: string;
-          status: string;
-          supplier_id: string;
-          supplier_name: string;
-          warehouse_id: string;
-          warehouse_name: string;
-          total_piasters: number;
-          paid_amount_piasters: number;
-          journal_entry_id: string | null;
-          created_at: string;
-          created_by_name: string | null;
-        }
-      | undefined;
-
-    if (!inv) {
-      throw new HttpError(404, 'DOCUMENT_NOT_FOUND');
-    }
-
-    const connections: DocumentConnection[] = [
-      {
-        type: 'supplier',
-        id: inv.supplier_id,
-        label_ar: `المورد: ${inv.supplier_name}`,
-        route: '/purchases',
-        badge: 'مورد',
-        tone: 'info',
-      },
-      {
-        type: 'warehouse',
-        id: inv.warehouse_id,
-        label_ar: `المخزن: ${inv.warehouse_name}`,
-        route: '/stock',
-        badge: 'مخزن',
-        tone: 'neutral',
-      },
-    ];
-
-    const movements = db
-      .prepare(
-        `SELECT sm.id, sm.movement_type, i.name AS item_name
-         FROM stock_movements sm
-         JOIN items i ON i.id = sm.item_id
-         WHERE sm.reference_type IN ('purchase', 'purchase_invoice') AND sm.reference_id = ?
-         ORDER BY sm.created_at DESC, sm.rowid DESC
-         LIMIT 20`,
-      )
-      .all(inv.id) as unknown as Array<{ id: string; movement_type: string; item_name: string }>;
-
-    for (const mov of movements) {
-      connections.push({
-        type: 'stock_movement',
-        id: mov.id,
-        label_ar: `توريد مخزون: ${mov.item_name}`,
-        route: '/stock',
-        badge: mov.movement_type,
-        tone: 'success',
-      });
-    }
-
-    const jeRows = db
-      .prepare(
-        `SELECT id, entry_number, entry_date
-         FROM journal_entries
-         WHERE (reference_type IN ('purchase', 'purchase_invoice', 'supplier_invoice', 'purchase_settlement', 'supplier_settlement')
-                AND reference_id = ?)
-            ${inv.journal_entry_id ? 'OR id = ?' : ''}
-         ORDER BY created_at DESC, rowid DESC`,
-      )
-      .all(...(inv.journal_entry_id ? [inv.id, inv.journal_entry_id] : [inv.id])) as unknown as Array<{
-      id: string;
-      entry_number: string;
-      entry_date: string;
-    }>;
-
-    const jeIds: string[] = [];
-    for (const je of jeRows) {
-      jeIds.push(je.id);
-      connections.push({
-        type: 'journal_entry',
-        id: je.id,
-        label_ar: `قيد يومية ${je.entry_number}`,
-        route: '/accounting',
-        badge: je.entry_date,
-        tone: 'info',
-      });
-    }
-
-    const auditPairs: Array<{ entityTypes: readonly string[]; entityIds: readonly string[] }> = [
-      { entityTypes: ['purchase_invoices', 'purchase_invoice', 'purchase'], entityIds: [inv.id] },
-    ];
-    if (jeIds.length > 0) {
-      auditPairs.push({ entityTypes: ['journal_entry'], entityIds: jeIds });
-    }
-
-    const timeline: DocumentTimelineItem[] = [
-      ...buildAuditTimelineItems(queryAuditLogsForEntities(db, auditPairs), true),
-      {
-        id: `lifecycle_purchase_${inv.id}`,
-        timestamp: inv.created_at,
-        title_ar: `ترحيل فاتورة شراء ${inv.invoice_number}`,
-        detail_ar: `المورد: ${inv.supplier_name}`,
-        actor_name: inv.created_by_name ?? 'المحاسب',
-        kind: 'lifecycle',
-      },
-    ];
-
-    return finalizeDocumentContext('purchase', docId, connections, timeline);
-  }
-
-  if (docType === 'transfer') {
-    const settingRow = db
-      .prepare('SELECT value_json FROM settings WHERE key = ?')
-      .get(`stock_transfer:${docId}`) as unknown as { value_json: string } | undefined;
-
-    if (!settingRow) {
-      throw new HttpError(404, 'DOCUMENT_NOT_FOUND');
-    }
-
-    const transfer = JSON.parse(settingRow.value_json) as StockTransferRecord;
-    const whRows = db
-      .prepare('SELECT id, name FROM warehouses WHERE id IN (?, ?)')
-      .all(transfer.from_warehouse_id, transfer.to_warehouse_id) as unknown as Array<{
-      id: string;
-      name: string;
-    }>;
-    const whNames = new Map(whRows.map((w) => [w.id, w.name]));
-
-    const connections: DocumentConnection[] = [
-      {
-        type: 'warehouse',
-        id: transfer.from_warehouse_id,
-        label_ar: `من: ${whNames.get(transfer.from_warehouse_id) ?? transfer.from_warehouse_id}`,
-        route: '/stock',
-        badge: 'صرف',
-        tone: 'warning',
-      },
-      {
-        type: 'warehouse',
-        id: transfer.to_warehouse_id,
-        label_ar: `إلى: ${whNames.get(transfer.to_warehouse_id) ?? transfer.to_warehouse_id}`,
-        route: '/stock',
-        badge: 'استلام',
-        tone: transfer.status === 'received' ? 'success' : 'info',
-      },
-    ];
-
-    const movements = db
-      .prepare(
-        `SELECT sm.id, sm.movement_type, i.name AS item_name
-         FROM stock_movements sm
-         JOIN items i ON i.id = sm.item_id
-         WHERE sm.reference_type = 'stock_transfer' AND sm.reference_id = ?
-         ORDER BY sm.created_at DESC, sm.rowid DESC
-         LIMIT 20`,
-      )
-      .all(docId) as unknown as Array<{ id: string; movement_type: string; item_name: string }>;
-
-    for (const mov of movements) {
-      connections.push({
-        type: 'stock_movement',
-        id: mov.id,
-        label_ar: `حركة تحويل: ${mov.item_name}`,
-        route: '/stock',
-        badge: mov.movement_type,
-        tone: mov.movement_type === 'transfer_in' ? 'success' : 'warning',
-      });
-    }
-
-    const jeIds: string[] = [];
-    if (canViewAccounting) {
-      const shortageJeId = transfer.shortage_journal_entry_id ?? null;
-      const jeRows = db
-        .prepare(
-          `SELECT id, entry_number, entry_date
-           FROM journal_entries
-           WHERE (reference_type = 'stock_transfer' AND reference_id = ?)
-              ${shortageJeId ? 'OR id = ?' : ''}
-           ORDER BY created_at DESC, rowid DESC`,
-        )
-        .all(...(shortageJeId ? [docId, shortageJeId] : [docId])) as unknown as Array<{
-        id: string;
-        entry_number: string;
-        entry_date: string;
-      }>;
-
-      for (const je of jeRows) {
-        jeIds.push(je.id);
-        connections.push({
-          type: 'journal_entry',
-          id: je.id,
-          label_ar: `قيد فرق تحويل ${je.entry_number}`,
-          route: '/accounting',
-          badge: je.entry_date,
-          tone: 'info',
-        });
-      }
-    }
-
-    const actorNames = resolveUserNamesByIds(db, [
-      transfer.dispatched_by ?? '',
-      transfer.received_by ?? '',
-    ]);
-
-    const auditPairs: Array<{ entityTypes: readonly string[]; entityIds: readonly string[] }> = [
-      { entityTypes: ['stock_transfer'], entityIds: [docId] },
-    ];
-    if (canViewAccounting && jeIds.length > 0) {
-      auditPairs.push({ entityTypes: ['journal_entry'], entityIds: jeIds });
-    }
-
-    const timeline: DocumentTimelineItem[] = [
-      ...buildAuditTimelineItems(queryAuditLogsForEntities(db, auditPairs), canViewAccounting),
-      {
-        id: `lifecycle_transfer_dispatch_${docId}`,
-        timestamp: transfer.dispatched_at,
-        title_ar: 'صرف شحنة التحويل المخزني',
-        ...(transfer.notes ? { detail_ar: transfer.notes } : {}),
-        actor_name:
-          (transfer.dispatched_by ? actorNames.get(transfer.dispatched_by) : undefined) ?? 'مسؤول المخزن',
-        kind: 'lifecycle',
-      },
-    ];
-
-    if (transfer.received_at) {
-      timeline.push({
-        id: `lifecycle_transfer_receive_${docId}`,
-        timestamp: transfer.received_at,
-        title_ar:
-          transfer.status === 'received_with_variance'
-            ? 'استلام التحويل مع عجز/فرق'
-            : 'تأكيد استلام التحويل المخزني',
-        ...(transfer.receive_notes ? { detail_ar: transfer.receive_notes } : {}),
-        actor_name:
-          (transfer.received_by ? actorNames.get(transfer.received_by) : undefined) ?? 'مسؤول المخزن',
-        kind: 'lifecycle',
-      });
-    }
-
-    return finalizeDocumentContext('transfer', docId, connections, timeline);
-  }
-
-  if (docType === 'journal_entry') {
-    const je = db
-      .prepare(
-        `SELECT je.id, je.entry_number, je.entry_date, je.description, je.reference_type,
-                je.reference_id, je.reversal_of_entry_id, je.created_by, je.created_at,
-                u.name AS created_by_name
-         FROM journal_entries je
-         LEFT JOIN users u ON u.id = je.created_by
-         WHERE je.id = ?`,
-      )
-      .get(docId) as unknown as
-      | {
-          id: string;
-          entry_number: string;
-          entry_date: string;
-          description: string;
-          reference_type: string;
-          reference_id: string;
-          reversal_of_entry_id: string | null;
-          created_by: string;
-          created_at: string;
-          created_by_name: string | null;
-        }
-      | undefined;
-
-    if (!je) {
-      throw new HttpError(404, 'DOCUMENT_NOT_FOUND');
-    }
-
-    const connections: DocumentConnection[] = [];
-    if (
-      je.reference_type === 'order' ||
-      je.reference_type === 'pos_order' ||
-      je.reference_type === 'pos_sale' ||
-      je.reference_type === 'pos_cogs' ||
-      je.reference_type === 'pos_refund' ||
-      je.reference_type === 'pos_refund_cogs' ||
-      je.reference_type === 'order_refund' ||
-      je.reference_type === 'order_void'
-    ) {
-      connections.push({
-        type: 'order',
-        id: je.reference_id,
-        label_ar: `طلب مبيعات مرتبط`,
-        route: `/orders/${je.reference_id}`,
-        badge: je.reference_type,
-        tone: 'info',
-      });
-    } else if (
-      je.reference_type === 'purchase' ||
-      je.reference_type === 'purchase_invoice' ||
-      je.reference_type === 'supplier_invoice' ||
-      je.reference_type === 'purchase_settlement' ||
-      je.reference_type === 'supplier_settlement'
-    ) {
-      connections.push({
-        type: 'purchase',
-        id: je.reference_id,
-        label_ar: `فاتورة شراء مرتبطة`,
-        route: `/purchases/${je.reference_id}`,
-        badge: je.reference_type,
-        tone: 'info',
-      });
-    } else if (je.reference_type === 'stock_transfer') {
-      connections.push({
-        type: 'transfer',
-        id: je.reference_id,
-        label_ar: `تحويل مخزني مرتبط`,
-        route: '/stock',
-        badge: 'تحويل',
-        tone: 'info',
-      });
-    }
-
-    if (je.reversal_of_entry_id) {
-      connections.push({
-        type: 'journal_entry',
-        id: je.reversal_of_entry_id,
-        label_ar: `عكس القيد الأصلي`,
-        route: '/accounting',
-        badge: 'قيد عكسي',
-        tone: 'warning',
-      });
-    }
-
-    const subledgers = db
-      .prepare(
-        `SELECT DISTINCT subledger_entity_type, subledger_entity_id
-         FROM journal_lines
-         WHERE journal_entry_id = ?
-           AND subledger_entity_type IS NOT NULL
-           AND subledger_entity_id IS NOT NULL`,
-      )
-      .all(je.id) as unknown as Array<{
-      subledger_entity_type: string;
-      subledger_entity_id: string;
-    }>;
-
-    for (const sub of subledgers) {
-      const route =
-        sub.subledger_entity_type === 'customer'
-          ? `/customers/${sub.subledger_entity_id}`
-          : sub.subledger_entity_type === 'supplier'
-            ? '/purchases'
-            : '/accounting';
-      connections.push({
-        type: sub.subledger_entity_type,
-        id: sub.subledger_entity_id,
-        label_ar: `حساب فرعي (${sub.subledger_entity_type})`,
-        route,
-        tone: 'neutral',
-      });
-    }
-
-    const timeline: DocumentTimelineItem[] = [
-      ...buildAuditTimelineItems(
-        queryAuditLogsForEntities(db, [{ entityTypes: ['journal_entry'], entityIds: [je.id] }]),
-        true,
-      ),
-      {
-        id: `lifecycle_je_${je.id}`,
-        timestamp: je.created_at,
-        title_ar: `ترحيل قيد ${je.entry_number}`,
-        detail_ar: je.description,
-        actor_name: je.created_by_name ?? 'النظام المحاسبي',
-        kind: 'lifecycle',
-      },
-    ];
-
-    return finalizeDocumentContext('journal_entry', docId, connections, timeline);
-  }
-
-  // docType === 'customer'
-  const customer = db
-    .prepare(
-      `SELECT id, name, phone_display, phone_last4, address, email, tax_id, created_at
-       FROM customers
-       WHERE id = ?`,
-    )
-    .get(docId) as unknown as
-    | {
-        id: string;
-        name: string;
-        phone_display: string;
-        phone_last4: string;
-        address: string | null;
-        email: string | null;
-        tax_id: string | null;
-        created_at: string;
-      }
-    | undefined;
-
-  if (!customer) {
-    throw new HttpError(404, 'DOCUMENT_NOT_FOUND');
-  }
-
-  const customerOrders = db
-    .prepare(
-      `SELECT o.id, o.order_number, o.status, o.total_piasters, o.amount_due_piasters,
-              o.created_at, o.completed_at, u.name AS cashier_name
-       FROM orders o
-       LEFT JOIN users u ON u.id = o.created_by
-       WHERE o.customer_id = ?
-       ORDER BY o.created_at DESC, o.rowid DESC
-       LIMIT 20`,
-    )
-    .all(customer.id) as unknown as Array<{
-    id: string;
-    order_number: string;
-    status: string;
-    total_piasters: number;
-    amount_due_piasters: number;
-    created_at: string;
-    completed_at: string | null;
-    cashier_name: string | null;
-  }>;
-
-  const connections: DocumentConnection[] = customerOrders.slice(0, 10).map((ord) => ({
-    type: 'order',
-    id: ord.id,
-    label_ar: `طلب ${ord.order_number} (${(ord.total_piasters / 100).toFixed(2)} ج.م)`,
-    route: `/orders/${ord.id}`,
-    badge: ord.amount_due_piasters > 0 ? 'آجل' : ord.status,
-    tone:
-      ord.status === 'refunded'
-        ? 'danger'
-        : ord.amount_due_piasters > 0
-          ? 'warning'
-          : ord.status === 'completed'
-            ? 'success'
-            : 'neutral',
-  }));
-
-  const timeline: DocumentTimelineItem[] = [
-    ...buildAuditTimelineItems(
-      queryAuditLogsForEntities(db, [{ entityTypes: ['customer'], entityIds: [customer.id] }]),
-      canViewAccounting,
-    ),
-    {
-      id: `lifecycle_customer_${customer.id}`,
-      timestamp: customer.created_at,
-      title_ar: `تسجيل العميل ${customer.name}`,
-      actor_name: 'النظام',
-      kind: 'lifecycle',
-    },
-  ];
-
-  for (const ord of customerOrders) {
-    const pts = ord.status === 'completed' ? Math.floor(ord.total_piasters / 1000) : 0;
-    timeline.push({
-      id: `lifecycle_cust_order_${ord.id}`,
-      timestamp: ord.completed_at ?? ord.created_at,
-      title_ar:
-        ord.status === 'refunded'
-          ? `مرتجع طلب ${ord.order_number}`
-          : `طلب ${ord.order_number} — ${(ord.total_piasters / 100).toFixed(2)} ج.م`,
-      ...(pts > 0 ? { detail_ar: `+${pts} نقطة ولاء` } : {}),
-      actor_name: ord.cashier_name ?? 'الكاشير',
-      kind: ord.status === 'refunded' ? 'refund' : 'order',
-    });
-  }
-
-  return finalizeDocumentContext('customer', docId, connections, timeline);
-}
 
 /**
  * Starts the local NexSolutions Web Shell HTTP server backed by SQLite, Plugin Harness, and Cloud Sync Engine.
@@ -1668,7 +917,7 @@ export async function startWebShellServer(
       : path.join(os.tmpdir(), 'nexcore-backups'));
 
   const dbRef: { current: DatabaseSync } = { current: options.db };
-  const sessionStore = options.sessionStore ?? new InMemorySessionStore();
+  const initialSessionStore = options.sessionStore ?? new InMemorySessionStore();
   const harness = new NexCorePluginHarness();
   const pluginsDir =
     options.pluginsDir ??
@@ -1682,7 +931,7 @@ export async function startWebShellServer(
       harness,
     });
   pluginManager.loadAllInstalledToHarness();
-  const entitlementProvider: PluginEntitlementProvider =
+  const initialEntitlementProvider: PluginEntitlementProvider =
     options.developerPinProvider ??
     new LocalDeveloperPinProvider({
       nexcoreHome:
@@ -1699,19 +948,38 @@ export async function startWebShellServer(
         options.dbPath && options.dbPath !== ':memory:'
           ? path.resolve(path.dirname(options.dbPath), 'agent-backups')
           : path.join(os.tmpdir(), 'nexcore-agent-backups'),
+      nexcoreDbPath:
+        options.dbPath && options.dbPath !== ':memory:'
+          ? path.resolve(options.dbPath)
+          : undefined,
     });
+  const initialCloudTransport = new InMemoryCloudSyncTransport();
+  const nexpilotProviderRegistry = new NexPilotProviderRegistry([new LocalTrainedModelAdapter()]);
+  const printTransportProvider = new LocalPrintTransportProvider();
+
+  // Wire the real Everything-is-a-Plugin Runtime with all 5 Capability Seams & 7 official server plugins
+  const { runtime, routeRegistry, hookLog } = createWebShellPluginRuntime(harness, {
+    sessionStore: initialSessionStore,
+    pluginEntitlement: initialEntitlementProvider,
+    cloudSyncTransport: initialCloudTransport,
+    printTransport: printTransportProvider,
+    nexpilotProvider: nexpilotProviderRegistry,
+  });
+
+  const sessionStore = runtime.resolveProvider<InMemorySessionStore>('sessionStore');
+  const entitlementProvider = runtime.resolveProvider<PluginEntitlementProvider>('pluginEntitlement');
   const pluginCreator =
     options.pluginCreator ??
     new NexPilotPluginCreator({
       pluginManager,
       entitlementProvider,
     });
-  let cloudTransport = new InMemoryCloudSyncTransport();
   let syncEngine = new CloudSyncEngine({
     db: dbRef.current,
-    transport: cloudTransport,
+    transport: runtime.resolveProvider<InMemoryCloudSyncTransport>('cloudSyncTransport'),
     batchSize: 500,
   });
+  let disposeActiveCloudTransportSeam: (() => void) | null = null;
 
   const performDatabaseReset = (
     mode: 'empty' | 'demo',
@@ -1756,10 +1024,19 @@ export async function startWebShellServer(
     }
 
     dbRef.current = nextDb;
-    cloudTransport = new InMemoryCloudSyncTransport();
+    const nextCloudTransport = new InMemoryCloudSyncTransport();
+    if (disposeActiveCloudTransportSeam) {
+      disposeActiveCloudTransportSeam();
+    }
+    disposeActiveCloudTransportSeam = runtime.registerProvider(
+      'cloudSyncTransport',
+      `in_memory_cloud_sync_transport_${crypto.randomUUID().slice(0, 8)}`,
+      nextCloudTransport,
+      { priority: 20 },
+    );
     syncEngine = new CloudSyncEngine({
       db: dbRef.current,
-      transport: cloudTransport,
+      transport: runtime.resolveProvider<InMemoryCloudSyncTransport>('cloudSyncTransport'),
       batchSize: 500,
     });
     return nextDb;
@@ -2067,10 +1344,14 @@ export async function startWebShellServer(
       };
 
       if (method === 'GET' && pathname === '/api/bootstrap') {
-        const branchId = reqUrl.searchParams.get('branch_id') ?? defaultBranchId;
+        const branchId = resolveEffectiveBranchId(
+          db,
+          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+        );
+        assertBranchAccess(session, branchId);
         sendJson(res, 200, {
           ok: true,
-          data: buildBootstrapState(db, harness, branchId, pluginManager),
+          data: buildBootstrapState(db, harness, branchId, pluginManager, runtime, session),
         });
         return;
       }
@@ -2130,8 +1411,14 @@ export async function startWebShellServer(
         }
 
         // Prevent forging payload approver fields without verified Manager/Owner PIN matching that approver
-        const payloadApproverValues = (
-          ['approved_by_user_id', 'approved_by', 'approver_user_id'] as const
+        const topLevelApproverValues = (
+          [
+            'approved_by_user_id',
+            'approved_by',
+            'approver_user_id',
+            'manager_user_id',
+            'closed_by_user_id',
+          ] as const
         )
           .map((key) =>
             typeof rawPayload[key] === 'string' && rawPayload[key].trim().length > 0
@@ -2139,7 +1426,23 @@ export async function startWebShellServer(
               : undefined,
           )
           .filter((v): v is string => v !== undefined);
-        const uniquePayloadApprovers = Array.from(new Set(payloadApproverValues));
+        const settlementApproverValues: string[] = [];
+        if (Array.isArray(rawPayload['settlements'])) {
+          for (const item of rawPayload['settlements']) {
+            if (item && typeof item === 'object' && !Array.isArray(item)) {
+              const rec = item as Record<string, unknown>;
+              if (
+                typeof rec['approved_by_user_id'] === 'string' &&
+                rec['approved_by_user_id'].trim().length > 0
+              ) {
+                settlementApproverValues.push(rec['approved_by_user_id'].trim());
+              }
+            }
+          }
+        }
+        const uniquePayloadApprovers = Array.from(
+          new Set([...topLevelApproverValues, ...settlementApproverValues]),
+        );
         if (uniquePayloadApprovers.length > 1) {
           sendJson(res, 403, {
             ok: false,
@@ -2161,12 +1464,27 @@ export async function startWebShellServer(
             const sessionIsSelfManagerOrOwner =
               (session.roleCode === 'owner' || session.roleCode === 'manager') &&
               payloadApproverId === session.userId;
+            const inlineApproverPin =
+              typeof rawPayload['approver_pin'] === 'string' &&
+              rawPayload['approver_pin'].trim().length > 0
+                ? rawPayload['approver_pin'].trim()
+                : undefined;
             const actionVerifiesInlineApproverPin =
               (actionName === 'pos.order.overrideItemPrice' ||
                 actionName === 'pos.order.applyDiscount') &&
-              typeof rawPayload['approver_pin'] === 'string' &&
-              rawPayload['approver_pin'].trim().length > 0;
-            if (!sessionIsSelfManagerOrOwner && !actionVerifiesInlineApproverPin) {
+              Boolean(inlineApproverPin);
+            if (actionVerifiesInlineApproverPin && inlineApproverPin) {
+              const inlineCheck = verifyManagerPinIfProvided(
+                db,
+                payloadApproverId,
+                inlineApproverPin,
+                deviceId,
+              );
+              if (!inlineCheck.ok) {
+                sendJson(res, inlineCheck.status, { ok: false, error: inlineCheck.error });
+                return;
+              }
+            } else if (!sessionIsSelfManagerOrOwner) {
               sendJson(res, 403, {
                 ok: false,
                 error:
@@ -2195,6 +1513,28 @@ export async function startWebShellServer(
           }
         }
 
+        const targetResolution = resolvePayloadTargetBranchId(db, rawPayload);
+        if (actionName !== 'core.mcpToken.issue') {
+          if (targetResolution.allowedBranches && session.roleCode !== 'owner' && session.branchId) {
+            if (!targetResolution.allowedBranches.includes(session.branchId)) {
+              throw new HttpError(
+                403,
+                `CROSS_BRANCH: transfer is outside user branch '${session.branchId}'`,
+              );
+            }
+          } else if (targetResolution.branchId) {
+            assertBranchAccess(session, targetResolution.branchId);
+          }
+        }
+
+        const actionBranchId =
+          (targetResolution.allowedBranches &&
+          session.branchId &&
+          targetResolution.allowedBranches.includes(session.branchId)
+            ? session.branchId
+            : targetResolution.branchId) ??
+          session.branchId ??
+          defaultBranchId;
         const result = executeRegisteredAction(actionName, rawPayload, {
           db,
           actorType: 'user',
@@ -2203,7 +1543,47 @@ export async function startWebShellServer(
           idempotencyKey,
           overrideByUserId,
           reason,
+          enforcePluginEntitlements: true,
+          branchId: actionBranchId,
         });
+
+        // Emit decoupled cross-plugin runtime hooks after committed POS actions
+        if (actionName === 'pos.order.payAndComplete') {
+          const orderId = typeof rawPayload['order_id'] === 'string' ? rawPayload['order_id'] : '';
+          if (orderId) {
+            const ordRow = db
+              .prepare('SELECT branch_id, customer_id, total_piasters FROM orders WHERE id = ?')
+              .get(orderId) as
+              | { branch_id: string; customer_id: string | null; total_piasters: number }
+              | undefined;
+            if (ordRow) {
+              runtime.emit('pos.order.completed', {
+                db,
+                branchId: ordRow.branch_id,
+                orderId,
+                customerId: ordRow.customer_id,
+                totalPiasters: Number(ordRow.total_piasters),
+                actorId,
+              });
+            }
+          }
+        } else if (actionName === 'pos.order.fireItems') {
+          const orderId = typeof rawPayload['order_id'] === 'string' ? rawPayload['order_id'] : '';
+          if (orderId) {
+            const ordRow = db.prepare('SELECT branch_id FROM orders WHERE id = ?').get(orderId) as
+              | { branch_id: string }
+              | undefined;
+            if (ordRow) {
+              runtime.emit('pos.order.firedToKitchen', {
+                db,
+                branchId: ordRow.branch_id,
+                orderId,
+                actorId,
+              });
+            }
+          }
+        }
+
         sendJson(res, 200, { ok: true, result });
         return;
       }
@@ -2236,14 +1616,16 @@ export async function startWebShellServer(
             ? body['warehouse_name'].trim()
             : `مخزن ${name}`;
         const presetRaw = typeof body['preset'] === 'string' ? body['preset'].trim() : 'retail';
-        const preset: VerticalPresetName =
-          presetRaw === 'fnb' || presetRaw === 'hybrid' ? presetRaw : 'retail';
+        const preset: VerticalPresetName = isVerticalPresetName(presetRaw) ? presetRaw : 'retail';
 
+        const presetDef = VERTICAL_PRESET_DEFINITIONS[preset];
+        const newlyUnlockedPlugins = presetDef.enabled_plugins.filter(
+          (pid) => !harness.isPluginEnabled(db, defaultBranchId, pid),
+        );
         if (
           enforceDeveloperPin &&
           !options.allowLegacyTestBypass &&
-          (preset === 'fnb' || preset === 'hybrid') &&
-          !harness.isPluginEnabled(db, defaultBranchId, 'nexcore.plugin.nexkitchen')
+          newlyUnlockedPlugins.length > 0
         ) {
           const developerPin =
             typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
@@ -2259,13 +1641,14 @@ export async function startWebShellServer(
               ok: false,
               error: entitlement.reason || 'DEVELOPER_PIN_REQUIRED',
               message_ar:
-                'تفعيل باقة المطاعم/الهجين للفرع الجديد يتطلب رقم PIN المطور الخاص بـ NexSolutions',
+                'تفعيل باقة تفتح إضافات غير مفعّلة للفرع الجديد يتطلب رقم PIN المطور الخاص بـ NexSolutions',
               lockout_remaining_ms: entitlement.lockoutRemainingMs,
             });
             return;
           }
         }
 
+        const isHospitality = preset === 'fnb' || preset === 'hybrid';
         const setupRes = executeRegisteredAction(
           'inventory.branch.setup',
           {
@@ -2275,10 +1658,11 @@ export async function startWebShellServer(
             address: address || undefined,
             phone: phone || undefined,
             warehouse_name: warehouseName,
+            preset,
             vat_bps: 1400,
-            service_charge_bps: preset === 'retail' ? 0 : 1200,
+            service_charge_bps: isHospitality ? 1200 : 0,
             price_includes_tax: 1,
-            service_charge_scope: preset === 'retail' ? 'none' : 'dine_in',
+            service_charge_scope: isHospitality ? 'dine_in' : 'none',
           },
           { db, actorType: 'user', actorId, deviceId },
         ).data as {
@@ -2306,572 +1690,7 @@ export async function startWebShellServer(
         return;
       }
 
-      if (method === 'POST' && pathname === '/api/warehouses') {
-        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
-        const body = await readJsonBody(req);
-        const branchId = typeof body['branch_id'] === 'string' ? body['branch_id'].trim() : '';
-        const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
-        if (!branchId || !name) {
-          sendJson(res, 400, { ok: false, error: 'الفرع واسم المخزن مطلوبان' });
-          return;
-        }
-        const deviceId =
-          typeof body['device_id'] === 'string' && body['device_id'].trim()
-            ? body['device_id'].trim()
-            : resolveBranchDeviceId(db, branchId, defaultDeviceId);
-
-        const whRes = executeRegisteredAction(
-          'inventory.warehouse.create',
-          {
-            branch_id: branchId,
-            name,
-            ...(body['is_default_prep_warehouse'] === 1 || body['is_default_prep_warehouse'] === true
-              ? { is_default_prep_warehouse: 1 }
-              : {}),
-          },
-          { db, actorType: 'user', actorId: session.userId, deviceId },
-        ).data as {
-          warehouse_id: string;
-          branch_id: string;
-          name: string;
-          is_default_prep_warehouse?: number;
-          created_at?: string;
-        };
-
-        sendJson(res, 200, {
-          ok: true,
-          warehouse: {
-            id: whRes.warehouse_id,
-            branch_id: whRes.branch_id,
-            name: whRes.name,
-            is_default_prep_warehouse: whRes.is_default_prep_warehouse ?? 0,
-            created_at: whRes.created_at ?? new Date().toISOString(),
-          },
-        });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/categories') {
-        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
-        const body = await readJsonBody(req);
-        const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
-        if (!name) {
-          sendJson(res, 400, { ok: false, error: 'اسم التصنيف مطلوب' });
-          return;
-        }
-        const deviceId =
-          typeof body['device_id'] === 'string' && body['device_id'].trim()
-            ? body['device_id'].trim()
-            : defaultDeviceId;
-
-        const catRes = executeRegisteredAction(
-          'inventory.category.create',
-          {
-            name,
-            ...(typeof body['sort_order'] === 'number' ? { sort_order: body['sort_order'] } : {}),
-          },
-          { db, actorType: 'user', actorId: session.userId, deviceId },
-        ).data as { category_id: string; name: string; sort_order: number };
-
-        sendJson(res, 200, {
-          ok: true,
-          category: { id: catRes.category_id, name: catRes.name, sort_order: catRes.sort_order },
-        });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/items/create') {
-        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
-        const body = await readJsonBody(req);
-        const actorId = session.userId;
-        const deviceId =
-          typeof body['device_id'] === 'string' && body['device_id'].trim()
-            ? body['device_id'].trim()
-            : defaultDeviceId;
-        const barcodeRaw = typeof body['barcode'] === 'string' ? body['barcode'].trim() : '';
-        const skuRaw = typeof body['sku'] === 'string' ? body['sku'].trim() : '';
-        const sku = skuRaw || `SKU-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
-
-        const costMilli =
-          typeof body['avg_cost_milli_piasters'] === 'number'
-            ? Math.max(0, Math.round(body['avg_cost_milli_piasters']))
-            : 0;
-        const salePrice =
-          typeof body['sale_price_piasters'] === 'number'
-            ? Math.max(0, Math.round(body['sale_price_piasters']))
-            : 0;
-
-        const created = executeRegisteredAction(
-          'inventory.item.create',
-          {
-            sku,
-            barcode: barcodeRaw || undefined,
-            name: body['name'],
-            category_id: body['category_id'] ?? 'cat_default',
-            item_type: body['item_type'] ?? 'ready_item',
-            base_unit: body['base_unit'] ?? 'piece',
-            purchase_unit_name: body['purchase_unit_name'] ?? body['base_unit'] ?? 'piece',
-            conversion_to_base: body['conversion_to_base'] ?? 1,
-            avg_cost_milli_piasters: costMilli,
-            sale_price_piasters: salePrice,
-            reorder_level_base_units: body['reorder_level_base_units'] ?? 5,
-            prep_station: body['prep_station'] ?? 'none',
-            vat_applicable: body['vat_applicable'] ?? 1,
-            auto_86_on_zero_stock: body['auto_86_on_zero_stock'] ?? 0,
-          },
-          { db, actorType: 'user', actorId, deviceId },
-        ).data as { id: string; sku: string; name: string };
-
-        const color = typeof body['color'] === 'string' ? body['color'].trim() : '';
-        if (color) {
-          executeRegisteredAction(
-            'inventory.item.update',
-            { item_id: created.id, color },
-            { db, actorType: 'user', actorId, deviceId },
-          );
-        }
-
-        const openingQty =
-          typeof body['opening_qty_base_units'] === 'number'
-            ? Math.trunc(body['opening_qty_base_units'])
-            : 0;
-        const openingWh =
-          typeof body['opening_warehouse_id'] === 'string'
-            ? body['opening_warehouse_id'].trim()
-            : '';
-
-        if (openingQty > 0 && openingWh) {
-          executeRegisteredAction(
-            'inventory.stock.opening',
-            {
-              warehouse_id: openingWh,
-              item_id: created.id,
-              qty_base_units: openingQty,
-              unit_cost_milli_piasters: costMilli,
-            },
-            { db, actorType: 'user', actorId, deviceId },
-          );
-        }
-
-        sendJson(res, 200, { ok: true, item: created });
-        return;
-      }
-
-      if (method === 'PUT' && pathname.startsWith('/api/items/')) {
-        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
-        const itemId = decodeURIComponent(pathname.slice('/api/items/'.length)).trim();
-        if (!itemId) {
-          sendJson(res, 400, { ok: false, error: 'معرّف المنتج مطلوب' });
-          return;
-        }
-        const existing = db.prepare('SELECT id FROM items WHERE id = ?').get(itemId) as
-          | { id: string }
-          | undefined;
-        if (!existing) {
-          sendJson(res, 404, { ok: false, error: 'المنتج غير موجود' });
-          return;
-        }
-
-        const body = await readJsonBody(req);
-        const deviceId =
-          typeof body['device_id'] === 'string' && body['device_id'].trim()
-            ? body['device_id'].trim()
-            : defaultDeviceId;
-
-        const updatePayload: Record<string, unknown> = { item_id: itemId };
-        if ('name' in body) {
-          const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
-          if (!name) {
-            sendJson(res, 400, { ok: false, error: 'اسم المنتج مطلوب' });
-            return;
-          }
-          updatePayload['name'] = name;
-        }
-        if ('barcode' in body && typeof body['barcode'] === 'string' && body['barcode'].trim()) {
-          updatePayload['barcode'] = body['barcode'].trim();
-        }
-        if (
-          'category_id' in body &&
-          typeof body['category_id'] === 'string' &&
-          body['category_id'].trim()
-        ) {
-          updatePayload['category_id'] = body['category_id'].trim();
-        }
-        if (typeof body['sale_price_piasters'] === 'number') {
-          updatePayload['sale_price_piasters'] = Math.max(0, Math.round(body['sale_price_piasters']));
-        }
-        if (typeof body['reorder_level_base_units'] === 'number') {
-          updatePayload['reorder_level_base_units'] = Math.max(
-            0,
-            Math.round(body['reorder_level_base_units']),
-          );
-        }
-        if (typeof body['prep_station'] === 'string') {
-          const prepStationRaw = body['prep_station'].trim();
-          updatePayload['prep_station'] =
-            prepStationRaw === 'bar' || prepStationRaw === 'kitchen' ? prepStationRaw : 'none';
-        }
-        if ('vat_applicable' in body) {
-          updatePayload['vat_applicable'] =
-            body['vat_applicable'] === 0 || body['vat_applicable'] === false ? 0 : 1;
-        }
-        if (typeof body['color'] === 'string' && body['color'].trim()) {
-          updatePayload['color'] = body['color'].trim();
-        }
-
-        const updRes = executeRegisteredAction('inventory.item.update', updatePayload, {
-          db,
-          actorType: 'user',
-          actorId: session.userId,
-          deviceId,
-        }).data as { item_id: string; updated_at: string; item: unknown };
-
-        sendJson(res, 200, {
-          ok: true,
-          item_id: updRes.item_id,
-          updated_at: updRes.updated_at,
-          item: updRes.item,
-        });
-        return;
-      }
-
-      // 6. Orders & Shifts History
-      if (method === 'GET' && pathname === '/api/orders') {
-        const branchId = resolveEffectiveBranchId(
-          db,
-          reqUrl.searchParams.get('branch_id') ?? defaultBranchId,
-        );
-        const statusFilter = reqUrl.searchParams.get('status')?.trim() ?? '';
-        const limitRaw = Number.parseInt(reqUrl.searchParams.get('limit') ?? '100', 10);
-        const limit = Number.isInteger(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 250) : 100;
-
-        const orderRows = (
-          statusFilter
-            ? db
-                .prepare(
-                  `SELECT o.id, o.branch_id, o.shift_id, o.order_number, o.order_type, o.status,
-                          o.customer_id, o.customer_name, o.customer_phone,
-                          o.subtotal_piasters, o.discount_piasters, o.service_charge_piasters,
-                          o.tax_piasters, o.total_piasters, o.rounding_piasters,
-                          o.paid_piasters, o.amount_due_piasters, o.created_at, o.completed_at,
-                          u.name AS cashier_name
-                   FROM orders o
-                   LEFT JOIN users u ON u.id = o.created_by
-                   WHERE o.branch_id = ? AND o.status = ?
-                   ORDER BY o.created_at DESC, o.rowid DESC
-                   LIMIT ?`,
-                )
-                .all(branchId, statusFilter, limit)
-            : db
-                .prepare(
-                  `SELECT o.id, o.branch_id, o.shift_id, o.order_number, o.order_type, o.status,
-                          o.customer_id, o.customer_name, o.customer_phone,
-                          o.subtotal_piasters, o.discount_piasters, o.service_charge_piasters,
-                          o.tax_piasters, o.total_piasters, o.rounding_piasters,
-                          o.paid_piasters, o.amount_due_piasters, o.created_at, o.completed_at,
-                          u.name AS cashier_name
-                   FROM orders o
-                   LEFT JOIN users u ON u.id = o.created_by
-                   WHERE o.branch_id = ?
-                   ORDER BY o.created_at DESC, o.rowid DESC
-                   LIMIT ?`,
-                )
-                .all(branchId, limit)
-        ) as unknown as Array<Record<string, unknown>>;
-
-        const itemStmt = db.prepare(
-          `SELECT oi.id, oi.item_id, i.name AS item_name, i.sku, oi.quantity,
-                  oi.unit_price_piasters, oi.line_total_piasters, oi.voided_at
-           FROM order_items oi
-           JOIN items i ON i.id = oi.item_id
-           WHERE oi.order_id = ?
-           ORDER BY oi.rowid ASC`,
-        );
-        const payStmt = db.prepare(
-          `SELECT id, payment_method, payment_kind, amount_piasters, cash_tendered_piasters,
-                  change_piasters, reference_number, created_at
-           FROM order_payments
-           WHERE order_id = ?
-           ORDER BY rowid ASC`,
-        );
-        const voidStmt = db.prepare(
-          `SELECT id, void_type, restock, amount_piasters, reason, journal_entry_id, created_at
-           FROM order_voids
-           WHERE order_id = ?
-           ORDER BY rowid ASC`,
-        );
-
-        const orders = orderRows.map((row) => {
-          const orderId = String(row['id']);
-          return {
-            ...row,
-            items: itemStmt.all(orderId),
-            payments: payStmt.all(orderId),
-            voids: voidStmt.all(orderId),
-          };
-        });
-
-        sendJson(res, 200, { ok: true, orders });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/shifts') {
-        const branchId = resolveEffectiveBranchId(
-          db,
-          reqUrl.searchParams.get('branch_id') ?? defaultBranchId,
-        );
-        const rawShifts = db
-          .prepare(
-            `SELECT s.id, s.branch_id, s.device_id, s.cashier_user_id, u.name AS cashier_name,
-                    s.status, s.opened_at, s.closed_at, s.opening_float_piasters,
-                    s.counted_cash_piasters, s.counted_card_piasters,
-                    s.counted_wallet_piasters, s.counted_instapay_piasters,
-                    s.expected_cash_piasters, s.expected_card_piasters,
-                    s.expected_wallet_piasters, s.expected_instapay_piasters,
-                    s.variance_cash_piasters, s.variance_card_piasters,
-                    s.variance_wallet_piasters, s.variance_instapay_piasters,
-                    s.discrepancy_resolution,
-                    (SELECT COUNT(*) FROM orders o WHERE o.shift_id = s.id AND o.status = 'completed') AS orders_count,
-                    (SELECT COALESCE(SUM(o.total_piasters), 0) FROM orders o WHERE o.shift_id = s.id AND o.status = 'completed') AS sales_total_piasters
-             FROM shifts s
-             JOIN users u ON u.id = s.cashier_user_id
-             WHERE s.branch_id = ?
-             ORDER BY s.opened_at DESC
-             LIMIT 30`,
-          )
-          .all(branchId) as unknown as Array<Record<string, unknown>>;
-
-        // Enforce Blind Shift Close privacy invariant:
-        // - Always mask expected_* & sales_total while shift is open
-        // - Always mask expected_* & variance_* & sales_total for cashiers even after close
-        const shifts = rawShifts.map((s) => {
-          if (s['status'] === 'open' || session.roleCode === 'cashier') {
-            return {
-              ...s,
-              expected_cash_piasters: null,
-              expected_card_piasters: null,
-              expected_wallet_piasters: null,
-              expected_instapay_piasters: null,
-              variance_cash_piasters: null,
-              variance_card_piasters: null,
-              variance_wallet_piasters: null,
-              variance_instapay_piasters: null,
-              sales_total_piasters: null,
-            };
-          }
-          return s;
-        });
-
-        sendJson(res, 200, { ok: true, shifts });
-        return;
-      }
-
-      // 7. Suppliers & Purchase Invoices (Atomic Stock + GL via defineAction)
-      if (method === 'GET' && pathname === '/api/purchases') {
-        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
-        const suppliers = db
-          .prepare(
-            `SELECT s.id, s.name, s.phone, s.tax_id, s.payment_terms, s.created_at,
-                    COALESCE(SUM(CASE WHEN pi.status <> 'reversed' THEN pi.total_piasters ELSE 0 END), 0) AS total_invoiced_piasters,
-                    COALESCE(SUM(CASE WHEN pi.status <> 'reversed' THEN pi.paid_amount_piasters ELSE 0 END), 0) AS total_paid_piasters
-             FROM suppliers s
-             LEFT JOIN purchase_invoices pi ON pi.supplier_id = s.id
-             WHERE s.is_active = 1
-             GROUP BY s.id, s.name, s.phone, s.tax_id, s.payment_terms, s.created_at
-             ORDER BY s.name ASC`,
-          )
-          .all() as unknown as Array<Record<string, unknown>>;
-
-        const invoiceRows = db
-          .prepare(
-            `SELECT pi.id, pi.branch_id, pi.warehouse_id, w.name AS warehouse_name,
-                    pi.supplier_id, s.name AS supplier_name,
-                    pi.invoice_number, pi.invoice_date,
-                    pi.subtotal_piasters, pi.vat_piasters, pi.total_piasters,
-                    pi.paid_amount_piasters, pi.status, pi.journal_entry_id, pi.created_at
-             FROM purchase_invoices pi
-             JOIN suppliers s ON s.id = pi.supplier_id
-             JOIN warehouses w ON w.id = pi.warehouse_id
-             ORDER BY pi.created_at DESC, pi.rowid DESC
-             LIMIT 100`,
-          )
-          .all() as unknown as Array<Record<string, unknown>>;
-
-        const lineStmt = db.prepare(
-          `SELECT pil.id, pil.item_id, i.name AS item_name, i.sku,
-                  pil.purchase_qty, pil.quantity_base_units,
-                  pil.unit_cost_milli_piasters, pil.line_net_piasters,
-                  pil.line_vat_piasters, pil.line_total_piasters
-           FROM purchase_invoice_lines pil
-           JOIN items i ON i.id = pil.item_id
-           WHERE pil.purchase_invoice_id = ?
-           ORDER BY pil.rowid ASC`,
-        );
-
-        const invoices = invoiceRows.map((inv) => ({
-          ...inv,
-          lines: lineStmt.all(String(inv['id'])),
-        }));
-
-        sendJson(res, 200, { ok: true, suppliers, invoices });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/purchases/record') {
-        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
-        const body = await readJsonBody(req);
-        const actorId = session.userId;
-        const deviceId =
-          typeof body['device_id'] === 'string' && body['device_id'].trim()
-            ? body['device_id'].trim()
-            : defaultDeviceId;
-
-        const whId = typeof body['warehouse_id'] === 'string' ? body['warehouse_id'].trim() : '';
-        const whRow = whId
-          ? (db.prepare('SELECT branch_id FROM warehouses WHERE id = ?').get(whId) as
-              | { branch_id: string }
-              | undefined)
-          : undefined;
-        const postBranchId =
-          (typeof body['branch_id'] === 'string' && body['branch_id'].trim()) ||
-          whRow?.branch_id ||
-          defaultBranchId;
-        const invoiceDate =
-          typeof body['invoice_date'] === 'string' && body['invoice_date'].trim()
-            ? body['invoice_date'].trim()
-            : new Date().toISOString().slice(0, 10);
-
-        const purchaseRes = executeRegisteredAction(
-          'inventory.purchase.recordWithGl',
-          {
-            branch_id: postBranchId,
-            warehouse_id: body['warehouse_id'],
-            supplier_id: body['supplier_id'],
-            invoice_number: body['invoice_number'],
-            invoice_date: invoiceDate,
-            created_by: actorId,
-            lines: body['lines'],
-          },
-          { db, actorType: 'user', actorId, deviceId },
-        ).data as {
-          purchase_invoice_id: string;
-          supplier_id: string;
-          invoice_number: string;
-          subtotal_piasters: number;
-          vat_input_receivable_piasters: number;
-          total_piasters: number;
-          status: string;
-          journal_entry_id: string | null;
-        };
-
-        sendJson(res, 200, {
-          ok: true,
-          purchase: purchaseRes,
-          journal_entry_id: purchaseRes.journal_entry_id,
-        });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/purchases/settle') {
-        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
-        const body = await readJsonBody(req);
-        const actorId = session.userId;
-        const deviceId =
-          typeof body['device_id'] === 'string' && body['device_id'].trim()
-            ? body['device_id'].trim()
-            : defaultDeviceId;
-
-        const settleRes = executeRegisteredAction(
-          'inventory.purchase.settleWithGl',
-          {
-            purchase_invoice_id: body['purchase_invoice_id'],
-            amount_piasters: body['amount_piasters'],
-            paid_from_account_role: body['paid_from_account_role'],
-          },
-          { db, actorType: 'user', actorId, deviceId },
-        ).data as {
-          purchase_invoice_id: string;
-          supplier_id: string;
-          paid_amount_piasters: number;
-          remaining_payable_piasters: number;
-          status: string;
-          journal_entry_id: string | null;
-        };
-
-        sendJson(res, 200, {
-          ok: true,
-          settlement: settleRes,
-          journal_entry_id: settleRes.journal_entry_id,
-        });
-        return;
-      }
-
-      // 8. Customers CRM & Loyalty Directory (Single Source of Truth via NexCRM — zero N+1)
-      if (method === 'GET' && pathname === '/api/customers') {
-        const q = (reqUrl.searchParams.get('q') ?? '').trim();
-        const outstandingRows = db
-          .prepare(
-            `SELECT customer_id, COALESCE(SUM(amount_due_piasters), 0) AS outstanding_balance_piasters
-             FROM orders
-             WHERE customer_id IS NOT NULL
-               AND amount_due_piasters > 0
-               AND status NOT IN ('voided_before_prep', 'voided_after_prep', 'refunded')
-             GROUP BY customer_id`,
-          )
-          .all() as unknown as Array<{
-          customer_id: string;
-          outstanding_balance_piasters: number;
-        }>;
-        const outstandingByCustomer = new Map<string, number>();
-        for (const row of outstandingRows) {
-          outstandingByCustomer.set(
-            row.customer_id,
-            Math.max(0, Math.trunc(Number(row.outstanding_balance_piasters ?? 0))),
-          );
-        }
-
-        const customers = listCustomerSummaries(db, { query: q || undefined }).map((c) => ({
-          id: c.id,
-          name: c.name,
-          phone_display: c.phone_display,
-          phone_last4: c.phone_last4,
-          address: c.address,
-          email: c.email,
-          tax_id: c.tax_id,
-          created_at: c.created_at,
-          orders_count: c.orders_count,
-          refunded_orders_count: c.refunded_orders_count,
-          total_spent_piasters: c.total_spent_piasters,
-          outstanding_balance_piasters: outstandingByCustomer.get(c.id) ?? 0,
-          last_order_at: c.last_order_at,
-          loyalty_points: c.loyalty_points,
-          is_vip: c.is_vip,
-          whatsapp_url: c.whatsapp_url,
-        }));
-
-        sendJson(res, 200, { ok: true, customers });
-        return;
-      }
-
-      if (method === 'GET' && pathname.startsWith('/api/customers/') && pathname.endsWith('/orders')) {
-        const customerId = decodeURIComponent(
-          pathname.slice('/api/customers/'.length, -'/orders'.length),
-        ).trim();
-        const orders = db
-          .prepare(
-            `SELECT id, order_number, order_type, status, total_piasters, discount_piasters,
-                    tax_piasters, created_at, completed_at
-             FROM orders
-             WHERE customer_id = ?
-             ORDER BY created_at DESC
-             LIMIT 50`,
-          )
-          .all(customerId);
-        sendJson(res, 200, { ok: true, orders });
-        return;
-      }
-
-      // 8b. Read-Only Document Connections & Activity Timeline Context API
+      // 8b. Read-Only Document Connections & Activity Timeline Context API (Core Kernel)
       if (method === 'GET' && pathname.startsWith('/api/documents/') && pathname.endsWith('/context')) {
         const docMatch = /^\/api\/documents\/([^/]+)\/([^/]+)\/context$/.exec(pathname);
         if (!docMatch || !docMatch[1] || !docMatch[2]) {
@@ -2888,189 +1707,45 @@ export async function startWebShellServer(
         if (!docId) {
           throw new HttpError(404, 'DOCUMENT_NOT_FOUND');
         }
-        const contextPayload = buildDocumentContext(db, docType, docId, session.roleCode);
+        const contextPayload = executeRegisteredAction(
+          'core.document.context',
+          {
+            doc_type: docType,
+            doc_id: docId,
+            ...(reqUrl.searchParams.get('branch_id')
+              ? { branch_id: reqUrl.searchParams.get('branch_id') }
+              : {}),
+          },
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: defaultDeviceId,
+          },
+        ).data;
         sendJson(res, 200, contextPayload);
         return;
       }
 
-      // 9. Accounting Overview & Offline XLSX/CSV Download
-      if (method === 'GET' && pathname === '/api/accounting/overview') {
-        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
-        const branchId = resolveEffectiveBranchId(
-          db,
-          reqUrl.searchParams.get('branch_id') ?? defaultBranchId,
-        );
-        const deviceId = resolveBranchDeviceId(db, branchId, defaultDeviceId);
-        const now = new Date();
-        const todayStr = now.toISOString().slice(0, 10);
-        const monthStartStr = `${todayStr.slice(0, 7)}-01`;
-        const fromDate = reqUrl.searchParams.get('from_date') ?? monthStartStr;
-        const toDate = reqUrl.searchParams.get('to_date') ?? todayStr;
-        const yearParam = Number.parseInt(reqUrl.searchParams.get('year') ?? todayStr.slice(0, 4), 10);
-        const monthParam = Number.parseInt(reqUrl.searchParams.get('month') ?? todayStr.slice(5, 7), 10);
-        const year = Number.isInteger(yearParam) && yearParam >= 2020 ? yearParam : now.getUTCFullYear();
-        const month = Number.isInteger(monthParam) && monthParam >= 1 && monthParam <= 12 ? monthParam : now.getUTCMonth() + 1;
-
-        const balances = executeRegisteredAction(
-          'accounting.reports.balances',
-          { branch_id: branchId },
-          { db, actorType: 'user', actorId: session.userId, deviceId },
-        ).data;
-
-        const pnl = executeRegisteredAction(
-          'accounting.reports.dailyProfitLoss',
-          { branch_id: branchId, from_date: fromDate, to_date: toDate },
-          { db, actorType: 'user', actorId: session.userId, deviceId },
-        ).data;
-
-        const vat = executeRegisteredAction(
-          'accounting.reports.vat',
-          { branch_id: branchId, year, month },
-          { db, actorType: 'user', actorId: session.userId, deviceId },
-        ).data;
-
-        const expenses = db
-          .prepare(
-            `SELECT e.id, e.category_id, ec.name AS category_name, e.amount_piasters,
-                    e.paid_from_account_role, e.notes, e.journal_entry_id, e.created_at,
-                    u.name AS created_by_name, app.name AS approved_by_name
-             FROM expenses e
-             JOIN expense_categories ec ON ec.id = e.category_id
-             LEFT JOIN users u ON u.id = e.created_by
-             LEFT JOIN users app ON app.id = e.approved_by_user_id
-             WHERE e.branch_id = ?
-             ORDER BY e.created_at DESC
-             LIMIT 100`,
-          )
-          .all(branchId);
-
-        const periods = db
-          .prepare(
-            `SELECT id, year, month, status, closed_at
-             FROM accounting_periods
-             WHERE branch_id = ?
-             ORDER BY year DESC, month DESC`,
-          )
-          .all(branchId);
-
-        const journalHeaders = db
-          .prepare(
-            `SELECT id, entry_number, entry_date, description, reference_type, reference_id, created_at
-             FROM journal_entries
-             WHERE branch_id = ?
-             ORDER BY created_at DESC, rowid DESC
-             LIMIT 30`,
-          )
-          .all(branchId) as unknown as Array<Record<string, unknown>>;
-
-        const jlStmt = db.prepare(
-          `SELECT jl.id, jl.account_id, a.code AS account_code, a.name AS account_name,
-                  jl.debit_piasters, jl.credit_piasters, jl.memo
-           FROM journal_lines jl
-           JOIN accounts a ON a.id = jl.account_id
-           WHERE jl.journal_entry_id = ?
-           ORDER BY jl.rowid ASC`,
-        );
-
-        const journalEntries = journalHeaders.map((je) => ({
-          ...je,
-          lines: jlStmt.all(String(je['id'])),
-        }));
-
-        const paymentBreakdown = db
-          .prepare(
-            `SELECT op.payment_method, COALESCE(SUM(op.amount_piasters), 0) AS total_piasters
-             FROM order_payments op
-             JOIN orders o ON o.id = op.order_id
-             WHERE o.branch_id = ? AND op.payment_kind = 'sale' AND o.status IN ('completed', 'out_with_courier')
-             GROUP BY op.payment_method`,
-          )
-          .all(branchId) as unknown as Array<{ payment_method: string; total_piasters: number }>;
-
-        sendJson(res, 200, {
-          ok: true,
-          branch_id: branchId,
-          from_date: fromDate,
-          to_date: toDate,
-          year,
-          month,
-          balances,
-          pnl,
-          vat,
-          expenses,
-          periods,
-          journal_entries: journalEntries,
-          payment_breakdown: paymentBreakdown,
-        });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/accounting/export') {
-        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
-        const branchId = resolveEffectiveBranchId(
-          db,
-          reqUrl.searchParams.get('branch_id') ?? defaultBranchId,
-        );
-        const deviceId = resolveBranchDeviceId(db, branchId, defaultDeviceId);
-        const todayStr = new Date().toISOString().slice(0, 10);
-        const fromDate = reqUrl.searchParams.get('from_date') ?? `${todayStr.slice(0, 7)}-01`;
-        const toDate = reqUrl.searchParams.get('to_date') ?? todayStr;
-        const formatRaw = reqUrl.searchParams.get('format') ?? 'xlsx';
-        const format = formatRaw === 'csv' ? 'csv' : 'xlsx';
-        const tmpFile = path.join(os.tmpdir(), `nexcore-export-${crypto.randomUUID()}.${format}`);
-
-        try {
-          const exportRes = executeRegisteredAction(
-            'accounting.reports.dailyExport',
-            {
-              branch_id: branchId,
-              from_date: fromDate,
-              to_date: toDate,
-              format,
-              output_path: tmpFile,
-            },
-            { db, actorType: 'user', actorId: session.userId, deviceId },
-          ).data as { file_path: string };
-
-          const bytes = fs.readFileSync(exportRes.file_path);
-          const safeBranch = sanitizeFilenameSegment(branchId);
-          const safeFrom = sanitizeFilenameSegment(fromDate);
-          const safeTo = sanitizeFilenameSegment(toDate);
-          res.writeHead(200, {
-            'Content-Type':
-              format === 'xlsx'
-                ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-                : 'text/csv; charset=utf-8',
-            'Content-Disposition': `attachment; filename="nexcore-ledger-${safeBranch}-${safeFrom}_${safeTo}.${format}"`,
-            'Cache-Control': 'no-store',
-          });
-          res.end(bytes);
-        } finally {
-          if (fs.existsSync(tmpFile)) {
-            fs.rmSync(tmpFile, { force: true });
-          }
-        }
-        return;
-      }
-
-      // 10. Encrypted Backups & System Data Reset
+      // 10. Encrypted Backups & System Data Reset (Core Kernel)
       if (method === 'GET' && pathname === '/api/backups') {
         requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
         const branchId = resolveEffectiveBranchId(
           db,
-          reqUrl.searchParams.get('branch_id') ?? defaultBranchId,
+          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
         );
-        const rows = db
-          .prepare(
-            `SELECT id, branch_id, backup_type, file_path, key_fingerprint,
-                    sha256_checksum, encryption_verified, verified_restore, created_at
-             FROM backups_log
-             WHERE branch_id = ?
-             ORDER BY created_at DESC
-             LIMIT 30`,
-          )
-          .all(branchId);
-        sendJson(res, 200, { ok: true, backups: rows });
+        assertBranchAccess(session, branchId);
+        const result = executeRegisteredAction(
+          'core.backup.list',
+          { branch_id: branchId, limit: 30 },
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: resolveBranchDeviceId(db, branchId, defaultDeviceId),
+          },
+        ).data as { backups: unknown[] };
+        sendJson(res, 200, { ok: true, backups: result.backups });
         return;
       }
 
@@ -3081,8 +1756,9 @@ export async function startWebShellServer(
           db,
           typeof body['branch_id'] === 'string' && body['branch_id'].trim()
             ? body['branch_id'].trim()
-            : defaultBranchId,
+            : session.branchId ?? defaultBranchId,
         );
+        assertBranchAccess(session, branchId);
         const actorId = session.userId;
         const deviceId =
           typeof body['device_id'] === 'string' && body['device_id'].trim()
@@ -3189,8 +1865,9 @@ export async function startWebShellServer(
           db,
           typeof body['branch_id'] === 'string' && body['branch_id'].trim().length > 0
             ? body['branch_id'].trim()
-            : defaultBranchId,
+            : session.branchId ?? defaultBranchId,
         );
+        assertBranchAccess(session, branchId);
         if (enforceDeveloperPin) {
           const developerPin =
             typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
@@ -3211,8 +1888,11 @@ export async function startWebShellServer(
           }
         }
         const presetRaw = typeof body['preset'] === 'string' ? body['preset'].trim() : '';
-        if (presetRaw !== 'retail' && presetRaw !== 'fnb' && presetRaw !== 'hybrid') {
-          sendJson(res, 400, { ok: false, error: 'preset must be retail, fnb, or hybrid' });
+        if (!isVerticalPresetName(presetRaw)) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'preset must be retail, fnb, services, contracting, furniture, or hybrid',
+          });
           return;
         }
         const actorId = session.userId;
@@ -3243,8 +1923,9 @@ export async function startWebShellServer(
           db,
           typeof body['branch_id'] === 'string' && body['branch_id'].trim()
             ? body['branch_id'].trim()
-            : defaultBranchId,
+            : session.branchId ?? defaultBranchId,
         );
+        assertBranchAccess(session, branchId);
         const pluginId = typeof body['plugin_id'] === 'string' ? body['plugin_id'].trim() : '';
         const enabled = body['enabled'] === true || body['enabled'] === 1;
         if (!pluginId) {
@@ -3276,10 +1957,46 @@ export async function startWebShellServer(
           typeof body['device_id'] === 'string' && body['device_id'].trim()
             ? body['device_id'].trim()
             : resolveBranchDeviceId(db, branchId, defaultDeviceId);
+        const cascadeDependents = body['cascade_dependents'] === true;
 
-        harness.setPluginEnabled(db, branchId, pluginId, enabled, { actorId, deviceId });
+        if (!enabled && !cascadeDependents) {
+          const activeDepIds = harness.getActiveDependentPluginIds(db, branchId, pluginId);
+          if (activeDepIds.length > 0) {
+            const activeDepDetails = activeDepIds.map((depId) => {
+              const depManifest = harness.getManifest(depId);
+              return {
+                id: depId,
+                brand_name: depManifest?.brand_name ?? depId,
+                title_ar: depManifest?.title_ar ?? depId,
+              };
+            });
+            const namesAr = activeDepDetails.map((d) => d.brand_name).join('، ');
+            sendJson(res, 409, {
+              ok: false,
+              error: `PLUGIN_HAS_ACTIVE_DEPENDENTS: cannot disable '${pluginId}' while dependent plugin(s) are enabled: ${activeDepIds.join(', ')}`,
+              active_dependents: activeDepDetails,
+              message_ar: `لا يمكن تعطيل هذه الإضافة لأنها مطلوبة من: ${namesAr}. يمكنك تعطيلها مع التابعين لها بضغطة واحدة.`,
+            });
+            return;
+          }
+        }
+
+        const disabledIds =
+          !enabled && cascadeDependents
+            ? [...harness.getActiveDependentPluginIds(db, branchId, pluginId), pluginId]
+            : [];
+        harness.setPluginEnabled(
+          db,
+          branchId,
+          pluginId,
+          enabled,
+          { actorId, deviceId },
+          {},
+          { cascadeDependents },
+        );
         sendJson(res, 200, {
           ok: true,
+          disabled_plugin_ids: disabledIds,
           plugins: harness.listPlugins(db, branchId),
           ui_slots: harness.getActiveUiSlots(db, branchId),
         });
@@ -3290,8 +2007,9 @@ export async function startWebShellServer(
       if (method === 'GET' && pathname === '/api/plugins/catalog') {
         const branchId = resolveEffectiveBranchId(
           db,
-          reqUrl.searchParams.get('branch_id') ?? defaultBranchId,
+          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
         );
+        assertBranchAccess(session, branchId);
         const catalog = pluginManager.listCatalogWithStatus(db, branchId);
         sendJson(res, 200, { ok: true, catalog });
         return;
@@ -3304,8 +2022,9 @@ export async function startWebShellServer(
           db,
           typeof body['branch_id'] === 'string' && body['branch_id'].trim()
             ? body['branch_id'].trim()
-            : defaultBranchId,
+            : session.branchId ?? defaultBranchId,
         );
+        assertBranchAccess(session, branchId);
         if (enforceDeveloperPin) {
           const developerPin =
             typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
@@ -3382,8 +2101,9 @@ export async function startWebShellServer(
           db,
           typeof body['branch_id'] === 'string' && body['branch_id'].trim()
             ? body['branch_id'].trim()
-            : defaultBranchId,
+            : session.branchId ?? defaultBranchId,
         );
+        assertBranchAccess(session, branchId);
         const pluginId = typeof body['plugin_id'] === 'string' ? body['plugin_id'].trim() : '';
         if (!pluginId) {
           sendJson(res, 400, { ok: false, error: 'plugin_id is required' });
@@ -3430,8 +2150,9 @@ export async function startWebShellServer(
           db,
           typeof body['branch_id'] === 'string' && body['branch_id'].trim()
             ? body['branch_id'].trim()
-            : defaultBranchId,
+            : session.branchId ?? defaultBranchId,
         );
+        assertBranchAccess(session, branchId);
         const pluginId = typeof body['plugin_id'] === 'string' ? body['plugin_id'].trim() : '';
         if (!pluginId) {
           sendJson(res, 400, { ok: false, error: 'plugin_id is required' });
@@ -3480,8 +2201,9 @@ export async function startWebShellServer(
         }
         const branchId = resolveEffectiveBranchId(
           db,
-          reqUrl.searchParams.get('branch_id') ?? defaultBranchId,
+          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
         );
+        assertBranchAccess(session, branchId);
         if (!isPluginActiveForBranch(pluginManager, db, branchId, pluginId)) {
           sendJson(res, 403, {
             ok: false,
@@ -3507,8 +2229,9 @@ export async function startWebShellServer(
           db,
           typeof body['branch_id'] === 'string' && body['branch_id'].trim()
             ? body['branch_id'].trim()
-            : defaultBranchId,
+            : session.branchId ?? defaultBranchId,
         );
+        assertBranchAccess(session, branchId);
         if (!isPluginActiveForBranch(pluginManager, db, branchId, pluginId)) {
           sendJson(res, 403, {
             ok: false,
@@ -3533,8 +2256,9 @@ export async function startWebShellServer(
           db,
           typeof body['branch_id'] === 'string' && body['branch_id'].trim()
             ? body['branch_id'].trim()
-            : defaultBranchId,
+            : session.branchId ?? defaultBranchId,
         );
+        assertBranchAccess(session, branchId);
         const pluginId = typeof body['plugin_id'] === 'string' ? body['plugin_id'].trim() : '';
         if (!pluginId || !isPluginActiveForBranch(pluginManager, db, branchId, pluginId)) {
           sendJson(res, 403, {
@@ -3577,376 +2301,58 @@ export async function startWebShellServer(
         return;
       }
 
-      // 11c. NexPilot Local CLI Agents Auto-Connector & Developer Plugin Creator
-      const filterVisibleConnections = (
-        conns: ReturnType<typeof autoConnector.listConnections>,
-      ): ReturnType<typeof autoConnector.listConnections> =>
-        session.roleCode === 'owner'
-          ? conns
-          : conns.filter(
-              (c) => !c.all_branches && (!session.branchId || c.branch_id === session.branchId),
-            );
-
-      if (method === 'GET' && pathname === '/api/nexpilot/agents') {
-        requireRole(session.roleCode, ['owner', 'manager']);
-        const probe = reqUrl.searchParams.get('probe') === '1';
-        const agents = agentScanner.scanAll({ probeVersion: probe });
-        const connections = filterVisibleConnections(autoConnector.listConnections(db));
-        sendJson(res, 200, { ok: true, agents, connections });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/nexpilot/agents/connect') {
-        requireRole(session.roleCode, ['owner', 'manager']);
-        const body = await readJsonBody(req);
-        const agentIdRaw = typeof body['agent_id'] === 'string' ? body['agent_id'].trim() : '';
-        if (
-          agentIdRaw !== 'claude' &&
-          agentIdRaw !== 'codex' &&
-          agentIdRaw !== 'gemini' &&
-          agentIdRaw !== 'opencode' &&
-          agentIdRaw !== 'agy'
-        ) {
-          sendJson(res, 400, { ok: false, error: 'Unsupported agent_id for auto-connect' });
-          return;
-        }
-        const allBranches = body['all_branches'] === true;
-        if (allBranches && session.roleCode !== 'owner') {
-          sendJson(res, 403, {
-            ok: false,
-            error: 'OWNER_ROLE_REQUIRED_FOR_ALL_BRANCHES',
-          });
-          return;
-        }
-        const branchId = resolveEffectiveBranchId(
-          db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-            ? body['branch_id'].trim()
-            : defaultBranchId,
-        );
-        if (session.roleCode !== 'owner' && session.branchId && branchId !== session.branchId) {
-          sendJson(res, 403, {
-            ok: false,
-            error: 'CROSS_BRANCH_CONNECT_DENIED',
-          });
-          return;
-        }
-        const existingConn = autoConnector.getConnection(db, agentIdRaw);
-        if (
-          session.roleCode !== 'owner' &&
-          existingConn &&
-          (existingConn.all_branches || (session.branchId && existingConn.branch_id !== session.branchId))
-        ) {
-          sendJson(res, 403, {
-            ok: false,
-            error: 'CROSS_BRANCH_CONNECT_DENIED',
-          });
-          return;
-        }
-        const deviceId =
-          typeof body['device_id'] === 'string' && body['device_id'].trim()
-            ? body['device_id'].trim()
-            : resolveBranchDeviceId(db, branchId, defaultDeviceId);
-
-        const connection = autoConnector.connectAgent(db, {
-          agentId: agentIdRaw,
-          branchId,
-          allBranches,
-          issuerUserId: session.userId,
-          deviceId,
-        });
-        sendJson(res, 200, {
-          ok: true,
-          connection,
-          connections: filterVisibleConnections(autoConnector.listConnections(db)),
-        });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/nexpilot/agents/disconnect') {
-        requireRole(session.roleCode, ['owner', 'manager']);
-        const body = await readJsonBody(req);
-        const agentIdRaw = typeof body['agent_id'] === 'string' ? body['agent_id'].trim() : '';
-        if (
-          agentIdRaw !== 'claude' &&
-          agentIdRaw !== 'codex' &&
-          agentIdRaw !== 'gemini' &&
-          agentIdRaw !== 'opencode' &&
-          agentIdRaw !== 'agy'
-        ) {
-          sendJson(res, 400, { ok: false, error: 'Unsupported agent_id' });
-          return;
-        }
-        const existingConn = autoConnector.getConnection(db, agentIdRaw);
-        if (
-          session.roleCode !== 'owner' &&
-          existingConn &&
-          (existingConn.all_branches || (session.branchId && existingConn.branch_id !== session.branchId))
-        ) {
-          sendJson(res, 403, {
-            ok: false,
-            error: 'CROSS_BRANCH_DISCONNECT_DENIED',
-          });
-          return;
-        }
-        const deviceId = resolveBranchDeviceId(db, defaultBranchId, defaultDeviceId);
-        const result = autoConnector.disconnectAgent(db, {
-          agentId: agentIdRaw,
-          actorUserId: session.userId,
-          deviceId,
-          reason:
-            typeof body['reason'] === 'string' && body['reason'].trim()
-              ? body['reason'].trim()
-              : 'nexpilot_ui_disconnect',
-        });
-        sendJson(res, 200, {
-          ok: true,
-          result,
-          connections: filterVisibleConnections(autoConnector.listConnections(db)),
-        });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/nexpilot/creator/preview') {
-        requireRole(session.roleCode, ['owner', 'manager']);
-        const body = await readJsonBody(req);
-        const branchId = resolveEffectiveBranchId(
-          db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-            ? body['branch_id'].trim()
-            : defaultBranchId,
-        );
-        const requestObj =
-          typeof body['request'] === 'object' && body['request'] !== null
-            ? (body['request'] as PluginCreatorRequest)
-            : (body as unknown as PluginCreatorRequest);
-        const recommendation = pluginCreator.checkDuplicatesAndRecommend(db, branchId, requestObj);
-        const card = pluginCreator.buildCreationCard(requestObj);
-        sendJson(res, 200, { ok: true, recommendation, card });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/nexpilot/creator/build') {
-        requireRole(session.roleCode, ['owner', 'manager']);
-        const body = await readJsonBody(req);
-        const branchId = resolveEffectiveBranchId(
-          db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-            ? body['branch_id'].trim()
-            : defaultBranchId,
-        );
-        const developerPin =
-          typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
-        const requestObj =
-          typeof body['request'] === 'object' && body['request'] !== null
-            ? (body['request'] as PluginCreatorRequest)
-            : (body as unknown as PluginCreatorRequest);
-        try {
-          const built = await pluginCreator.createAndInstallPlugin(db, {
-            branchId,
-            developerPin,
-            request: requestObj,
-            actorId: session.userId,
-            overwrite: body['overwrite'] === true,
-            allowTestBypass: options.allowLegacyTestBypass || !enforceDeveloperPin,
-          });
-          sendJson(res, 200, {
-            ok: true,
-            created: built.card,
-            installed_path: built.installedPath,
-            boundary_scan: built.boundaryScan,
-            self_checks: built.selfChecks,
-            catalog: built.catalog,
-            plugins: harness.listPlugins(db, branchId),
-            ui_slots: harness.getActiveUiSlots(db, branchId),
-          });
-        } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err);
-          const isForbiddenErr =
-            msg.includes('DEVELOPER_PIN') ||
-            msg.includes('LOCKED_OUT') ||
-            msg.includes('BOUNDARY_VIOLATION_DETECTED') ||
-            msg.includes('BUILTIN_PLUGIN_ID_RESERVED') ||
-            msg.includes('MANIFEST_OVERWRITE_FORBIDDEN');
-          sendJson(res, isForbiddenErr ? 403 : 400, {
-            ok: false,
-            error: msg,
-          });
-        }
-        return;
-      }
-
-      // 12. Transfers, AI Proposals & Owner Parity Sync
-      if (method === 'GET' && pathname === '/api/transfers') {
-        const rows = db
-          .prepare("SELECT value_json FROM settings WHERE key LIKE 'stock_transfer:%' ORDER BY updated_at DESC")
-          .all() as unknown as Array<{ value_json: string }>;
-        sendJson(res, 200, {
-          ok: true,
-          transfers: rows.map((r) => JSON.parse(r.value_json) as StockTransferRecord),
-        });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/proposals') {
-        const branchId = resolveEffectiveBranchId(
-          db,
-          reqUrl.searchParams.get('branch_id') ?? defaultBranchId,
-        );
-        sendJson(res, 200, { ok: true, proposals: listProposals(db, { branchId }) });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/proposals/create') {
-        requireRole(session.roleCode, ['owner', 'manager']);
-        const body = await readJsonBody(req);
-        const branchId = resolveEffectiveBranchId(
-          db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim().length > 0
-            ? body['branch_id'].trim()
-            : defaultBranchId,
-        );
-        const actionName =
-          typeof body['action_name'] === 'string' ? body['action_name'].trim() : '';
-        const summaryAr =
-          typeof body['summary_ar'] === 'string' ? body['summary_ar'].trim() : '';
-        if (!actionName || !summaryAr) {
-          sendJson(res, 400, { ok: false, error: 'action_name and summary_ar are required' });
-          return;
-        }
-        const payload =
-          typeof body['payload'] === 'object' && body['payload'] !== null
-            ? (body['payload'] as Record<string, unknown>)
-            : {};
-        const proposedByAgentId =
-          typeof body['proposed_by_agent_id'] === 'string' && body['proposed_by_agent_id'].trim()
-            ? body['proposed_by_agent_id'].trim()
-            : 'nexpilot_ui_agent';
-
-        const proposalInput = {
-          branchId,
-          actionName,
-          payload,
-          proposedByAgentId,
-          summaryAr,
-          actorType: 'user' as const,
-          actorId: session.userId,
-        };
-        const proposal = createDryRunProposal(db, proposalInput);
-        sendJson(res, 200, { ok: true, proposal });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/proposals/approve') {
-        requireRole(session.roleCode, ['owner', 'manager']);
-        const body = await readJsonBody(req);
-        const proposalId =
-          typeof body['proposal_id'] === 'string' ? body['proposal_id'].trim() : '';
-        const requestedApproverId =
-          typeof body['approver_user_id'] === 'string' && body['approver_user_id'].trim().length > 0
-            ? body['approver_user_id'].trim()
-            : session.userId;
-        const approverPin =
-          typeof body['approver_pin'] === 'string' ? body['approver_pin'].trim() : '';
-        if (!proposalId || !approverPin) {
-          sendJson(res, 400, { ok: false, error: 'APPROVER_PIN_REQUIRED' });
-          return;
-        }
-        const deviceId =
-          typeof body['device_id'] === 'string' && body['device_id'].trim().length > 0
-            ? body['device_id'].trim()
-            : defaultDeviceId;
-        const reason =
-          typeof body['reason'] === 'string' && body['reason'].trim().length > 0
-            ? body['reason'].trim()
-            : undefined;
-
-        const updated = approveAndExecuteProposal(db, {
-          proposalId,
-          approverUserId: requestedApproverId,
-          approverPin,
-          deviceId,
-          reason,
-        });
-        sendJson(res, 200, { ok: true, proposal: updated });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/proposals/reject') {
-        requireRole(session.roleCode, ['owner', 'manager']);
-        const body = await readJsonBody(req);
-        const proposalId =
-          typeof body['proposal_id'] === 'string' ? body['proposal_id'].trim() : '';
-        const reason =
-          typeof body['reason'] === 'string' && body['reason'].trim().length > 0
-            ? body['reason'].trim()
-            : 'تم الرفض من المالك';
-
-        const updated = rejectProposal(db, {
-          proposalId,
-          reviewerUserId: session.userId,
-          reason,
-        });
-        sendJson(res, 200, { ok: true, proposal: updated });
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/owner/summary') {
-        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
-        const branchId = resolveEffectiveBranchId(
-          db,
-          reqUrl.searchParams.get('branch_id') ?? defaultBranchId,
-        );
-        const branchDevices = db
-          .prepare(
-            `SELECT b.id AS branch_id,
-                    COALESCE((SELECT d.id FROM devices d WHERE d.branch_id = b.id AND d.is_active = 1 LIMIT 1), ?) AS device_id
-             FROM branches b WHERE b.is_active = 1`,
-          )
-          .all(defaultDeviceId) as unknown as Array<{ branch_id: string; device_id: string }>;
-
-        for (const bd of branchDevices) {
-          captureBranchOperationsToSyncOutbox(db, {
-            branchId: bd.branch_id,
-            deviceId: bd.device_id,
-          });
-          captureBranchStockToSyncOutbox(db, {
-            branchId: bd.branch_id,
-            deviceId: bd.device_id,
-          });
-        }
-
-        const syncReport = await syncEngine.syncOnce();
-        const records = cloudTransport.getRecords();
-        const localSummary = computeLocalOwnerBranchSummary(db, branchId);
-        const cloudSummary = computeCloudOwnerBranchSummary(records, branchId);
-        const parity = verifyOwnerDashboardParity(localSummary, cloudSummary);
-        const cloudStockMatrix = computeCloudBranchStockMatrix(records);
-        const stockParity = verifyBranchStockMatrixParity(db, cloudStockMatrix);
-
-        sendJson(res, 200, {
-          ok: true,
-          branch_id: branchId,
-          sync_report: syncReport,
-          outbox_counts: syncEngine.getOutboxCounts(),
-          summary: cloudSummary,
-          parity,
-          stock_matrix: cloudStockMatrix,
-          stock_parity: stockParity,
-          proposals: listProposals(db, { branchId }),
-        });
+      // 12. Dispatch to Registered Official Runtime Plugins (with real 403 PLUGIN_DISABLED enforcement)
+      const handledByPlugin = await routeRegistry.dispatch({
+        req,
+        res,
+        method,
+        pathname,
+        reqUrl,
+        db,
+        session,
+        defaultBranchId,
+        defaultDeviceId,
+        harness,
+        pluginManager,
+        runtime,
+        agentScanner,
+        autoConnector,
+        pluginCreator,
+        enforceDeveloperPin,
+        allowLegacyTestBypass: Boolean(options.allowLegacyTestBypass),
+        getSyncEngine: () => syncEngine,
+        readJsonBody,
+        sendJson,
+        requireRole,
+        assertBranchAccess,
+        resolveEffectiveBranchId,
+        resolveBranchDeviceId,
+        sanitizeFilenameSegment,
+      });
+      if (handledByPlugin) {
         return;
       }
 
       sendJson(res, 404, { ok: false, error: `Not found: ${method} ${pathname}` });
     })().catch((err: unknown) => {
+      if (err instanceof PluginDisabledHttpError) {
+        sendJson(res, err.statusCode, {
+          ok: false,
+          code: err.code,
+          plugin_id: err.pluginId,
+          branch_id: err.branchId,
+          error: err.message,
+        });
+        return;
+      }
       if (err instanceof HttpError) {
         sendJson(res, err.statusCode, { ok: false, error: err.message });
         return;
       }
       const msg = err instanceof Error ? err.message : 'INTERNAL_ERROR';
       const status = mapErrorToHttpStatus(msg);
-      sendJson(res, status, { ok: false, error: msg });
+      const code = msg.includes('PLUGIN_DISABLED') ? 'PLUGIN_DISABLED' : undefined;
+      sendJson(res, status, { ok: false, ...(code ? { code } : {}), error: msg });
     });
   });
 
@@ -3967,6 +2373,8 @@ export async function startWebShellServer(
     port: actualPort,
     url: `http://${displayHost}:${actualPort}`,
     getDb: () => dbRef.current,
+    runtime,
+    hookLog,
     close: () =>
       new Promise<void>((resolve, reject) => {
         server.closeAllConnections?.();

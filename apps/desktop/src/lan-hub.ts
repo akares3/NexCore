@@ -223,9 +223,19 @@ export class BranchLanHub {
     }
 
     if (newlyEmitted.length > 0) {
-      this.db
-        .prepare('UPDATE devices SET last_sequence_number = ? WHERE id = ?')
-        .run(this.nextSeq, 'device_srv_br1');
+      const serverDevRow = this.db
+        .prepare(
+          `SELECT id FROM devices
+           WHERE branch_id = ? AND is_active = 1
+           ORDER BY CASE WHEN device_type = 'server' THEN 0 ELSE 1 END, id ASC
+           LIMIT 1`,
+        )
+        .get(this.branchId) as { id: string } | undefined;
+      if (serverDevRow) {
+        this.db
+          .prepare('UPDATE devices SET last_sequence_number = ? WHERE id = ?')
+          .run(this.nextSeq, serverDevRow.id);
+      }
       for (const ev of newlyEmitted) {
         this.broadcastToSubscribers(ev);
       }
@@ -337,6 +347,33 @@ export class BranchLanHub {
         return;
       }
 
+const LAN_FORBIDDEN_ADMIN_ACTIONS = new Set<string>([
+  'core.plugin.toggle',
+  'core.module.toggle',
+  'core.user.create',
+  'core.user.update',
+  'core.mcpToken.issue',
+  'core.mcpToken.revoke',
+  'core.backup.restore',
+]);
+
+function mapLanActionErrorStatus(msg: string): number {
+  if (
+    msg.startsWith('RBAC_DENIED:') ||
+    msg.includes('FORBIDDEN') ||
+    msg.includes('PLUGIN_DISABLED') ||
+    msg.includes('PIN_LOCKED') ||
+    msg.includes('INVALID_PIN') ||
+    msg.includes('MANAGER_PIN_') ||
+    msg.includes('MANAGER_APPROVAL_REQUIRED') ||
+    msg.includes('APPROVER_MISMATCH') ||
+    msg.includes('CROSS_BRANCH')
+  ) {
+    return 403;
+  }
+  return 400;
+}
+
       if (url.pathname === '/lan/actions/execute' && req.method === 'POST') {
         void readJsonBody(req)
           .then((parsed) => {
@@ -350,31 +387,211 @@ export class BranchLanHub {
               sendJson(res, 400, { ok: false, error: 'Missing action name' });
               return;
             }
-            const actorId = typeof body['actor_id'] === 'string' ? body['actor_id'] : null;
-            const actorType =
-              body['actor_type'] === 'user' ||
-              body['actor_type'] === 'ai_agent' ||
-              body['actor_type'] === 'system'
-                ? body['actor_type']
-                : 'user';
+            if (LAN_FORBIDDEN_ADMIN_ACTIONS.has(actionName)) {
+              sendJson(res, 403, {
+                ok: false,
+                error: `FORBIDDEN_OVER_LAN: administrative action '${actionName}' is blocked on LAN endpoint`,
+              });
+              return;
+            }
+            const requestedActorType = body['actor_type'];
+            if (requestedActorType !== undefined && requestedActorType !== 'user') {
+              sendJson(res, 403, {
+                ok: false,
+                error: 'FORBIDDEN: only authenticated user actor_type is permitted over LAN',
+              });
+              return;
+            }
+            const actorId =
+              typeof body['actor_id'] === 'string' && body['actor_id'].trim().length > 0
+                ? body['actor_id'].trim()
+                : null;
+            if (!actorId) {
+              sendJson(res, 403, {
+                ok: false,
+                error: 'FORBIDDEN: actor_id is required on LAN action execution',
+              });
+              return;
+            }
+            const actorRow = this.db
+              .prepare(
+                `SELECT u.id, u.branch_id, u.is_active, r.code AS role_code
+                 FROM users u
+                 JOIN roles r ON r.id = u.role_id
+                 WHERE u.id = ?`,
+              )
+              .get(actorId) as
+              | { id: string; branch_id: string | null; is_active: number; role_code: string }
+              | undefined;
+            if (!actorRow || actorRow.is_active !== 1 || actorRow.role_code === 'ai_agent') {
+              sendJson(res, 403, {
+                ok: false,
+                error: 'RBAC_DENIED: invalid or inactive LAN actor',
+              });
+              return;
+            }
+            if (
+              actorRow.role_code !== 'owner' &&
+              actorRow.branch_id &&
+              actorRow.branch_id !== this.branchId
+            ) {
+              sendJson(res, 403, {
+                ok: false,
+                error: 'CROSS_BRANCH_ACCESS_DENIED: actor does not belong to hub branch',
+              });
+              return;
+            }
+
+            const rawPayload =
+              typeof body['payload'] === 'object' && body['payload'] !== null && !Array.isArray(body['payload'])
+                ? (body['payload'] as Record<string, unknown>)
+                : {};
+            if (
+              typeof rawPayload['branch_id'] === 'string' &&
+              rawPayload['branch_id'].trim().length > 0 &&
+              rawPayload['branch_id'].trim() !== this.branchId
+            ) {
+              sendJson(res, 403, {
+                ok: false,
+                error: 'CROSS_BRANCH_ACCESS_DENIED: LAN hub serves its local branch only',
+              });
+              return;
+            }
+
+            const overrideByUserId =
+              typeof body['override_by_user_id'] === 'string' &&
+              body['override_by_user_id'].trim().length > 0
+                ? body['override_by_user_id'].trim()
+                : undefined;
+            const managerPin =
+              typeof body['manager_pin'] === 'string' && body['manager_pin'].trim().length > 0
+                ? body['manager_pin'].trim()
+                : undefined;
+            if (overrideByUserId) {
+              if (!managerPin) {
+                sendJson(res, 403, { ok: false, error: 'MANAGER_PIN_REQUIRED' });
+                return;
+              }
+              const ovUser = this.db
+                .prepare(
+                  `SELECT u.id, r.code AS role_code
+                   FROM users u JOIN roles r ON r.id = u.role_id
+                   WHERE u.id = ? AND u.is_active = 1`,
+                )
+                .get(overrideByUserId) as { id: string; role_code: string } | undefined;
+              if (!ovUser || (ovUser.role_code !== 'owner' && ovUser.role_code !== 'manager')) {
+                sendJson(res, 403, { ok: false, error: 'OVERRIDE_ROLE_FORBIDDEN' });
+                return;
+              }
+              const pinCheck = executeRegisteredAction(
+                'core.auth.verifyPin',
+                { user_id: overrideByUserId, pin_code: managerPin, device_id: device.id },
+                { db: this.db, actorType: 'system', deviceId: device.id },
+              ).data as { authenticated: boolean };
+              if (!pinCheck.authenticated) {
+                sendJson(res, 403, { ok: false, error: 'MANAGER_PIN_INVALID' });
+                return;
+              }
+            }
+
+            const payloadApprovers = [
+              'approved_by_user_id',
+              'approved_by',
+              'approver_user_id',
+              'manager_user_id',
+              'closed_by_user_id',
+            ]
+              .map((k) =>
+                typeof rawPayload[k] === 'string' && rawPayload[k].trim().length > 0
+                  ? rawPayload[k].trim()
+                  : undefined,
+              )
+              .filter((v): v is string => v !== undefined);
+            if (Array.isArray(rawPayload['settlements'])) {
+              for (const item of rawPayload['settlements']) {
+                if (item && typeof item === 'object' && !Array.isArray(item)) {
+                  const rec = item as Record<string, unknown>;
+                  if (
+                    typeof rec['approved_by_user_id'] === 'string' &&
+                    rec['approved_by_user_id'].trim().length > 0
+                  ) {
+                    payloadApprovers.push(rec['approved_by_user_id'].trim());
+                  }
+                }
+              }
+            }
+            const uniqueApprovers = Array.from(new Set(payloadApprovers));
+            if (uniqueApprovers.length > 1) {
+              sendJson(res, 403, { ok: false, error: 'APPROVER_MISMATCH' });
+              return;
+            }
+            const payloadApproverId = uniqueApprovers[0];
+            if (payloadApproverId) {
+              if (overrideByUserId) {
+                if (overrideByUserId !== payloadApproverId) {
+                  sendJson(res, 403, { ok: false, error: 'APPROVER_MISMATCH' });
+                  return;
+                }
+              } else {
+                const selfMgrOrOwner =
+                  (actorRow.role_code === 'owner' || actorRow.role_code === 'manager') &&
+                  payloadApproverId === actorRow.id;
+                const inlinePin =
+                  (actionName === 'pos.order.overrideItemPrice' ||
+                    actionName === 'pos.order.applyDiscount') &&
+                  typeof rawPayload['approver_pin'] === 'string' &&
+                  rawPayload['approver_pin'].trim().length > 0
+                    ? rawPayload['approver_pin'].trim()
+                    : undefined;
+                if (inlinePin) {
+                  const ovUser = this.db
+                    .prepare(
+                      `SELECT u.id, r.code AS role_code
+                       FROM users u JOIN roles r ON r.id = u.role_id
+                       WHERE u.id = ? AND u.is_active = 1`,
+                    )
+                    .get(payloadApproverId) as { id: string; role_code: string } | undefined;
+                  if (!ovUser || (ovUser.role_code !== 'owner' && ovUser.role_code !== 'manager')) {
+                    sendJson(res, 403, { ok: false, error: 'OVERRIDE_ROLE_FORBIDDEN' });
+                    return;
+                  }
+                  const pinCheck = executeRegisteredAction(
+                    'core.auth.verifyPin',
+                    { user_id: payloadApproverId, pin_code: inlinePin, device_id: device.id },
+                    { db: this.db, actorType: 'system', deviceId: device.id },
+                  ).data as { authenticated: boolean };
+                  if (!pinCheck.authenticated) {
+                    sendJson(res, 403, { ok: false, error: 'MANAGER_PIN_INVALID' });
+                    return;
+                  }
+                } else if (!selfMgrOrOwner) {
+                  sendJson(res, 403, { ok: false, error: 'MANAGER_PIN_REQUIRED' });
+                  return;
+                }
+              }
+            }
+
             const idempotencyKey =
               typeof body['idempotency_key'] === 'string' ? body['idempotency_key'] : undefined;
             const dryRun = body['dry_run'] === true;
 
-            const result = executeRegisteredAction(actionName, body['payload'] ?? {}, {
+            const result = executeRegisteredAction(actionName, rawPayload, {
               db: this.db,
-              actorType,
+              actorType: 'user',
               actorId,
               deviceId: device.id,
+              overrideByUserId: overrideByUserId ?? null,
               idempotencyKey,
               dryRun,
+              enforcePluginEntitlements: true,
+              branchId: this.branchId,
             });
             this.syncKdsStateFromDb();
             sendJson(res, 200, result);
           })
           .catch((err: unknown) => {
             const msg = err instanceof Error ? err.message : String(err);
-            sendJson(res, msg.startsWith('RBAC_DENIED:') ? 403 : 400, { ok: false, error: msg });
+            sendJson(res, mapLanActionErrorStatus(msg), { ok: false, error: msg });
           });
         return;
       }

@@ -1,0 +1,229 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { defineAction, isActionVisibleForBranch } from '@nexcore/core';
+import {
+  computeCloudBranchStockMatrix,
+  computeCloudOwnerBranchSummary,
+  computeLocalOwnerBranchSummary,
+  verifyBranchStockMatrixParity,
+  verifyOwnerDashboardParity,
+  type CloudBranchStockMatrix,
+  type OwnerBranchSummary,
+  type OwnerParityReport,
+  type StockMatrixParityReport,
+  type StoredCloudSyncRecord,
+} from '@nexcore/sync-engine';
+import { listProposals } from '../proposal-gate.js';
+import type { DryRunProposalRecord } from '../types.js';
+
+export interface PulseOwnerSummaryInput {
+  branch_id: string;
+  include_all_branches?: boolean;
+  cloud_records?: StoredCloudSyncRecord[];
+  sync_report?: unknown;
+  outbox_counts?: unknown;
+}
+
+export interface PulseOwnerSummaryOutput {
+  branch_id: string;
+  sync_report: unknown;
+  outbox_counts: unknown;
+  summary: OwnerBranchSummary;
+  parity: OwnerParityReport;
+  stock_matrix: CloudBranchStockMatrix;
+  stock_parity: StockMatrixParityReport;
+  proposals: DryRunProposalRecord[];
+}
+
+function asRecord(raw: unknown, actionName: string): Record<string, unknown> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new Error(`${actionName} input must be an object`);
+  }
+  return raw as Record<string, unknown>;
+}
+
+function loadSyncedRecordsFromOutbox(db: DatabaseSync): StoredCloudSyncRecord[] {
+  const rows = db
+    .prepare(
+      `SELECT id AS outbox_id, device_id, action_name, idempotency_key, payload_json, created_at,
+              rowid AS stored_seq, COALESCE(synced_at, created_at) AS synced_at
+       FROM sync_outbox
+       ORDER BY rowid ASC`,
+    )
+    .all() as unknown as Array<{
+    outbox_id: string;
+    device_id: string;
+    action_name: string;
+    idempotency_key: string;
+    payload_json: string;
+    created_at: string;
+    stored_seq: number;
+    synced_at: string;
+  }>;
+
+  return rows.map((row) => ({
+    outbox_id: row.outbox_id,
+    device_id: row.device_id,
+    action_name: row.action_name,
+    idempotency_key: row.idempotency_key,
+    payload_json: row.payload_json,
+    created_at: row.created_at,
+    remote_record_id: `outbox_${row.outbox_id}`,
+    stored_seq: row.stored_seq,
+    synced_at: row.synced_at,
+  }));
+}
+
+function resolveActorRoleCode(
+  db: DatabaseSync,
+  actorType: 'user' | 'ai_agent' | 'system',
+  actorId: string | null,
+): string | null {
+  if (actorType !== 'user' || !actorId) {
+    return null;
+  }
+  const row = db
+    .prepare(
+      `SELECT r.code AS role_code
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE u.id = ?`,
+    )
+    .get(actorId) as { role_code: string } | undefined;
+  return row?.role_code ?? null;
+}
+
+function scopeStockMatrixToBranch(
+  matrix: CloudBranchStockMatrix,
+  branchId: string,
+): CloudBranchStockMatrix {
+  const scopedWarehouses = matrix.warehouses.filter((w) => w.branch_id === branchId);
+  let lowStockItemCount = 0;
+  const scopedItems = matrix.items.map((item) => {
+    const byWarehouse = item.by_warehouse.filter((w) => w.branch_id === branchId);
+    const totalOnHand = byWarehouse.reduce((acc, cell) => acc + cell.on_hand_base_units, 0);
+    const anyLow = byWarehouse.some((cell) => cell.is_low_stock);
+    const isLow =
+      item.reorder_level_base_units > 0 && (anyLow || totalOnHand <= item.reorder_level_base_units);
+    if (isLow) {
+      lowStockItemCount += 1;
+    }
+    return {
+      ...item,
+      total_on_hand_base_units: totalOnHand,
+      is_low_stock: isLow,
+      by_warehouse: byWarehouse,
+    };
+  });
+
+  return {
+    warehouses: scopedWarehouses,
+    items: scopedItems,
+    low_stock_item_count: lowStockItemCount,
+  };
+}
+
+export const pulseOwnerSummaryAction = defineAction<
+  PulseOwnerSummaryInput,
+  PulseOwnerSummaryOutput
+>({
+  name: 'pulse.owner.summary',
+  module: 'pulse',
+  permissionCode: 'accounting.reports.read',
+  description:
+    'NexPulse Plugin: returns branch-scoped live Owner Dashboard KPIs, Stock-vs-Cloud parity, and NexPilot proposals.',
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'branch',
+  validate(raw) {
+    const obj = asRecord(raw, 'pulse.owner.summary');
+    const branchId = typeof obj['branch_id'] === 'string' ? obj['branch_id'].trim() : '';
+    if (!branchId) {
+      throw new Error('pulse.owner.summary.branch_id must be a non-empty string');
+    }
+    const cloudRecords = Array.isArray(obj['cloud_records'])
+      ? (obj['cloud_records'] as StoredCloudSyncRecord[])
+      : undefined;
+    return {
+      branch_id: branchId,
+      include_all_branches: obj['include_all_branches'] === true,
+      cloud_records: cloudRecords,
+      sync_report: obj['sync_report'],
+      outbox_counts: obj['outbox_counts'],
+    };
+  },
+  getEntityId: (input) => input.branch_id,
+  handler(ctx, input) {
+    const roleCode = resolveActorRoleCode(ctx.db, ctx.actorType, ctx.actorId);
+    const records = input.cloud_records ?? loadSyncedRecordsFromOutbox(ctx.db);
+    const localSummary = computeLocalOwnerBranchSummary(ctx.db, input.branch_id);
+    const hasBranchCloudData = records.some((r) => {
+      try {
+        const payload = JSON.parse(r.payload_json) as { branch_id?: string };
+        return payload.branch_id === input.branch_id;
+      } catch {
+        return false;
+      }
+    });
+    const cloudSummary =
+      input.cloud_records || hasBranchCloudData
+        ? computeCloudOwnerBranchSummary(records, input.branch_id)
+        : localSummary;
+    const parity = verifyOwnerDashboardParity(localSummary, cloudSummary);
+
+    const rawStockMatrix = computeCloudBranchStockMatrix(records);
+    const canSeeAllBranches =
+      Boolean(input.include_all_branches) &&
+      (ctx.actorType === 'system' || roleCode === 'owner');
+    const stockMatrix = canSeeAllBranches
+      ? rawStockMatrix
+      : scopeStockMatrixToBranch(rawStockMatrix, input.branch_id);
+    const stockParity = verifyBranchStockMatrixParity(ctx.db, stockMatrix);
+
+    const canSeeProposals =
+      isActionVisibleForBranch(ctx.db, 'nexpilot.proposal.list', input.branch_id) &&
+      (ctx.actorType === 'system' ||
+        ctx.actorType === 'ai_agent' ||
+        roleCode === 'owner' ||
+        roleCode === 'manager');
+    const proposals = canSeeProposals ? listProposals(ctx.db, { branchId: input.branch_id }) : [];
+
+    const pendingCount = Number(
+      (
+        ctx.db.prepare("SELECT COUNT(*) AS cnt FROM sync_outbox WHERE status = 'pending'").get() as
+          | { cnt: number }
+          | undefined
+      )?.cnt ?? 0,
+    );
+    const syncedCount = Number(
+      (
+        ctx.db.prepare("SELECT COUNT(*) AS cnt FROM sync_outbox WHERE status = 'synced'").get() as
+          | { cnt: number }
+          | undefined
+      )?.cnt ?? 0,
+    );
+    const failedCount = Number(
+      (
+        ctx.db.prepare("SELECT COUNT(*) AS cnt FROM sync_outbox WHERE status = 'failed'").get() as
+          | { cnt: number }
+          | undefined
+      )?.cnt ?? 0,
+    );
+
+    return {
+      branch_id: input.branch_id,
+      sync_report: input.sync_report ?? null,
+      outbox_counts: input.outbox_counts ?? {
+        pending: pendingCount,
+        synced: syncedCount,
+        failed: failedCount,
+        total: pendingCount + syncedCount + failedCount,
+      },
+      summary: cloudSummary,
+      parity,
+      stock_matrix: stockMatrix,
+      stock_parity: stockParity,
+      proposals,
+    };
+  },
+});

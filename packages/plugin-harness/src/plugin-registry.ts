@@ -6,8 +6,137 @@ import type {
   PluginRuntimeStatus,
   PluginUiSlotDescriptor,
   PluginUiSlotKind,
+  VerticalPresetDefinition,
   VerticalPresetName,
 } from './types.js';
+
+export const VERTICAL_PRESET_DEFINITIONS: Readonly<Record<VerticalPresetName, VerticalPresetDefinition>> = {
+  retail: {
+    id: 'retail',
+    label_ar: 'التجزئة والمحلات',
+    label_en: 'Retail',
+    description_ar: 'كاشير سريع بالباركود، مخازن متعددة الفروع، محاسبة موحدة، عملاء، ولوحة مالك.',
+    enabled_plugins: [
+      'nexcore.plugin.nexstock',
+      'nexcore.plugin.nexbooks',
+      'nexcore.plugin.nexcash',
+      'nexcore.plugin.nexcrm',
+      'nexcore.plugin.nexpulse',
+      'nexcore.plugin.nexpilot',
+    ],
+    nexcash_mode: 'retail',
+  },
+  fnb: {
+    id: 'fnb',
+    label_ar: 'المطاعم والكافيهات',
+    label_en: 'Food & Beverage',
+    description_ar: 'كاشير مطاعم مع شاشة مطبخ وبار (KDS)، طاولات، وصفات، مخازن، ومحاسبة موحدة.',
+    enabled_plugins: [
+      'nexcore.plugin.nexstock',
+      'nexcore.plugin.nexbooks',
+      'nexcore.plugin.nexcash',
+      'nexcore.plugin.nexkitchen',
+      'nexcore.plugin.nexcrm',
+      'nexcore.plugin.nexpulse',
+      'nexcore.plugin.nexpilot',
+    ],
+    nexcash_mode: 'fnb',
+  },
+  services: {
+    id: 'services',
+    label_ar: 'شركات الخدمات والمكاتب',
+    label_en: 'Services',
+    description_ar: 'محاسبة موحدة وعملاء ولوحة مالك بدون كاشير أو مطبخ (مع مرونة تشغيل أي إضافة لاحقاً).',
+    enabled_plugins: [
+      'nexcore.plugin.nexbooks',
+      'nexcore.plugin.nexcrm',
+      'nexcore.plugin.nexpulse',
+      'nexcore.plugin.nexpilot',
+    ],
+  },
+  contracting: {
+    id: 'contracting',
+    label_ar: 'المقاولات والمشاريع',
+    label_en: 'Contracting',
+    description_ar: 'محاسبة موحدة ومخازن خامات وعملاء بدون كاشير (جاهز لإضافة المقاولات في المرحلة 12).',
+    enabled_plugins: [
+      'nexcore.plugin.nexstock',
+      'nexcore.plugin.nexbooks',
+      'nexcore.plugin.nexcrm',
+      'nexcore.plugin.nexpulse',
+      'nexcore.plugin.nexpilot',
+    ],
+  },
+  furniture: {
+    id: 'furniture',
+    label_ar: 'الموبيليا والتصنيع',
+    label_en: 'Furniture & Manufacturing',
+    description_ar: 'محاسبة موحدة ومخازن خامات ومعارض وعملاء بدون كاشير (جاهز لإضافة الموبيليا في المرحلة 12).',
+    enabled_plugins: [
+      'nexcore.plugin.nexstock',
+      'nexcore.plugin.nexbooks',
+      'nexcore.plugin.nexcrm',
+      'nexcore.plugin.nexpulse',
+      'nexcore.plugin.nexpilot',
+    ],
+  },
+  hybrid: {
+    id: 'hybrid',
+    label_ar: 'نشاط مختلط (تجزئة + كافيه)',
+    label_en: 'Hybrid',
+    description_ar: 'يجمع بين نقطة بيع التجزئة وشاشة المطبخ والكافيه على دفتر مالي واحد.',
+    enabled_plugins: [
+      'nexcore.plugin.nexstock',
+      'nexcore.plugin.nexbooks',
+      'nexcore.plugin.nexcash',
+      'nexcore.plugin.nexkitchen',
+      'nexcore.plugin.nexcrm',
+      'nexcore.plugin.nexpulse',
+      'nexcore.plugin.nexpilot',
+    ],
+    nexcash_mode: 'hybrid',
+  },
+};
+
+export function isVerticalPresetName(raw: string): raw is VerticalPresetName {
+  return Object.prototype.hasOwnProperty.call(VERTICAL_PRESET_DEFINITIONS, raw);
+}
+
+export function getBranchActivePreset(db: DatabaseSync, branchId: string): VerticalPresetName {
+  const row = db
+    .prepare('SELECT value_json FROM settings WHERE key = ? AND branch_id = ?')
+    .get(`branch_preset:${branchId}`, branchId) as { value_json: string } | undefined;
+  if (row) {
+    try {
+      const parsed = JSON.parse(row.value_json) as { preset?: string };
+      if (typeof parsed.preset === 'string' && isVerticalPresetName(parsed.preset)) {
+        return parsed.preset;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  // Canonical plugin_state fallback (with legacy plugin_enabled compatibility)
+  const cashRow =
+    (db
+      .prepare('SELECT value_json FROM settings WHERE key = ? AND branch_id = ?')
+      .get('plugin_state:nexcore.plugin.nexcash', branchId) as { value_json: string } | undefined) ??
+    (db
+      .prepare('SELECT value_json FROM settings WHERE key = ? AND branch_id = ?')
+      .get('plugin_enabled:nexcore.plugin.nexcash', branchId) as { value_json: string } | undefined);
+  if (cashRow) {
+    try {
+      const parsed = JSON.parse(cashRow.value_json) as { config?: { mode?: string } };
+      const mode = parsed.config?.mode;
+      if (typeof mode === 'string' && isVerticalPresetName(mode)) {
+        return mode;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return 'retail';
+}
 
 export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
   {
@@ -51,6 +180,7 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     default_enabled: true,
     availability: 'builtin',
     icon: 'cashier',
+    logo_url: '/brand/nc-icon.png',
   },
   {
     id: 'nexcore.plugin.nexstock',
@@ -69,6 +199,7 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       'inventory.stock.branchMatrix',
       'inventory.transfer.dispatch',
       'inventory.transfer.confirmReceive',
+      'inventory.transfer.list',
       'inventory.stock.reconcile',
     ],
     ui_slots: [
@@ -107,6 +238,7 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       'accounting.reports.dailyProfitLoss',
       'accounting.reports.vat',
       'accounting.reports.dailyExport',
+      'accounting.overview.read',
       'accounting.period.close',
     ],
     ui_slots: [
@@ -131,7 +263,7 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     version: '1.0.0',
     vertical: 'crm',
     requires: [],
-    actions: ['crm.customer.upsert', 'crm.customer.lookup'],
+    actions: ['crm.customer.upsert', 'crm.customer.lookup', 'crm.customer.list', 'crm.customer.orders'],
     ui_slots: [
       {
         slot_id: 'nexcrm.customers.screen',
@@ -199,8 +331,8 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     description_ar: 'متابعة المبيعات والورديات والضريبة وأرصدة الفروع بالقرش أوفلاين وأونلاين.',
     version: '1.0.0',
     vertical: 'owner',
-    requires: ['nexcore.plugin.nexstock', 'nexcore.plugin.nexbooks'],
-    actions: [],
+    requires: ['nexcore.plugin.nexbooks'],
+    actions: ['pulse.owner.summary'],
     ui_slots: [
       {
         slot_id: 'nexpulse.owner.screen',
@@ -223,7 +355,12 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     version: '1.0.0',
     vertical: 'ai',
     requires: [],
-    actions: [],
+    actions: [
+      'nexpilot.proposal.create',
+      'nexpilot.proposal.reject',
+      'nexpilot.proposal.propose',
+      'nexpilot.proposal.list',
+    ],
     ui_slots: [
       {
         slot_id: 'nexpilot.proposals.screen',
@@ -450,6 +587,42 @@ export class NexCorePluginHarness {
     return parsed.is_enabled;
   }
 
+  /**
+   * Computes all currently enabled transitive dependents of `pluginId` in safe reverse-dependency
+   * disable order (deepest dependents first so each disable preserves dependency invariants).
+   */
+  public getActiveDependentPluginIds(
+    db: DatabaseSync,
+    branchId: string,
+    pluginId: string,
+  ): string[] {
+    const allPlugins = this.listPlugins(db, branchId).filter((p) => p.is_enabled);
+    const ordered: string[] = [];
+    const visiting = new Set<string>();
+    const visited = new Set<string>();
+
+    const visit = (targetId: string): void => {
+      if (visited.has(targetId) || visiting.has(targetId)) {
+        return;
+      }
+      visiting.add(targetId);
+      const directDeps = allPlugins.filter(
+        (p) => p.manifest.id !== targetId && p.manifest.requires.includes(targetId),
+      );
+      for (const dep of directDeps) {
+        visit(dep.manifest.id);
+        if (!ordered.includes(dep.manifest.id)) {
+          ordered.push(dep.manifest.id);
+        }
+      }
+      visiting.delete(targetId);
+      visited.add(targetId);
+    };
+
+    visit(pluginId);
+    return ordered;
+  }
+
   public setPluginEnabled(
     db: DatabaseSync,
     branchId: string,
@@ -457,6 +630,7 @@ export class NexCorePluginHarness {
     enabled: boolean,
     actor: PluginToggleActorOptions,
     config: Record<string, unknown> = {},
+    options?: { cascadeDependents?: boolean },
   ): PluginRuntimeStatus {
     const manifest = this.manifests.get(pluginId);
     if (!manifest) {
@@ -475,19 +649,20 @@ export class NexCorePluginHarness {
         }
       }
     } else {
-      const activeDependents = this.listPlugins(db, branchId)
-        .filter(
-          (p) =>
-            p.is_enabled &&
-            p.manifest.id !== pluginId &&
-            p.manifest.requires.includes(pluginId),
-        )
-        .map((p) => p.manifest.id);
+      const activeDependents = this.getActiveDependentPluginIds(db, branchId, pluginId);
 
       if (activeDependents.length > 0) {
-        throw new Error(
-          `PLUGIN_HAS_ACTIVE_DEPENDENTS: cannot disable '${pluginId}' while dependent plugin(s) are enabled: ${activeDependents.join(', ')}`,
-        );
+        if (!options?.cascadeDependents) {
+          throw new Error(
+            `PLUGIN_HAS_ACTIVE_DEPENDENTS: cannot disable '${pluginId}' while dependent plugin(s) are enabled: ${activeDependents.join(', ')}`,
+          );
+        }
+        for (const depId of activeDependents) {
+          this.setPluginEnabled(db, branchId, depId, false, {
+            ...actor,
+            idempotencyKeyPrefix: `${actor.idempotencyKeyPrefix ?? 'plugin_toggle'}_cascade`,
+          });
+        }
       }
     }
 
@@ -545,34 +720,76 @@ export class NexCorePluginHarness {
     preset: VerticalPresetName,
     actor: PluginToggleActorOptions,
   ): PluginRuntimeStatus[] {
-    const enableOrder = [
-      'nexcore.plugin.nexstock',
-      'nexcore.plugin.nexbooks',
+    const def = VERTICAL_PRESET_DEFINITIONS[preset];
+    if (!def) {
+      throw new Error(`UNKNOWN_VERTICAL_PRESET: '${String(preset)}'`);
+    }
+    const desiredSet = new Set<string>(def.enabled_plugins);
+
+    // 1. Disable non-desired builtin plugins in reverse dependency order (dependents first)
+    const disableOrder = [
+      'nexcore.plugin.nexkitchen',
       'nexcore.plugin.nexcash',
+      'nexcore.plugin.nexpulse',
+      'nexcore.plugin.nexcrm',
+      'nexcore.plugin.nexpilot',
+      'nexcore.plugin.nexstock',
+    ];
+    for (const pluginId of disableOrder) {
+      if (!desiredSet.has(pluginId) && this.manifests.has(pluginId)) {
+        this.setPluginEnabled(
+          db,
+          branchId,
+          pluginId,
+          false,
+          {
+            ...actor,
+            idempotencyKeyPrefix: `${actor.idempotencyKeyPrefix ?? 'preset'}_${preset}`,
+          },
+          {},
+          { cascadeDependents: true },
+        );
+      }
+    }
+
+    // 2. Enable desired builtin plugins in topological dependency order (prerequisites first)
+    const enableOrder = [
+      'nexcore.plugin.nexbooks',
+      'nexcore.plugin.nexstock',
+      'nexcore.plugin.nexcash',
+      'nexcore.plugin.nexkitchen',
       'nexcore.plugin.nexcrm',
       'nexcore.plugin.nexpulse',
       'nexcore.plugin.nexpilot',
     ];
-
     for (const pluginId of enableOrder) {
-      this.setPluginEnabled(
-        db,
-        branchId,
-        pluginId,
-        true,
-        {
-          ...actor,
-          idempotencyKeyPrefix: `${actor.idempotencyKeyPrefix ?? 'preset'}_${preset}`,
-        },
-        pluginId === 'nexcore.plugin.nexcash' ? { mode: preset } : {},
-      );
+      if (desiredSet.has(pluginId) && this.manifests.has(pluginId)) {
+        this.setPluginEnabled(
+          db,
+          branchId,
+          pluginId,
+          true,
+          {
+            ...actor,
+            idempotencyKeyPrefix: `${actor.idempotencyKeyPrefix ?? 'preset'}_${preset}`,
+          },
+          pluginId === 'nexcore.plugin.nexcash' && def.nexcash_mode
+            ? { mode: def.nexcash_mode }
+            : {},
+        );
+      }
     }
 
-    const enableKitchen = preset === 'fnb' || preset === 'hybrid';
-    this.setPluginEnabled(db, branchId, 'nexcore.plugin.nexkitchen', enableKitchen, {
-      ...actor,
-      idempotencyKeyPrefix: `${actor.idempotencyKeyPrefix ?? 'preset'}_${preset}`,
-    });
+    // 3. Persist active preset independently of nexcash so non-POS verticals (services/contracting/furniture) keep their profile
+    db.prepare(
+      `INSERT OR REPLACE INTO settings (key, branch_id, value_json, updated_at)
+       VALUES (?, ?, ?, ?)`,
+    ).run(
+      `branch_preset:${branchId}`,
+      branchId,
+      JSON.stringify({ preset }),
+      new Date().toISOString(),
+    );
 
     return this.listPlugins(db, branchId);
   }
