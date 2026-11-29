@@ -10,6 +10,7 @@ export interface ModalProps {
   children: ReactNode;
   maxWidth?: string;
   footer?: ReactNode;
+  autoFocusInput?: boolean;
 }
 
 /**
@@ -23,6 +24,7 @@ export function Modal(props: ModalProps): ReactElement | null {
     open: props.open,
     containerRef,
     onClose: props.onClose,
+    autoFocusInput: props.autoFocusInput,
   });
 
   if (!props.open) {
@@ -51,6 +53,7 @@ export function Modal(props: ModalProps): ReactElement | null {
           </div>
           <button
             type="button"
+            data-dialog-close="true"
             onClick={props.onClose}
             aria-label="إغلاق"
             className="rounded-[var(--radius-control)] p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"

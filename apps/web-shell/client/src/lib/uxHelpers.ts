@@ -120,37 +120,121 @@ export function buildHeldCartsStorageKey(branchId: string, userId: string): stri
   return `nexcore.pos.heldCarts.${branchId}.${userId}`;
 }
 
+export interface PosCartTaxPolicyInput {
+  tax_rate_bps: number;
+  service_charge_bps: number;
+  price_includes_tax: boolean | number;
+}
+
 export function computePosCartTotals(params: {
   cart: readonly CartItem[];
   discountPercent: number;
   kitchenMode: boolean;
   orderType: 'takeaway' | 'dine_in' | 'delivery';
+  taxPolicy?: PosCartTaxPolicyInput;
+  itemVatMap?: Readonly<Record<string, number>>;
 }): {
+  grossSubtotalPiasters: number;
   subtotalPiasters: number;
   discountPiasters: number;
   afterDiscountPiasters: number;
   serviceChargeEstimatePiasters: number;
+  taxEstimatePiasters: number;
   netTotalPiasters: number;
 } {
-  const subtotalPiasters = params.cart.reduce(
+  const grossSubtotalPiasters = params.cart.reduce(
     (sum, item) => sum + item.unit_price_piasters * item.quantity,
     0,
   );
+
+  if (!params.taxPolicy) {
+    const discountPiasters =
+      params.discountPercent > 0
+        ? Math.round((grossSubtotalPiasters * Math.min(100, params.discountPercent) * 100) / 10000)
+        : 0;
+    const afterDiscountPiasters = Math.max(0, grossSubtotalPiasters - discountPiasters);
+    const serviceChargeEstimatePiasters =
+      params.kitchenMode && params.orderType === 'dine_in'
+        ? Math.round((afterDiscountPiasters * 1200) / 10000)
+        : 0;
+    const netTotalPiasters = afterDiscountPiasters + serviceChargeEstimatePiasters;
+    return {
+      grossSubtotalPiasters,
+      subtotalPiasters: grossSubtotalPiasters,
+      discountPiasters,
+      afterDiscountPiasters,
+      serviceChargeEstimatePiasters,
+      taxEstimatePiasters: 0,
+      netTotalPiasters,
+    };
+  }
+
+  const priceIncludesTax =
+    params.taxPolicy.price_includes_tax === true || params.taxPolicy.price_includes_tax === 1;
+  const taxRateBps = Math.max(0, params.taxPolicy.tax_rate_bps);
+  const serviceBps =
+    params.kitchenMode && params.orderType === 'dine_in'
+      ? Math.max(0, params.taxPolicy.service_charge_bps)
+      : 0;
+
+  const lineNets = params.cart.map((item) => {
+    const lineTotal = item.unit_price_piasters * item.quantity;
+    const vatApplicable = (params.itemVatMap?.[item.item_id] ?? 1) === 1;
+    if (priceIncludesTax && vatApplicable && taxRateBps > 0) {
+      return {
+        net: Math.round((lineTotal * 10000) / (10000 + taxRateBps)),
+        vatApplicable: true,
+      };
+    }
+    return { net: lineTotal, vatApplicable };
+  });
+
+  const subtotalPiasters = lineNets.reduce((s, l) => s + l.net, 0);
   const discountPiasters =
     params.discountPercent > 0
       ? Math.round((subtotalPiasters * Math.min(100, params.discountPercent) * 100) / 10000)
       : 0;
+
+  let remainingDiscount = Math.min(discountPiasters, subtotalPiasters);
+  let serviceChargeEstimatePiasters = 0;
+  let taxEstimatePiasters = 0;
+
+  for (let idx = 0; idx < lineNets.length; idx += 1) {
+    const ln = lineNets[idx];
+    if (!ln) continue;
+    let lineDisc = 0;
+    if (discountPiasters > 0 && subtotalPiasters > 0) {
+      if (idx === lineNets.length - 1) {
+        lineDisc = remainingDiscount;
+      } else {
+        lineDisc = Math.min(
+          ln.net,
+          remainingDiscount,
+          Math.round((discountPiasters * ln.net) / subtotalPiasters),
+        );
+        remainingDiscount -= lineDisc;
+      }
+    }
+    const netAfterLineDisc = Math.max(0, ln.net - lineDisc);
+    const lineService = serviceBps > 0 ? Math.round((netAfterLineDisc * serviceBps) / 10000) : 0;
+    const taxableBase = netAfterLineDisc + lineService;
+    const lineTax =
+      ln.vatApplicable && taxRateBps > 0 ? Math.round((taxableBase * taxRateBps) / 10000) : 0;
+    serviceChargeEstimatePiasters += lineService;
+    taxEstimatePiasters += lineTax;
+  }
+
   const afterDiscountPiasters = Math.max(0, subtotalPiasters - discountPiasters);
-  const serviceChargeEstimatePiasters =
-    params.kitchenMode && params.orderType === 'dine_in'
-      ? Math.round((afterDiscountPiasters * 1200) / 10000)
-      : 0;
-  const netTotalPiasters = afterDiscountPiasters + serviceChargeEstimatePiasters;
+  const netTotalPiasters =
+    afterDiscountPiasters + serviceChargeEstimatePiasters + taxEstimatePiasters;
+
   return {
+    grossSubtotalPiasters,
     subtotalPiasters,
     discountPiasters,
     afterDiscountPiasters,
     serviceChargeEstimatePiasters,
+    taxEstimatePiasters,
     netTotalPiasters,
   };
 }
@@ -169,6 +253,37 @@ export function getActivePluginDependents(
       p.manifest.id !== pluginId &&
       p.manifest.requires.includes(pluginId),
   );
+}
+
+/**
+ * Pure helper returning all transitively enabled dependents of `pluginId` (deepest first).
+ */
+export function getTransitiveActivePluginDependents(
+  pluginId: string,
+  plugins: readonly PluginRuntimeStatus[],
+): PluginRuntimeStatus[] {
+  const enabled = plugins.filter((p) => p.is_enabled);
+  const result: PluginRuntimeStatus[] = [];
+  const seen = new Set<string>();
+  const visiting = new Set<string>();
+
+  const visit = (targetId: string): void => {
+    if (seen.has(targetId) || visiting.has(targetId)) return;
+    visiting.add(targetId);
+    for (const candidate of enabled) {
+      if (candidate.manifest.id !== targetId && candidate.manifest.requires.includes(targetId)) {
+        visit(candidate.manifest.id);
+        if (!result.some((r) => r.manifest.id === candidate.manifest.id)) {
+          result.push(candidate);
+        }
+      }
+    }
+    visiting.delete(targetId);
+    seen.add(targetId);
+  };
+
+  visit(pluginId);
+  return result;
 }
 
 /**
@@ -209,9 +324,10 @@ export function isRouteEnabledForBootstrap(
   switch (route) {
     case 'launcher':
     case 'plugins':
-    case 'dashboard':
     case 'settings':
       return true;
+    case 'dashboard':
+      return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexpulse');
     case 'pos':
     case 'orders':
     case 'shifts':

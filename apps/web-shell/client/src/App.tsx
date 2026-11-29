@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ROUTE_LABELS_AR,
+  ROUTE_LABELS_EN,
   applyThemeAndDensity,
   buildAppUrl,
+  getRouteLabel,
+  isAwesomeBarShortcut,
   parseAppUrl,
   readDensityPreference,
   readThemePreference,
@@ -16,7 +19,6 @@ import {
   type ThemePreference,
 } from '@nexcore/ui';
 import { AppLayout } from './components/Layout';
-import { DynamicPluginView } from './components/DynamicPluginView';
 import { AwesomeBar, PluginErrorBoundary, ToastStack, type ToastMessage } from './components/UiPrimitives';
 import {
   apiGet,
@@ -26,7 +28,8 @@ import {
   logoutSession,
   setUnauthorizedHandler,
 } from './lib/api';
-import { formatEgp, translateErrorAr } from './lib/format';
+import { formatEgp, translateError } from './lib/format';
+import { useI18n } from './lib/i18n';
 import {
   getEnabledNavRoutes,
   isBootstrapPluginEnabled,
@@ -40,21 +43,11 @@ import type {
   OrderRecord,
   PublicLoginInfo,
 } from './lib/types';
-import { AccountingPage } from './pages/AccountingPage';
-import { CatalogPage } from './pages/CatalogPage';
-import { CustomersPage } from './pages/CustomersPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { KdsPage } from './pages/KdsPage';
+import { clientPluginRegistry } from './plugins/registry';
 import { LauncherPage } from './pages/LauncherPage';
 import { LoginScreen } from './pages/LoginScreen';
-import { OrdersPage } from './pages/OrdersPage';
-import { PilotPage } from './pages/PilotPage';
 import { PluginsStorePage } from './pages/PluginsStorePage';
-import { PosPage } from './pages/PosPage';
-import { PurchasesPage } from './pages/PurchasesPage';
 import { SettingsPage } from './pages/SettingsPage';
-import { ShiftsPage } from './pages/ShiftsPage';
-import { StockPage } from './pages/StockPage';
 
 export type QuickActionKind = 'new_purchase' | 'new_customer' | 'new_journal';
 
@@ -63,9 +56,26 @@ export interface QuickActionTrigger {
   nonce: number;
 }
 
+const SETTINGS_TAB_EN: Record<string, string> = {
+  branches: 'Branches',
+  staff: 'Team',
+  printing: 'Print Templates',
+  plugins: 'Plugins',
+  pilot: 'NexPilot',
+  backups: 'Backups',
+};
+
+const ACCOUNTING_TAB_EN: Record<string, string> = {
+  pnl: 'Profit & Loss',
+  expenses: 'Expenses',
+  trial: 'Trial Balance',
+  journals: 'Journals',
+};
+
 const SETTINGS_TAB_AR: Record<string, string> = {
   branches: 'الفروع والمخازن',
   staff: 'الفريق والصلاحيات',
+  printing: 'الطباعة والقوالب',
   plugins: 'الإضافات',
   pilot: 'NexPilot',
   backups: 'النسخ الاحتياطي',
@@ -98,6 +108,7 @@ function getSystemPrefersDark(): boolean {
 }
 
 export function App(): JSX.Element {
+  const { lang, setLang, tx } = useI18n();
   const [loginInfo, setLoginInfo] = useState<PublicLoginInfo | null>(null);
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null);
   const [activeBranchId, setActiveBranchId] = useState<string>('branch_br1');
@@ -205,7 +216,7 @@ export function App(): JSX.Element {
   useEffect(() => {
     if (typeof window === 'undefined' || !user) return;
     const onKeyDown = (event: KeyboardEvent): void => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      if (isAwesomeBarShortcut(event)) {
         event.preventDefault();
         setAwesomeOpen((prev) => !prev);
       }
@@ -255,10 +266,10 @@ export function App(): JSX.Element {
       setBootError(null);
       return info;
     } catch (err: unknown) {
-      setBootError(translateErrorAr(err instanceof Error ? err.message : String(err)));
+      setBootError(translateError(err instanceof Error ? err.message : String(err), lang));
       return null;
     }
-  }, []);
+  }, [lang]);
 
   const refreshBootstrap = useCallback(
     async (branchIdOverride?: string): Promise<void> => {
@@ -270,12 +281,12 @@ export function App(): JSX.Element {
         setActiveBranchId(data.active_branch_id);
         setBootError(null);
       } catch (err: unknown) {
-        setBootError(translateErrorAr(err instanceof Error ? err.message : String(err)));
+        setBootError(translateError(err instanceof Error ? err.message : String(err), lang));
       } finally {
         setLoadingBoot(false);
       }
     },
-    [activeBranchId],
+    [activeBranchId, lang],
   );
 
   const initializeSession = useCallback(async (): Promise<void> => {
@@ -351,13 +362,15 @@ export function App(): JSX.Element {
   const effectiveBreadcrumbLabel = useMemo(() => {
     if (recordLabel) return recordLabel;
     if (parsedRoute.route === 'settings' && parsedRoute.tab) {
-      return SETTINGS_TAB_AR[parsedRoute.tab] ?? parsedRoute.tab;
+      const map = lang === 'en' ? SETTINGS_TAB_EN : SETTINGS_TAB_AR;
+      return map[parsedRoute.tab] ?? parsedRoute.tab;
     }
     if (parsedRoute.route === 'accounting' && parsedRoute.tab) {
-      return ACCOUNTING_TAB_AR[parsedRoute.tab] ?? parsedRoute.tab;
+      const map = lang === 'en' ? ACCOUNTING_TAB_EN : ACCOUNTING_TAB_AR;
+      return map[parsedRoute.tab] ?? parsedRoute.tab;
     }
     return undefined;
-  }, [recordLabel, parsedRoute]);
+  }, [recordLabel, parsedRoute, lang]);
 
   const awesomeBarItems = useMemo<AwesomeBarItem[]>(() => {
     if (!bootstrap || !user) return [];
@@ -372,9 +385,9 @@ export function App(): JSX.Element {
       items.push({
         id: `route:${r}`,
         category: 'route',
-        title: ROUTE_LABELS_AR[r],
+        title: getRouteLabel(r, lang),
         subtitle: r === 'launcher' ? '/' : `/${r}`,
-        keywords: [r, ROUTE_LABELS_AR[r]],
+        keywords: [r, ROUTE_LABELS_AR[r], ROUTE_LABELS_EN[r]],
         onSelect: () => navigate(r),
       });
     }
@@ -386,10 +399,14 @@ export function App(): JSX.Element {
       items.push({
         id: `route:plugin:${ext.id}`,
         category: 'route',
-        title: `${ext.title_ar} (${ext.brand_name})`,
+        title: lang === 'en' ? ext.brand_name : ext.title_ar,
         subtitle: `/plugin/${ext.id}`,
         keywords: [ext.id, ext.brand_name, ext.title_ar],
-        onSelect: () => navigate({ route: 'plugin', recordId: ext.id }, { recordLabel: ext.title_ar }),
+        onSelect: () =>
+          navigate(
+            { route: 'plugin', recordId: ext.id },
+            { recordLabel: lang === 'en' ? ext.brand_name : ext.title_ar },
+          ),
       });
     }
 
@@ -402,8 +419,8 @@ export function App(): JSX.Element {
       items.push({
         id: 'action:new_purchase',
         category: 'action',
-        title: 'فاتورة شراء جديدة',
-        subtitle: 'إضافة بضاعة للمخزن وترحيل قيد المورد',
+        title: tx('فاتورة شراء جديدة', 'New Purchase Invoice'),
+        subtitle: tx('إضافة بضاعة وترحيل للمورد', 'Record stock and supplier payable'),
         keywords: ['شراء', 'فاتورة', 'مورد', 'purchase'],
         onSelect: () => navigate('purchases', { quickAction: 'new_purchase' }),
       });
@@ -412,8 +429,8 @@ export function App(): JSX.Element {
       items.push({
         id: 'action:new_journal',
         category: 'action',
-        title: 'قيد يدوي جديد',
-        subtitle: 'عرض القيود اليومية والفترات المحاسبية',
+        title: tx('قيد يومية', 'Journal Entries'),
+        subtitle: tx('القيود والفترات المحاسبية', 'Journals and accounting periods'),
         keywords: ['قيد', 'محاسبة', 'journal', 'accounting'],
         onSelect: () => navigate({ route: 'accounting', tab: 'journals' }),
       });
@@ -423,27 +440,38 @@ export function App(): JSX.Element {
       items.push({
         id: 'action:new_customer',
         category: 'action',
-        title: 'عميل جديد',
-        subtitle: 'تسجيل عميل جديد في NexCRM',
+        title: tx('عميل جديد', 'New Customer'),
+        subtitle: tx('إضافة عميل في NexCRM', 'Create customer in NexCRM'),
         keywords: ['عميل', 'ولاء', 'customer', 'crm'],
         onSelect: () => navigate('customers', { quickAction: 'new_customer' }),
       });
     }
 
     items.push({
+      id: 'action:toggle_lang',
+      category: 'action',
+      title: tx('تبديل اللغة إلى English', 'Switch Language to العربية'),
+      subtitle: tx('تغيير لغة الواجهة فقط بدون قلب التخطيط', 'Switch UI language keeping fixed layout'),
+      keywords: ['لغة', 'انجليزي', 'عربي', 'language', 'english', 'arabic'],
+      onSelect: () => setLang(lang === 'ar' ? 'en' : 'ar'),
+    });
+
+    items.push({
       id: 'action:toggle_theme',
       category: 'action',
-      title: 'تبديل الوضع الليلي',
-      subtitle: effectiveTheme === 'dark' ? 'التبديل إلى الوضع الفاتح' : 'التبديل إلى الوضع الداكن',
-      keywords: ['داكن', 'ليلي', 'فاتح', 'theme', 'dark'],
+      title: tx('تبديل المظهر', 'Toggle Theme'),
+      subtitle:
+        effectiveTheme === 'dark' ? tx('الوضع الفاتح', 'Light Mode') : tx('الوضع الداكن', 'Dark Mode'),
+      keywords: ['داكن', 'ليلي', 'فاتح', 'theme', 'dark', 'light'],
       onSelect: () => handleChangeTheme(effectiveTheme === 'dark' ? 'light' : 'dark'),
     });
 
     items.push({
       id: 'action:toggle_density',
       category: 'action',
-      title: 'تبديل الكثافة',
-      subtitle: effectiveDensity === 'cozy' ? 'التبديل إلى المكثّف (32px)' : 'التبديل إلى اللمسي (44px)',
+      title: tx('تبديل الكثافة', 'Toggle Density'),
+      subtitle:
+        effectiveDensity === 'cozy' ? tx('مضغوط', 'Compact') : tx('مريح', 'Cozy'),
       keywords: ['كثافة', 'لمسي', 'density', 'cozy', 'compact'],
       onSelect: () => handleChangeDensity(effectiveDensity === 'cozy' ? 'compact' : 'cozy'),
     });
@@ -482,7 +510,7 @@ export function App(): JSX.Element {
           id: `order:${ord.id}`,
           category: 'order',
           title: ord.order_number,
-          subtitle: `${ord.customer_name ?? 'عميل عابر'} · ${formatEgp(ord.total_piasters)}`,
+          subtitle: `${ord.customer_name ?? tx('عميل عابر', 'Walk-in')} · ${formatEgp(ord.total_piasters, lang)}`,
           keywords: [ord.order_number, ord.customer_name ?? '', ord.customer_phone ?? ''],
           onSelect: () => navigate({ route: 'orders', recordId: ord.id }, { recordLabel: ord.order_number }),
         });
@@ -500,12 +528,15 @@ export function App(): JSX.Element {
     navigate,
     handleChangeTheme,
     handleChangeDensity,
+    lang,
+    setLang,
+    tx,
   ]);
 
   if (loadingInit) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[var(--surface-canvas)] text-sm font-semibold text-[var(--ink-secondary)]">
-        جاري تشغيل منظومة NexCore ERP...
+        {tx('جاري التشغيل...', 'Loading...')}
       </div>
     );
   }
@@ -624,154 +655,6 @@ export function App(): JSX.Element {
             />
           ) : null}
 
-          {route === 'plugin' && isRouteEnabledForBootstrap(bootstrap, 'plugin', parsedRoute.recordId) ? (
-            <DynamicPluginView
-              pluginId={parsedRoute.recordId ?? ''}
-              bootstrap={bootstrap}
-              user={user}
-              onNavigate={(target) => navigate(target)}
-              notify={notify}
-            />
-          ) : null}
-
-          {route === 'dashboard' ? (
-            <DashboardPage
-              bootstrap={bootstrap}
-              user={user}
-              onNavigate={(target) => navigate(target)}
-              onRefresh={() => refreshBootstrap()}
-              onResetComplete={handleResetComplete}
-              notify={notify}
-            />
-          ) : null}
-
-          {route === 'pos' && isRouteEnabledForBootstrap(bootstrap, 'pos') ? (
-            <PosPage
-              bootstrap={bootstrap}
-              user={user}
-              onRefresh={() => refreshBootstrap()}
-              onNavigate={(target) => navigate(target)}
-              notify={notify}
-            />
-          ) : null}
-
-          {route === 'orders' && isRouteEnabledForBootstrap(bootstrap, 'orders') ? (
-            <OrdersPage
-              bootstrap={bootstrap}
-              user={user}
-              selectedRecordId={parsedRoute.recordId}
-              onSelectRecord={(id, label) =>
-                navigate(id ? { route: 'orders', recordId: id } : { route: 'orders' }, {
-                  recordLabel: label,
-                })
-              }
-              onNavigate={(target) => navigate(target)}
-              onRefresh={() => refreshBootstrap()}
-              notify={notify}
-            />
-          ) : null}
-
-          {route === 'shifts' && isRouteEnabledForBootstrap(bootstrap, 'shifts') ? (
-            <ShiftsPage
-              bootstrap={bootstrap}
-              user={user}
-              onRefresh={() => refreshBootstrap()}
-              notify={notify}
-            />
-          ) : null}
-
-          {route === 'kds' && isRouteEnabledForBootstrap(bootstrap, 'kds') ? (
-            <KdsPage
-              bootstrap={bootstrap}
-              user={user}
-              onRefresh={() => refreshBootstrap()}
-              notify={notify}
-            />
-          ) : null}
-
-          {route === 'catalog' && isRouteEnabledForBootstrap(bootstrap, 'catalog') ? (
-            <CatalogPage
-              bootstrap={bootstrap}
-              user={user}
-              onRefresh={() => refreshBootstrap()}
-              notify={notify}
-            />
-          ) : null}
-
-          {route === 'stock' && isRouteEnabledForBootstrap(bootstrap, 'stock') ? (
-            <StockPage
-              bootstrap={bootstrap}
-              user={user}
-              selectedRecordId={parsedRoute.recordId}
-              onSelectRecord={(id, label) =>
-                navigate(id ? { route: 'stock', recordId: id } : { route: 'stock' }, {
-                  recordLabel: label,
-                })
-              }
-              onRefresh={() => refreshBootstrap()}
-              onNavigate={(target) => navigate(target)}
-              notify={notify}
-            />
-          ) : null}
-
-          {route === 'purchases' && isRouteEnabledForBootstrap(bootstrap, 'purchases') ? (
-            <PurchasesPage
-              bootstrap={bootstrap}
-              user={user}
-              selectedRecordId={parsedRoute.recordId}
-              quickAction={quickAction?.kind === 'new_purchase' ? quickAction.nonce : undefined}
-              onSelectRecord={(id, label) =>
-                navigate(id ? { route: 'purchases', recordId: id } : { route: 'purchases' }, {
-                  recordLabel: label,
-                })
-              }
-              onNavigate={(target) => navigate(target)}
-              onRefresh={() => refreshBootstrap()}
-              notify={notify}
-            />
-          ) : null}
-
-          {route === 'customers' && isRouteEnabledForBootstrap(bootstrap, 'customers') ? (
-            <CustomersPage
-              bootstrap={bootstrap}
-              user={user}
-              selectedRecordId={parsedRoute.recordId}
-              quickAction={quickAction?.kind === 'new_customer' ? quickAction.nonce : undefined}
-              onSelectRecord={(id, label) =>
-                navigate(id ? { route: 'customers', recordId: id } : { route: 'customers' }, {
-                  recordLabel: label,
-                })
-              }
-              onNavigate={(target) => navigate(target)}
-              onRefresh={() => refreshBootstrap()}
-              notify={notify}
-            />
-          ) : null}
-
-          {route === 'accounting' && isRouteEnabledForBootstrap(bootstrap, 'accounting') ? (
-            <AccountingPage
-              bootstrap={bootstrap}
-              user={user}
-              activeTab={parsedRoute.tab}
-              onTabChange={(tab) => navigate({ route: 'accounting', tab })}
-              onNavigate={(target) => navigate(target)}
-              onRefresh={() => refreshBootstrap()}
-              notify={notify}
-            />
-          ) : null}
-
-          {route === 'pilot' && isRouteEnabledForBootstrap(bootstrap, 'pilot') ? (
-            <PilotPage
-              bootstrap={bootstrap}
-              user={user}
-              activeTab={parsedRoute.tab}
-              onTabChange={(tab) => navigate({ route: 'pilot', tab })}
-              onNavigate={(target) => navigate(target)}
-              onRefresh={() => refreshBootstrap()}
-              notify={notify}
-            />
-          ) : null}
-
           {route === 'settings' ? (
             <SettingsPage
               bootstrap={bootstrap}
@@ -784,6 +667,62 @@ export function App(): JSX.Element {
               notify={notify}
             />
           ) : null}
+
+          {(() => {
+            if (route === 'launcher' || route === 'plugins' || route === 'settings') {
+              return null;
+            }
+            if (!isRouteEnabledForBootstrap(bootstrap, route, parsedRoute.recordId)) {
+              return null;
+            }
+            const resolved = clientPluginRegistry.resolveRouteComponent(route);
+            if (!resolved) {
+              return null;
+            }
+            const LazyPluginPage = resolved.component;
+            const sharedProps: Record<string, unknown> = {
+              bootstrap,
+              user,
+              onNavigate: (target: NavRoute | ParsedAppRoute) => navigate(target),
+              onRefresh: () => refreshBootstrap(),
+              notify,
+            };
+            if (route === 'plugin') {
+              sharedProps['pluginId'] = parsedRoute.recordId ?? '';
+            }
+            if (route === 'dashboard') {
+              sharedProps['onResetComplete'] = handleResetComplete;
+            }
+            if (route === 'orders' || route === 'stock' || route === 'purchases' || route === 'customers') {
+              sharedProps['selectedRecordId'] = parsedRoute.recordId;
+              sharedProps['onSelectRecord'] = (id?: string, label?: string) =>
+                navigate(id ? { route, recordId: id } : { route }, { recordLabel: label });
+            }
+            if (route === 'purchases') {
+              sharedProps['quickAction'] =
+                quickAction?.kind === 'new_purchase' ? quickAction.nonce : undefined;
+            }
+            if (route === 'customers') {
+              sharedProps['quickAction'] =
+                quickAction?.kind === 'new_customer' ? quickAction.nonce : undefined;
+            }
+            if (route === 'accounting' || route === 'pilot') {
+              sharedProps['activeTab'] = parsedRoute.tab;
+              sharedProps['onTabChange'] = (tab: string) => navigate({ route, tab });
+            }
+
+            return (
+              <Suspense
+                fallback={
+                  <div className="flex min-h-[240px] items-center justify-center text-xs font-semibold text-[var(--ink-muted)]">
+                    {tx('جاري التحميل...', 'Loading...')}
+                  </div>
+                }
+              >
+                <LazyPluginPage {...sharedProps} />
+              </Suspense>
+            );
+          })()}
         </PluginErrorBoundary>
       </AppLayout>
 
@@ -791,6 +730,7 @@ export function App(): JSX.Element {
         open={awesomeOpen}
         onClose={() => setAwesomeOpen(false)}
         items={awesomeBarItems}
+        lang={lang}
         onSelect={() => {
           // Item-level onSelect executes the target action cleanly.
         }}

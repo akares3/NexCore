@@ -312,7 +312,7 @@ function DynamicPluginInner(props: {
                 key={kpi.key}
                 label={kpi.title_ar}
                 value={displayVal}
-                icon={<Sparkles className="h-5 w-5 text-indigo-500" />}
+                icon={<Sparkles className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />}
                 tone="neutral"
               />
             );
@@ -325,7 +325,7 @@ function DynamicPluginInner(props: {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
             <h4 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Boxes className="h-5 w-5 text-indigo-600" />
+              <Boxes className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />
               <span>جدول السجلات المعزول ({plugin.ui_schema?.primary_table_name ?? 'store.json'})</span>
             </h4>
             <p className="text-xs text-slate-500 dark:text-slate-400">

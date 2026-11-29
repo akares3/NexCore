@@ -1638,3 +1638,129 @@ export const posShiftResolveDiscrepancyAction = defineAction<
     };
   },
 });
+
+export interface ShiftListInput {
+  branch_id?: string;
+  status?: 'open' | 'closed' | 'all';
+  limit: number;
+  offset: number;
+}
+
+export interface ShiftListOutput {
+  total_count: number;
+  limit: number;
+  offset: number;
+  open_shift: Record<string, unknown> | null;
+  shifts: Array<Record<string, unknown>>;
+}
+
+export const posShiftListAction = defineAction<ShiftListInput, ShiftListOutput>({
+  name: 'pos.shift.list',
+  module: 'pos',
+  permissionCode: 'pos.order.read',
+  additionalPermissionCodes: ['accounting.reports.read'],
+  description:
+    'Lists branch-scoped POS shifts and active open shift status while strictly preserving Blind Shift Close privacy.',
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'shifts',
+  validate(raw) {
+    const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'pos.shift.list');
+    const rawStatus = optionalString(obj, 'status') ?? 'all';
+    if (rawStatus !== 'all' && rawStatus !== 'open' && rawStatus !== 'closed') {
+      throw new Error('pos.shift.list.status must be all, open, or closed');
+    }
+    const rawLimit = optionalInt(obj, 'limit') ?? 30;
+    const rawOffset = optionalInt(obj, 'offset') ?? 0;
+    return {
+      branch_id: optionalString(obj, 'branch_id'),
+      status: rawStatus,
+      limit: Math.max(1, Math.min(200, rawLimit)),
+      offset: Math.max(0, rawOffset),
+    };
+  },
+  getEntityId: (input) => input.branch_id ?? 'shifts_list',
+  handler(ctx, input) {
+    let isCashierActor = false;
+    if (ctx.actorType === 'user' && ctx.actorId) {
+      const roleRow = ctx.db
+        .prepare(
+          `SELECT r.code AS role_code
+           FROM users u
+           JOIN roles r ON r.id = u.role_id
+           WHERE u.id = ?`,
+        )
+        .get(ctx.actorId) as { role_code: string } | undefined;
+      isCashierActor = roleRow?.role_code === 'cashier';
+    }
+
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (input.branch_id) {
+      clauses.push('s.branch_id = ?');
+      params.push(input.branch_id);
+    }
+    if (input.status === 'open') {
+      clauses.push("s.status = 'open'");
+    } else if (input.status === 'closed') {
+      clauses.push("s.status <> 'open'");
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const countRow = ctx.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM shifts s ${whereSql}`)
+      .get(...params) as { cnt: number } | undefined;
+    const totalCount = Number(countRow?.cnt ?? 0);
+
+    const rawShifts = ctx.db
+      .prepare(
+        `SELECT s.id, s.branch_id, s.device_id, s.cashier_user_id, u.name AS cashier_name,
+                s.status, s.opened_at, s.closed_at, s.opening_float_piasters,
+                s.counted_cash_piasters, s.counted_card_piasters,
+                s.counted_wallet_piasters, s.counted_instapay_piasters,
+                s.expected_cash_piasters, s.expected_card_piasters,
+                s.expected_wallet_piasters, s.expected_instapay_piasters,
+                s.variance_cash_piasters, s.variance_card_piasters,
+                s.variance_wallet_piasters, s.variance_instapay_piasters,
+                s.discrepancy_resolution,
+                (SELECT COUNT(*) FROM orders o WHERE o.shift_id = s.id AND o.status = 'completed') AS orders_count,
+                (SELECT COALESCE(SUM(o.total_piasters), 0) FROM orders o WHERE o.shift_id = s.id AND o.status = 'completed') AS sales_total_piasters
+         FROM shifts s
+         JOIN users u ON u.id = s.cashier_user_id
+         ${whereSql}
+         ORDER BY s.opened_at DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, input.limit, input.offset) as unknown as Array<Record<string, unknown>>;
+
+    const maskShift = (s: Record<string, unknown>): Record<string, unknown> => {
+      if (s['status'] === 'open' || isCashierActor) {
+        return {
+          ...s,
+          expected_cash_piasters: null,
+          expected_card_piasters: null,
+          expected_wallet_piasters: null,
+          expected_instapay_piasters: null,
+          variance_cash_piasters: null,
+          variance_card_piasters: null,
+          variance_wallet_piasters: null,
+          variance_instapay_piasters: null,
+          sales_total_piasters: null,
+        };
+      }
+      return s;
+    };
+
+    const shifts = rawShifts.map(maskShift);
+    const openShiftRow = shifts.find((s) => s['status'] === 'open') ?? null;
+
+    return {
+      total_count: totalCount,
+      limit: input.limit,
+      offset: input.offset,
+      open_shift: openShiftRow,
+      shifts,
+    };
+  },
+});

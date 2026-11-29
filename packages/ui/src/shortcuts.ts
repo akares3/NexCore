@@ -16,6 +16,21 @@ export interface HeldCartEntry<T = unknown> {
 }
 
 /**
+ * Detects Ctrl+K / Cmd+K across both English and Arabic (physical `KeyK`) keyboard layouts.
+ */
+export function isAwesomeBarShortcut(event: {
+  ctrlKey: boolean;
+  metaKey: boolean;
+  code?: string;
+  key: string;
+}): boolean {
+  if (!event.ctrlKey && !event.metaKey) {
+    return false;
+  }
+  return event.code === 'KeyK' || event.key.toLowerCase() === 'k';
+}
+
+/**
  * Maps POS keyboard shortcuts (F2, F4, F9, Escape) to deterministic actions.
  */
 export function matchPosShortcut(key: string): PosShortcutAction | null {

@@ -218,6 +218,7 @@ export interface SupabaseHttpTransportConfig {
   baseUrl: string;
   apiKey: string;
   tableName?: string;
+  branchId?: string;
   nowIso?: () => string;
   fetchImpl?: (
     input: string,
@@ -259,6 +260,14 @@ export interface OwnerBranchSummary {
   expected_card_total_piasters: number;
   expected_wallet_total_piasters: number;
   expected_instapay_total_piasters: number;
+  open_shift_expected_cash_piasters: number;
+  total_sales_piasters: number;
+  cash_sales_piasters: number;
+  card_sales_piasters: number;
+  wallet_sales_piasters: number;
+  instapay_sales_piasters: number;
+  total_tax_piasters: number;
+  total_discount_piasters: number;
   gl_vat_output_net_piasters: number;
   gl_vat_input_net_piasters: number;
   gl_net_vat_payable_piasters: number;

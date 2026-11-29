@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { defineAction } from '@nexcore/core';
-import { postBalancedInventoryJournalEntry } from './gl-helper.js';
+import { assertInventoryPeriodOpen, postBalancedInventoryJournalEntry } from './gl-helper.js';
 
 function asRecord(raw: unknown, actionName: string): Record<string, unknown> {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -100,6 +100,8 @@ export interface StockTransferRecord {
   dispatched_at: string;
   received_by: string | null;
   received_at: string | null;
+  dispatch_journal_entry_id?: string | null;
+  receive_journal_entry_id?: string | null;
   shortage_journal_entry_id?: string | null;
 }
 
@@ -118,6 +120,7 @@ export interface TransferDispatchOutput {
   to_warehouse_id: string;
   total_units_dispatched: number;
   movement_ids: string[];
+  dispatch_journal_entry_id: string | null;
 }
 
 export interface TransferConfirmReceiveInput {
@@ -133,10 +136,13 @@ export interface TransferConfirmReceiveOutput {
   total_units_received: number;
   total_shortage_units: number;
   movement_ids: string[];
+  receive_journal_entry_id: string | null;
   shortage_journal_entry_id: string | null;
 }
 
 export interface BranchMatrixInput {
+  branch_id?: string;
+  warehouse_id?: string;
   search?: string;
   category_id?: string;
   low_stock_only?: boolean;
@@ -173,6 +179,7 @@ export interface BranchMatrixItemRow {
   total_on_hand_base_units: number;
   total_in_transit_base_units: number;
   is_low_stock: boolean;
+  low_stock_warehouse_ids: string[];
   by_warehouse: ItemWarehouseStockCell[];
 }
 
@@ -268,6 +275,9 @@ export const inventoryTransferDispatchAction = defineAction<
 
     const fromWh = getWarehouseOrThrow(ctx.db, input.from_warehouse_id);
     const toWh = getWarehouseOrThrow(ctx.db, input.to_warehouse_id);
+    const todayDate = new Date().toISOString().slice(0, 10);
+    assertInventoryPeriodOpen(ctx.db, fromWh.branch_id, todayDate);
+    assertInventoryPeriodOpen(ctx.db, toWh.branch_id, todayDate);
 
     const transferId = input.transfer_id ?? `trf_${crypto.randomUUID()}`;
     const existing = ctx.db
@@ -282,6 +292,7 @@ export const inventoryTransferDispatchAction = defineAction<
     const lines: TransferLineRecord[] = [];
     const seenDispatchItems = new Set<string>();
     let totalDispatched = 0;
+    let totalDispatchedCostPiasters = 0;
 
     for (let i = 0; i < input.items.length; i += 1) {
       const lineInput = input.items[i];
@@ -344,6 +355,7 @@ export const inventoryTransferDispatchAction = defineAction<
 
       movementIds.push(movId);
       totalDispatched += lineInput.quantity_base_units;
+      totalDispatchedCostPiasters += costPiasters;
       lines.push({
         item_id: item.id,
         dispatched_quantity_base_units: lineInput.quantity_base_units,
@@ -351,6 +363,38 @@ export const inventoryTransferDispatchAction = defineAction<
         shortage_quantity_base_units: 0,
         unit_cost_milli_piasters: item.avg_cost_milli_piasters,
       });
+    }
+
+    let dispatchJournalEntryId: string | null = null;
+    if (fromWh.branch_id !== toWh.branch_id && totalDispatchedCostPiasters > 0) {
+      const dispatchJe = postBalancedInventoryJournalEntry(ctx.db, {
+        branchId: fromWh.branch_id,
+        entryDate: todayDate,
+        description: `صرف تحويل مخزني بين الفروع ${transferId}`,
+        referenceType: 'stock_transfer',
+        referenceId: transferId,
+        idempotencyKey: ctx.dryRun
+          ? `dry_trf_disp_${ctx.idempotencyKey}`
+          : `trf_disp_gl:${transferId}`,
+        createdBy: ctx.actorId,
+        lines: [
+          {
+            system_role: 'owner_capital',
+            subledger_entity_type: null,
+            subledger_entity_id: toWh.branch_id,
+            debit_piasters: totalDispatchedCostPiasters,
+            credit_piasters: 0,
+            memo: `تسوية جاري التحويل لفرع ${toWh.branch_id} (${transferId})`,
+          },
+          {
+            system_role: 'inventory_asset',
+            debit_piasters: 0,
+            credit_piasters: totalDispatchedCostPiasters,
+            memo: `صرف مخزون تحويل ${transferId}`,
+          },
+        ],
+      });
+      dispatchJournalEntryId = dispatchJe.journal_entry_id;
     }
 
     const record: StockTransferRecord = {
@@ -367,6 +411,9 @@ export const inventoryTransferDispatchAction = defineAction<
       dispatched_at: nowIso,
       received_by: null,
       received_at: null,
+      dispatch_journal_entry_id: dispatchJournalEntryId,
+      receive_journal_entry_id: null,
+      shortage_journal_entry_id: null,
     };
 
     ctx.db
@@ -383,6 +430,7 @@ export const inventoryTransferDispatchAction = defineAction<
       to_warehouse_id: toWh.id,
       total_units_dispatched: totalDispatched,
       movement_ids: movementIds,
+      dispatch_journal_entry_id: dispatchJournalEntryId,
     };
   },
 });
@@ -468,10 +516,14 @@ export const inventoryTransferConfirmReceiveAction = defineAction<
     }
 
     const nowIso = new Date().toISOString();
+    const entryDate = nowIso.slice(0, 10);
+    assertInventoryPeriodOpen(ctx.db, transfer.to_branch_id, entryDate);
+    assertInventoryPeriodOpen(ctx.db, transfer.from_branch_id, entryDate);
     const movementIds: string[] = [];
     let totalReceived = 0;
     let totalShortage = 0;
-    let totalShortageCostMilli = 0;
+    let totalDispatchedCostPiasters = 0;
+    let totalReceivedCostPiasters = 0;
 
     const updatedItems: TransferLineRecord[] = transfer.items.map((line, idx) => {
       const receivedQty = receivedMap.has(line.item_id)
@@ -487,7 +539,10 @@ export const inventoryTransferConfirmReceiveAction = defineAction<
       const shortageQty = line.dispatched_quantity_base_units - receivedQty;
       totalReceived += receivedQty;
       totalShortage += shortageQty;
-      totalShortageCostMilli += shortageQty * line.unit_cost_milli_piasters;
+      totalDispatchedCostPiasters += Math.max(
+        0,
+        Math.round((line.unit_cost_milli_piasters * line.dispatched_quantity_base_units) / 1000),
+      );
 
       if (receivedQty > 0) {
         const movId = `mov_${crypto.randomUUID()}`;
@@ -495,6 +550,7 @@ export const inventoryTransferConfirmReceiveAction = defineAction<
           0,
           Math.round((line.unit_cost_milli_piasters * receivedQty) / 1000),
         );
+        totalReceivedCostPiasters += costPiasters;
         const movIdemKey = ctx.dryRun
           ? `dry_${ctx.idempotencyKey}_in_${idx}`
           : `trf_in:${transfer.transfer_id}:${line.item_id}:${idx}`;
@@ -531,13 +587,46 @@ export const inventoryTransferConfirmReceiveAction = defineAction<
       };
     });
 
-    const shortageCostPiasters = Math.round(totalShortageCostMilli / 1000);
+    const destWh = getWarehouseOrThrow(ctx.db, transfer.to_warehouse_id);
+    let receiveJournalEntryId: string | null = null;
+    if (transfer.from_branch_id !== transfer.to_branch_id && totalDispatchedCostPiasters > 0) {
+      const recvJe = postBalancedInventoryJournalEntry(ctx.db, {
+        branchId: destWh.branch_id,
+        entryDate,
+        description: `استلام تحويل مخزني بين الفروع ${transfer.transfer_id}`,
+        referenceType: 'stock_transfer',
+        referenceId: transfer.transfer_id,
+        idempotencyKey: ctx.dryRun
+          ? `dry_trf_recv_${ctx.idempotencyKey}`
+          : `trf_recv_gl:${transfer.transfer_id}`,
+        createdBy: ctx.actorId,
+        lines: [
+          {
+            system_role: 'inventory_asset',
+            debit_piasters: totalDispatchedCostPiasters,
+            credit_piasters: 0,
+            memo: `استلام مخزون تحويل ${transfer.transfer_id}`,
+          },
+          {
+            system_role: 'owner_capital',
+            subledger_entity_type: null,
+            subledger_entity_id: transfer.from_branch_id,
+            debit_piasters: 0,
+            credit_piasters: totalDispatchedCostPiasters,
+            memo: `تسوية جاري التحويل من فرع ${transfer.from_branch_id} (${transfer.transfer_id})`,
+          },
+        ],
+      });
+      receiveJournalEntryId = recvJe.journal_entry_id;
+    }
+
+    const shortageCostPiasters =
+      totalShortage > 0 ? Math.max(0, totalDispatchedCostPiasters - totalReceivedCostPiasters) : 0;
     let shortageJournalEntryId: string | null = null;
     if (shortageCostPiasters > 0) {
-      const destWh = getWarehouseOrThrow(ctx.db, transfer.to_warehouse_id);
       const je = postBalancedInventoryJournalEntry(ctx.db, {
         branchId: destWh.branch_id,
-        entryDate: nowIso.slice(0, 10),
+        entryDate,
         description: `عجز تحويل مخزني ${transfer.transfer_id}`,
         referenceType: 'stock_transfer',
         referenceId: transfer.transfer_id,
@@ -573,6 +662,7 @@ export const inventoryTransferConfirmReceiveAction = defineAction<
       receive_notes: input.notes ?? null,
       received_by: ctx.actorId,
       received_at: nowIso,
+      receive_journal_entry_id: receiveJournalEntryId,
       shortage_journal_entry_id: shortageJournalEntryId,
     };
 
@@ -592,6 +682,7 @@ export const inventoryTransferConfirmReceiveAction = defineAction<
       total_units_received: totalReceived,
       total_shortage_units: totalShortage,
       movement_ids: movementIds,
+      receive_journal_entry_id: receiveJournalEntryId,
       shortage_journal_entry_id: shortageJournalEntryId,
     };
   },
@@ -613,22 +704,34 @@ export const inventoryStockBranchMatrixAction = defineAction<
   validate(raw) {
     const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'inventory.stock.branchMatrix');
     return {
+      branch_id: optionalString(obj, 'branch_id'),
+      warehouse_id: optionalString(obj, 'warehouse_id'),
       search: optionalString(obj, 'search'),
       category_id: optionalString(obj, 'category_id'),
       low_stock_only: optionalBool(obj, 'low_stock_only'),
     };
   },
   handler(ctx, input) {
+    const whClauses: string[] = ['w.is_active = 1'];
+    const whParams: string[] = [];
+    if (input.branch_id) {
+      whClauses.push('w.branch_id = ?');
+      whParams.push(input.branch_id);
+    }
+    if (input.warehouse_id) {
+      whClauses.push('w.id = ?');
+      whParams.push(input.warehouse_id);
+    }
     const warehousesRaw = ctx.db
       .prepare(
         `SELECT w.id, w.branch_id, w.name, b.name AS branch_name,
                 w.is_default_prep_warehouse, w.is_active
          FROM warehouses w
          JOIN branches b ON b.id = w.branch_id
-         WHERE w.is_active = 1
+         WHERE ${whClauses.join(' AND ')}
          ORDER BY b.name ASC, w.name ASC`,
       )
-      .all() as unknown as WarehouseRow[];
+      .all(...whParams) as unknown as WarehouseRow[];
 
     const warehouses: WarehouseDescriptor[] = warehousesRaw.map((w) => ({
       warehouse_id: w.id,
@@ -637,6 +740,7 @@ export const inventoryStockBranchMatrixAction = defineAction<
       branch_name: w.branch_name,
       is_default_prep_warehouse: w.is_default_prep_warehouse === 1,
     }));
+    const visibleWarehouseIds = new Set(warehouses.map((w) => w.warehouse_id));
 
     const itemsRaw = ctx.db
       .prepare(
@@ -650,21 +754,41 @@ export const inventoryStockBranchMatrixAction = defineAction<
 
     const balanceRows = ctx.db
       .prepare(
-        `SELECT warehouse_id, item_id, COALESCE(SUM(quantity_delta_base_units), 0) AS qty
+        `SELECT warehouse_id, item_id,
+                COUNT(*) AS mov_cnt,
+                COALESCE(SUM(quantity_delta_base_units), 0) AS qty
          FROM stock_movements
          GROUP BY warehouse_id, item_id`,
       )
-      .all() as unknown as Array<{ warehouse_id: string; item_id: string; qty: number }>;
+      .all() as unknown as Array<{
+      warehouse_id: string;
+      item_id: string;
+      mov_cnt: number;
+      qty: number;
+    }>;
 
     const onHandByKey = new Map<string, number>();
+    const hasHistoryByKey = new Map<string, boolean>();
     for (const row of balanceRows) {
-      onHandByKey.set(`${row.warehouse_id}::${row.item_id}`, Number(row.qty));
+      const key = `${row.warehouse_id}::${row.item_id}`;
+      onHandByKey.set(key, Number(row.qty));
+      hasHistoryByKey.set(key, Number(row.mov_cnt) > 0);
     }
 
     const transfers = loadAllTransfers(ctx.db);
-    const inTransitTransfers = transfers.filter((t) => t.status === 'in_transit');
+    const inTransitTransfers = transfers.filter((t) => {
+      if (t.status !== 'in_transit') return false;
+      if (!input.branch_id && !input.warehouse_id) return true;
+      return (
+        visibleWarehouseIds.has(t.to_warehouse_id) ||
+        visibleWarehouseIds.has(t.from_warehouse_id)
+      );
+    });
     const inTransitByDestKey = new Map<string, number>();
     for (const trf of inTransitTransfers) {
+      if (!visibleWarehouseIds.has(trf.to_warehouse_id)) {
+        continue;
+      }
       for (const line of trf.items) {
         const key = `${trf.to_warehouse_id}::${line.item_id}`;
         inTransitByDestKey.set(
@@ -693,17 +817,24 @@ export const inventoryStockBranchMatrixAction = defineAction<
 
       let totalOnHand = 0;
       let totalInTransit = 0;
-      let anyWarehouseLow = false;
+      const lowStockWarehouseIds: string[] = [];
 
+      // Evaluate low stock strictly per warehouse that actually stocks this item
+      // so unstocked warehouses (0 historical movements) never emit false alarms,
+      // and totals across branches are never mixed with per-warehouse alerts.
       const byWarehouse: ItemWarehouseStockCell[] = warehouses.map((wh) => {
         const key = `${wh.warehouse_id}::${item.id}`;
         const onHand = onHandByKey.get(key) ?? 0;
+        const hasHistory = hasHistoryByKey.get(key) === true;
         const inTransitIn = inTransitByDestKey.get(key) ?? 0;
         totalOnHand += onHand;
         totalInTransit += inTransitIn;
-        const cellLow = item.reorder_level_base_units > 0 && onHand <= item.reorder_level_base_units;
+        const cellLow =
+          item.reorder_level_base_units > 0 &&
+          hasHistory &&
+          onHand <= item.reorder_level_base_units;
         if (cellLow) {
-          anyWarehouseLow = true;
+          lowStockWarehouseIds.push(wh.warehouse_id);
         }
         return {
           warehouse_id: wh.warehouse_id,
@@ -716,9 +847,7 @@ export const inventoryStockBranchMatrixAction = defineAction<
         };
       });
 
-      const itemLow =
-        item.reorder_level_base_units > 0 &&
-        (anyWarehouseLow || totalOnHand <= item.reorder_level_base_units);
+      const itemLow = lowStockWarehouseIds.length > 0;
       if (itemLow) {
         lowStockCount += 1;
       }
@@ -740,6 +869,7 @@ export const inventoryStockBranchMatrixAction = defineAction<
         total_on_hand_base_units: totalOnHand,
         total_in_transit_base_units: totalInTransit,
         is_low_stock: itemLow,
+        low_stock_warehouse_ids: lowStockWarehouseIds,
         by_warehouse: byWarehouse,
       });
     }
@@ -750,5 +880,61 @@ export const inventoryStockBranchMatrixAction = defineAction<
       low_stock_item_count: lowStockCount,
       in_transit_transfers_count: inTransitTransfers.length,
     };
+  },
+});
+
+export interface TransferListInput {
+  branch_id?: string;
+  limit: number;
+}
+
+export interface TransferListOutput {
+  transfers: StockTransferRecord[];
+}
+
+export const inventoryTransferListAction = defineAction<TransferListInput, TransferListOutput>({
+  name: 'inventory.transfer.list',
+  module: 'inventory',
+  permissionCode: 'inventory.stock.read',
+  description:
+    'Lists inter-branch/inter-warehouse stock transfers optionally scoped to a branch.',
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'stock_transfer',
+  validate(raw) {
+    const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'inventory.transfer.list');
+    const rawLimit = typeof obj['limit'] === 'number' ? Math.trunc(obj['limit']) : 100;
+    return {
+      branch_id: optionalString(obj, 'branch_id'),
+      limit: Math.max(1, Math.min(500, Number.isFinite(rawLimit) ? rawLimit : 100)),
+    };
+  },
+  getEntityId: (input) => input.branch_id ?? 'transfers_list',
+  handler(ctx, input) {
+    const rows = ctx.db
+      .prepare(
+        "SELECT branch_id, value_json FROM settings WHERE key LIKE 'stock_transfer:%' ORDER BY updated_at DESC",
+      )
+      .all() as unknown as Array<{ branch_id: string; value_json: string }>;
+
+    const transfers: StockTransferRecord[] = [];
+    for (const row of rows) {
+      const parsed = JSON.parse(row.value_json) as StockTransferRecord;
+      if (
+        input.branch_id &&
+        parsed.from_branch_id !== input.branch_id &&
+        parsed.to_branch_id !== input.branch_id &&
+        row.branch_id !== input.branch_id
+      ) {
+        continue;
+      }
+      transfers.push(parsed);
+      if (transfers.length >= input.limit) {
+        break;
+      }
+    }
+
+    return { transfers };
   },
 });

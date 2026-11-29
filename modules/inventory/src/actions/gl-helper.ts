@@ -50,6 +50,31 @@ function parseIsoYearMonth(entryDate: string): { year: number; month: number; da
 }
 
 /**
+ * Verifies that the monthly accounting period for (branchId, entryDate) is not closed.
+ * Prevents inserting or reversing stock movements into a closed accounting period.
+ */
+export function assertInventoryPeriodOpen(
+  db: DatabaseSync,
+  branchId: string,
+  entryDate: string,
+): void {
+  const { year, month } = parseIsoYearMonth(entryDate);
+  const existing = db
+    .prepare(
+      `SELECT id, status
+       FROM accounting_periods
+       WHERE branch_id = ? AND year = ? AND month = ?`,
+    )
+    .get(branchId, year, month) as unknown as { id: string; status: 'open' | 'closed' } | undefined;
+
+  if (existing && existing.status === 'closed') {
+    throw new Error(
+      `CLOSED_ACCOUNTING_PERIOD: cannot record or reverse stock movement in closed accounting period ${year}-${String(month).padStart(2, '0')} (${existing.id})`,
+    );
+  }
+}
+
+/**
  * Resolves the monthly accounting_periods row for (branchId, year, month), creating an 'open' row
  * if missing. Preserves any existing 'closed' row so trg_journal_entries_closed_period rejects posts.
  */

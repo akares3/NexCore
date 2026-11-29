@@ -675,14 +675,19 @@ export class InMemoryCloudSyncTransport implements CloudSyncTransport {
 export class SupabaseHttpCloudSyncTransport implements CloudSyncTransport {
   private readonly endpointUrl: string;
   private readonly apiKey: string;
+  private readonly branchId?: string;
   private readonly nowIso: () => string;
   private readonly fetchImpl: NonNullable<SupabaseHttpTransportConfig['fetchImpl']>;
 
   public constructor(config: SupabaseHttpTransportConfig) {
     const trimmedBase = config.baseUrl.replace(/\/+$/, '');
     const tableName = config.tableName ?? 'sync_events';
-    this.endpointUrl = `${trimmedBase}/rest/v1/${encodeURIComponent(tableName)}?on_conflict=idempotency_key`;
+    const branchQuery = config.branchId
+      ? `&branch_id=eq.${encodeURIComponent(config.branchId)}`
+      : '';
+    this.endpointUrl = `${trimmedBase}/rest/v1/${encodeURIComponent(tableName)}?on_conflict=idempotency_key${branchQuery}`;
     this.apiKey = config.apiKey;
+    this.branchId = config.branchId;
     this.nowIso = config.nowIso ?? (() => new Date().toISOString());
     this.fetchImpl =
       config.fetchImpl ??
@@ -696,18 +701,34 @@ export class SupabaseHttpCloudSyncTransport implements CloudSyncTransport {
 
   public async pushRecord(record: CloudSyncRecordInput): Promise<CloudPushResult> {
     const syncedAt = this.nowIso();
+    let payloadBranchId: string | undefined = this.branchId;
+    if (!payloadBranchId) {
+      try {
+        const parsed = JSON.parse(record.payload_json) as { branch_id?: unknown };
+        if (typeof parsed.branch_id === 'string' && parsed.branch_id.trim().length > 0) {
+          payloadBranchId = parsed.branch_id.trim();
+        }
+      } catch {
+        // leave undefined when payload is not JSON object
+      }
+    }
+    const headers: Record<string, string> = {
+      apikey: this.apiKey,
+      Authorization: `Bearer ${this.apiKey}`,
+      'Content-Type': 'application/json',
+      Prefer: 'resolution=ignore-duplicates,return=representation',
+    };
+    if (payloadBranchId) {
+      headers['x-nexcore-branch'] = payloadBranchId;
+    }
     const response = await this.fetchImpl(this.endpointUrl, {
       method: 'POST',
-      headers: {
-        apikey: this.apiKey,
-        Authorization: `Bearer ${this.apiKey}`,
-        'Content-Type': 'application/json',
-        Prefer: 'resolution=ignore-duplicates,return=representation',
-      },
+      headers,
       body: JSON.stringify({
         idempotency_key: record.idempotency_key,
         outbox_id: record.outbox_id,
         device_id: record.device_id,
+        ...(payloadBranchId ? { branch_id: payloadBranchId } : {}),
         action_name: record.action_name,
         payload_json: record.payload_json,
         created_at: record.created_at,

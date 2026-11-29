@@ -536,7 +536,7 @@ describe('Phase 9 / WP 9.5: Web Shell Pilot APIs, Creator + GL Posting & UI Rout
         }),
       );
       expect(pilotHtml).toContain('NexPilot');
-      expect(pilotHtml).toContain('مساعد المالك الذكي واستوديو المطور');
+      expect(pilotHtml).toContain('ربط المساعدين ومراجعة المقترحات');
       expect(pilotHtml).toContain('NexBooks');
     } finally {
       await server.close();

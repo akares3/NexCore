@@ -454,7 +454,16 @@ export const posOrderAddItemsAction = defineAction<OrderAddItemsInput, OrderAddI
         modifierRecords.push({ id: modRow.id, price_piasters: modRow.price_piasters });
       }
 
-      const unitPrice = lineInput.unit_price_piasters ?? itemRow.sale_price_piasters + variantDelta;
+      const catalogUnitPrice = itemRow.sale_price_piasters + variantDelta;
+      if (
+        lineInput.unit_price_piasters !== undefined &&
+        lineInput.unit_price_piasters !== catalogUnitPrice
+      ) {
+        throw new Error(
+          `PRICE_LOCK_VIOLATION: pos.order.addItems cannot override catalog unit price (${catalogUnitPrice}); use pos.order.overrideItemPrice with Manager/Owner PIN`,
+        );
+      }
+      const unitPrice = catalogUnitPrice;
       const lineTotal = (unitPrice + modifiersUnitTotal) * lineInput.quantity;
 
       let lineFoodCostMilli = itemRow.avg_cost_milli_piasters * lineInput.quantity;
@@ -1650,6 +1659,13 @@ export const posOrderApplyDiscountAction = defineAction<
   },
   handler(ctx, input) {
     const order = getOrderOrThrow(ctx.db, input.order_id);
+    if (
+      ['completed', 'out_with_courier', 'refunded', 'split_parent', 'merged'].includes(order.status) ||
+      order.status.startsWith('voided') ||
+      order.paid_piasters > 0
+    ) {
+      throw new Error(`ORDER_NOT_DISCOUNTABLE: '${order.id}' status=${order.status}`);
+    }
     if (order.subtotal_piasters <= 0) {
       throw new Error('CANNOT_DISCOUNT_EMPTY_ORDER');
     }
@@ -1865,6 +1881,48 @@ function deductReadyItemInventory(
     newRemainder,
     params.itemId,
   );
+
+  if (itemRow.auto_86_on_zero_stock === 1) {
+    const balanceRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(sm.quantity_delta_base_units), 0) AS qty
+         FROM stock_movements sm
+         JOIN warehouses w ON w.id = sm.warehouse_id
+         WHERE w.branch_id = ? AND w.is_active = 1 AND sm.item_id = ?`,
+      )
+      .get(params.branchId, params.itemId) as { qty: number } | undefined;
+
+    if ((balanceRow?.qty ?? 0) <= 0) {
+      const prevAvail = db
+        .prepare('SELECT reason FROM item_availability WHERE item_id = ? AND branch_id = ?')
+        .get(params.itemId, params.branchId) as { reason: string | null } | undefined;
+
+      db.prepare(
+        `INSERT INTO item_availability (
+          id, item_id, branch_id, is_available, reason, actor_type, updated_by, approved_by_user_id, updated_at
+        ) VALUES (?, ?, ?, 0, 'sold_out', 'system', ?, NULL, ?)
+        ON CONFLICT(item_id, branch_id) DO UPDATE SET
+          is_available = 0,
+          reason = 'sold_out',
+          actor_type = excluded.actor_type,
+          updated_by = excluded.updated_by,
+          updated_at = excluded.updated_at`,
+      ).run(newId('avail'), params.itemId, params.branchId, params.actorId, nowIso);
+
+      db.prepare(
+        `INSERT INTO item_availability_log (
+          id, item_id, branch_id, reason, previous_reason, actor_type, approved_by_user_id, changed_by, changed_at
+        ) VALUES (?, ?, ?, 'auto_86', ?, 'system', NULL, ?, ?)`,
+      ).run(
+        newId('avlog'),
+        params.itemId,
+        params.branchId,
+        prevAvail?.reason ?? null,
+        params.actorId,
+        nowIso,
+      );
+    }
+  }
 
   return bookedCostPiasters;
 }
@@ -2145,6 +2203,21 @@ export const posOrderPayAndCompleteAction = defineAction<
     let cogsJournalEntryId: string | null = null;
 
     if (finalStatus !== 'partially_paid') {
+      if (order.paid_piasters > 0) {
+        salePaymentsByRole.clear();
+        const allOrderPayments = ctx.db
+          .prepare(
+            `SELECT payment_method, amount_piasters
+             FROM order_payments
+             WHERE order_id = ? AND payment_kind IN ('sale', 'tip')`,
+          )
+          .all(order.id) as Array<{ payment_method: PaymentMethod; amount_piasters: number }>;
+        for (const op of allOrderPayments) {
+          const role = paymentMethodToAccountRole(op.payment_method);
+          salePaymentsByRole.set(role, (salePaymentsByRole.get(role) ?? 0) + op.amount_piasters);
+        }
+      }
+
       const jeLines: Array<{
         system_role: string;
         debit_piasters: number;
@@ -2619,7 +2692,18 @@ export const posOrderVoidOrderAction = defineAction<OrderVoidOrderInput, OrderVo
   },
   handler(ctx, input) {
     const order = getOrderOrThrow(ctx.db, input.order_id);
-    if (order.status === 'completed' || order.status === 'refunded') {
+    if (order.status.startsWith('voided')) {
+      throw new Error(`ORDER_ALREADY_VOIDED: '${order.id}'`);
+    }
+    if (order.status === 'split_parent' || order.status === 'merged') {
+      throw new Error(`ORDER_NOT_VOIDABLE: '${order.id}' status=${order.status}`);
+    }
+    if (
+      order.status === 'completed' ||
+      order.status === 'out_with_courier' ||
+      order.status === 'refunded' ||
+      order.paid_piasters > 0
+    ) {
       throw new Error(`COMPLETED_ORDER_MUST_USE_REFUND: '${order.id}'`);
     }
 
@@ -2808,6 +2892,12 @@ export const posOrderRefundAction = defineAction<OrderRefundInput, OrderRefundOu
   handler(ctx, input) {
     const order = getOrderOrThrow(ctx.db, input.order_id);
     requireManagerOrOwner(ctx.db, input.approved_by_user_id, 'pos.order.refund');
+    if (order.status === 'refunded') {
+      throw new Error(`ORDER_ALREADY_REFUNDED: '${order.id}'`);
+    }
+    if (order.status !== 'completed' && order.status !== 'out_with_courier') {
+      throw new Error(`ORDER_NOT_REFUNDABLE: '${order.id}' status=${order.status}`);
+    }
 
     const activeShiftId = input.refund_shift_id ?? order.shift_id;
     const origSalePayments = ctx.db
@@ -2828,6 +2918,31 @@ export const posOrderRefundAction = defineAction<OrderRefundInput, OrderRefundOu
       throw new Error(`NO_PAYMENTS_TO_REFUND: '${order.id}'`);
     }
 
+    const priorRefundRows = ctx.db
+      .prepare(
+        `SELECT reversal_of_payment_id, amount_piasters
+         FROM order_payments
+         WHERE order_id = ? AND payment_kind = 'refund'`,
+      )
+      .all(order.id) as Array<{ reversal_of_payment_id: string | null; amount_piasters: number }>;
+    const priorRefundedByPayment = new Map<string, number>();
+    let priorTotalRefunded = 0;
+    for (const rr of priorRefundRows) {
+      priorTotalRefunded += rr.amount_piasters;
+      if (rr.reversal_of_payment_id) {
+        priorRefundedByPayment.set(
+          rr.reversal_of_payment_id,
+          (priorRefundedByPayment.get(rr.reversal_of_payment_id) ?? 0) + rr.amount_piasters,
+        );
+      }
+    }
+    const totalPaidSale = origSalePayments.reduce((s, p) => s + p.amount_piasters, 0);
+    if (priorTotalRefunded + input.amount_piasters > totalPaidSale) {
+      throw new Error(
+        `REFUND_EXCEEDS_PAID_AMOUNT: prior=${priorTotalRefunded} + requested=${input.amount_piasters} > paid=${totalPaidSale}`,
+      );
+    }
+
     const refundRowsPlan: Array<{
       origPaymentId: string;
       origMethod: PaymentMethod;
@@ -2842,11 +2957,23 @@ export const posOrderRefundAction = defineAction<OrderRefundInput, OrderRefundOu
           `REFUND_ALLOCATIONS_SUM_MISMATCH: allocations=${allocSum} !== amount=${input.amount_piasters}`,
         );
       }
+      const allocSumByPayment = new Map<string, number>();
       for (const alloc of input.allocations) {
         const orig = origSalePayments.find((p) => p.id === alloc.payment_id);
         if (!orig) {
           throw new Error(`ORIGINAL_PAYMENT_NOT_FOUND: '${alloc.payment_id}'`);
         }
+        const nextForOrig = (allocSumByPayment.get(orig.id) ?? 0) + alloc.amount_piasters;
+        const remainingForOrig = Math.max(
+          0,
+          orig.amount_piasters - (priorRefundedByPayment.get(orig.id) ?? 0),
+        );
+        if (nextForOrig > remainingForOrig) {
+          throw new Error(
+            `REFUND_EXCEEDS_PAYMENT_BALANCE: payment '${orig.id}' requested=${nextForOrig} > remaining=${remainingForOrig}`,
+          );
+        }
+        allocSumByPayment.set(orig.id, nextForOrig);
         refundRowsPlan.push({
           origPaymentId: orig.id,
           origMethod: orig.payment_method,
@@ -2858,7 +2985,12 @@ export const posOrderRefundAction = defineAction<OrderRefundInput, OrderRefundOu
       let rem = input.amount_piasters;
       for (const orig of origSalePayments) {
         if (rem <= 0) break;
-        const take = Math.min(rem, orig.amount_piasters);
+        const remainingForOrig = Math.max(
+          0,
+          orig.amount_piasters - (priorRefundedByPayment.get(orig.id) ?? 0),
+        );
+        if (remainingForOrig <= 0) continue;
+        const take = Math.min(rem, remainingForOrig);
         rem -= take;
         refundRowsPlan.push({
           origPaymentId: orig.id,
@@ -2913,7 +3045,9 @@ export const posOrderRefundAction = defineAction<OrderRefundInput, OrderRefundOu
 
     // Reverse proportional or exact Revenue + Service + VAT + Rounding vs tender asset
     const orderGrossWithRounding = order.total_piasters + order.rounding_piasters;
-    const isFullRefund = input.amount_piasters === orderGrossWithRounding;
+    const isFullRefund =
+      priorTotalRefunded === 0 && input.amount_piasters === orderGrossWithRounding;
+    const isClosingRefund = priorTotalRefunded + input.amount_piasters >= totalPaidSale;
 
     const netSales = Math.max(0, order.subtotal_piasters - order.discount_piasters);
     let revVat = 0;
@@ -2929,11 +3063,17 @@ export const posOrderRefundAction = defineAction<OrderRefundInput, OrderRefundOu
       revRounding = order.rounding_piasters;
       revSales = input.amount_piasters - revVat - revService - revDelivery - revRounding;
     } else if (orderGrossWithRounding > 0) {
-      revVat = Math.round((order.tax_piasters * input.amount_piasters) / orderGrossWithRounding);
-      revService = Math.round(
+      const rawVat = Math.round((order.tax_piasters * input.amount_piasters) / orderGrossWithRounding);
+      const rawService = Math.round(
         (order.service_charge_piasters * input.amount_piasters) / orderGrossWithRounding,
       );
-      revSales = input.amount_piasters - revVat - revService;
+      const rawDelivery = Math.round(
+        (order.delivery_fee_piasters * input.amount_piasters) / orderGrossWithRounding,
+      );
+      revVat = Math.min(rawVat, input.amount_piasters);
+      revService = Math.min(rawService, input.amount_piasters - revVat);
+      revDelivery = Math.min(rawDelivery, input.amount_piasters - revVat - revService);
+      revSales = input.amount_piasters - revVat - revService - revDelivery;
     } else {
       revSales = input.amount_piasters;
     }
@@ -3035,27 +3175,60 @@ export const posOrderRefundAction = defineAction<OrderRefundInput, OrderRefundOu
       cost_piasters_total: number;
     }>;
 
+    const priorReversals = ctx.db
+      .prepare(
+        `SELECT void_of_movement_id,
+                COALESCE(SUM(ABS(quantity_delta_base_units)), 0) AS reversed_qty,
+                COALESCE(SUM(cost_piasters_total), 0) AS reversed_cost
+         FROM stock_movements
+         WHERE reference_type = 'pos_refund'
+           AND reference_id = ?
+           AND movement_type = 'sale_reversal'
+         GROUP BY void_of_movement_id`,
+      )
+      .all(order.id) as Array<{
+      void_of_movement_id: string | null;
+      reversed_qty: number;
+      reversed_cost: number;
+    }>;
+    const priorReversedMap = new Map(
+      priorReversals
+        .filter(
+          (
+            r,
+          ): r is {
+            void_of_movement_id: string;
+            reversed_qty: number;
+            reversed_cost: number;
+          } => Boolean(r.void_of_movement_id),
+        )
+        .map((r) => [r.void_of_movement_id, r]),
+    );
+
     let totalCostReversal = 0;
     const affectedRestockItems: Array<{ warehouseId: string; itemId: string }> = [];
 
     for (let mi = 0; mi < saleMovements.length; mi += 1) {
       const mov = saleMovements[mi];
       if (!mov) continue;
-      const costPart = isFullRefund
-        ? mov.cost_piasters_total
+      const origQty = Math.abs(mov.quantity_delta_base_units);
+      const prevRev = priorReversedMap.get(mov.id);
+      const remQty = Math.max(0, origQty - (prevRev?.reversed_qty ?? 0));
+      const remCost = Math.max(0, mov.cost_piasters_total - (prevRev?.reversed_cost ?? 0));
+      const rawCostPart = isClosingRefund
+        ? remCost
         : Math.round((mov.cost_piasters_total * input.amount_piasters) / Math.max(1, orderGrossWithRounding));
+      const costPart = Math.min(remCost, rawCostPart);
       totalCostReversal += costPart;
 
-      if (input.restock === 1) {
-        const restockQty = isFullRefund
-          ? Math.abs(mov.quantity_delta_base_units)
+      if (input.restock === 1 && remQty > 0) {
+        const rawRestockQty = isClosingRefund
+          ? remQty
           : Math.max(
               1,
-              Math.round(
-                (Math.abs(mov.quantity_delta_base_units) * input.amount_piasters) /
-                  Math.max(1, orderGrossWithRounding),
-              ),
+              Math.round((origQty * input.amount_piasters) / Math.max(1, orderGrossWithRounding)),
             );
+        const restockQty = Math.min(remQty, rawRestockQty);
         ctx.db
           .prepare(
             `INSERT INTO stock_movements (
@@ -3085,7 +3258,7 @@ export const posOrderRefundAction = defineAction<OrderRefundInput, OrderRefundOu
     }
 
     for (const target of affectedRestockItems) {
-      rebuildItemCostProjection(ctx.db, target.warehouseId, target.itemId);
+      rebuildItemCostProjection(ctx.db, target.itemId, target.warehouseId);
     }
 
     let cogsJeId: string | null = null;
@@ -3141,7 +3314,9 @@ export const posOrderRefundAction = defineAction<OrderRefundInput, OrderRefundOu
         nowIso,
       );
 
-    ctx.db.prepare("UPDATE orders SET status = 'refunded' WHERE id = ?").run(order.id);
+    if (isClosingRefund) {
+      ctx.db.prepare("UPDATE orders SET status = 'refunded' WHERE id = ?").run(order.id);
+    }
 
     return {
       void_id: voidId,
@@ -3152,6 +3327,146 @@ export const posOrderRefundAction = defineAction<OrderRefundInput, OrderRefundOu
       refund_payment_ids: refundPaymentIds,
       journal_entry_id: revJe.journal_entry_id,
       cogs_journal_entry_id: cogsJeId,
+    };
+  },
+});
+
+export interface OrderListInput {
+  branch_id?: string;
+  shift_id?: string;
+  status?: string;
+  from_date?: string;
+  to_date?: string;
+  search?: string;
+  limit: number;
+  offset: number;
+}
+
+export interface OrderListOutput {
+  total_count: number;
+  limit: number;
+  offset: number;
+  orders: Array<Record<string, unknown>>;
+}
+
+export const posOrderListAction = defineAction<OrderListInput, OrderListOutput>({
+  name: 'pos.order.list',
+  module: 'pos',
+  permissionCode: 'pos.order.read',
+  additionalPermissionCodes: ['accounting.reports.read'],
+  description:
+    'Lists branch-scoped POS orders with line items, payments, discounts, voids, and pagination.',
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'orders',
+  validate(raw) {
+    const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'pos.order.list');
+    const rawLimit = optionalInt(obj, 'limit') ?? 100;
+    const rawOffset = optionalInt(obj, 'offset') ?? 0;
+    return {
+      branch_id: optionalString(obj, 'branch_id'),
+      shift_id: optionalString(obj, 'shift_id'),
+      status: optionalString(obj, 'status'),
+      from_date: optionalString(obj, 'from_date'),
+      to_date: optionalString(obj, 'to_date'),
+      search: optionalString(obj, 'search'),
+      limit: Math.max(1, Math.min(250, rawLimit)),
+      offset: Math.max(0, rawOffset),
+    };
+  },
+  getEntityId: (input) => input.branch_id ?? 'orders_list',
+  handler(ctx, input) {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (input.branch_id) {
+      clauses.push('o.branch_id = ?');
+      params.push(input.branch_id);
+    }
+    if (input.shift_id) {
+      clauses.push('o.shift_id = ?');
+      params.push(input.shift_id);
+    }
+    if (input.status) {
+      clauses.push('o.status = ?');
+      params.push(input.status);
+    }
+    if (input.from_date) {
+      clauses.push('substr(o.created_at, 1, 10) >= ?');
+      params.push(input.from_date.slice(0, 10));
+    }
+    if (input.to_date) {
+      clauses.push('substr(o.created_at, 1, 10) <= ?');
+      params.push(input.to_date.slice(0, 10));
+    }
+    if (input.search) {
+      const needle = `%${input.search.toLowerCase()}%`;
+      clauses.push(
+        '(lower(o.order_number) LIKE ? OR lower(COALESCE(o.customer_name, \'\')) LIKE ? OR lower(COALESCE(o.customer_phone, \'\')) LIKE ?)',
+      );
+      params.push(needle, needle, needle);
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const countRow = ctx.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM orders o ${whereSql}`)
+      .get(...params) as { cnt: number } | undefined;
+    const totalCount = Number(countRow?.cnt ?? 0);
+
+    const orderRows = ctx.db
+      .prepare(
+        `SELECT o.id, o.branch_id, o.shift_id, o.order_number, o.order_type, o.status,
+                o.customer_id, o.customer_name, o.customer_phone,
+                o.subtotal_piasters, o.discount_piasters, o.service_charge_piasters,
+                o.delivery_fee_piasters, o.tax_piasters, o.total_piasters, o.rounding_piasters,
+                o.paid_piasters, o.amount_due_piasters, o.created_at, o.completed_at,
+                u.name AS cashier_name
+         FROM orders o
+         LEFT JOIN users u ON u.id = o.created_by
+         ${whereSql}
+         ORDER BY o.created_at DESC, o.rowid DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, input.limit, input.offset) as unknown as Array<Record<string, unknown>>;
+
+    const itemStmt = ctx.db.prepare(
+      `SELECT oi.id, oi.item_id, i.name AS item_name, i.sku, oi.quantity,
+              oi.unit_price_piasters, oi.line_total_piasters, oi.voided_at
+       FROM order_items oi
+       JOIN items i ON i.id = oi.item_id
+       WHERE oi.order_id = ?
+       ORDER BY oi.rowid ASC`,
+    );
+    const payStmt = ctx.db.prepare(
+      `SELECT id, payment_method, payment_kind, amount_piasters, cash_tendered_piasters,
+              change_piasters, reference_number, created_at
+       FROM order_payments
+       WHERE order_id = ?
+       ORDER BY rowid ASC`,
+    );
+    const voidStmt = ctx.db.prepare(
+      `SELECT id, void_type, restock, amount_piasters, reason, journal_entry_id, created_at
+       FROM order_voids
+       WHERE order_id = ?
+       ORDER BY rowid ASC`,
+    );
+
+    const orders = orderRows.map((row) => {
+      const orderId = String(row['id']);
+      return {
+        ...row,
+        items: itemStmt.all(orderId),
+        payments: payStmt.all(orderId),
+        voids: voidStmt.all(orderId),
+      };
+    });
+
+    return {
+      total_count: totalCount,
+      limit: input.limit,
+      offset: input.offset,
+      orders,
     };
   },
 });

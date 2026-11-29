@@ -1,0 +1,548 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { Plus, Printer, Save } from 'lucide-react';
+import { callKernelAction } from '../lib/api';
+import { translateError } from '../lib/format';
+import { useI18n } from '../lib/i18n';
+import type {
+  AuthUser,
+  BootstrapData,
+  BranchLetterheadConfig,
+  PrintPaperWidth,
+  PrintTemplateKind,
+  ReceiptTemplateDefinition,
+} from '../lib/types';
+import {
+  PrintPortal,
+  ReceiptPreviewSurface,
+  type PrintJobSpec,
+  type PrintableOrderData,
+} from './PrintPortal';
+import { Badge, Button, Card } from './UiPrimitives';
+
+const SAMPLE_PREVIEW_ORDER: PrintableOrderData = {
+  order_number: 'ORD-PREVIEW-001',
+  order_type: 'delivery',
+  status: 'completed',
+  created_at: new Date().toISOString(),
+  cashier_name: 'أحمد — الكاشير',
+  table_code: 'T-04',
+  customer_name: 'عميل تجريبي',
+  customer_phone: '01001234567',
+  customer_address: '14 شارع التحرير، الدور الثالث',
+  subtotal_piasters: 25000,
+  discount_piasters: 1500,
+  delivery_fee_piasters: 2500,
+  tax_piasters: 3290,
+  total_piasters: 29290,
+  paid_piasters: 30000,
+  items: [
+    { item_name: 'لاتيه مثلج كراميل', quantity: 2, unit_price_piasters: 8500, line_total_piasters: 17000 },
+    { item_name: 'تشيز كيك لوتس', quantity: 1, unit_price_piasters: 8000, line_total_piasters: 8000 },
+  ],
+  payments: [
+    { payment_method: 'cash', amount_piasters: 29290, cash_tendered_piasters: 30000, change_piasters: 710 },
+  ],
+};
+
+export function PrintSettingsPanel(props: {
+  bootstrap: BootstrapData;
+  user: AuthUser;
+  activeDeviceId: string;
+  onRefresh: () => Promise<void>;
+  notify: (kind: 'success' | 'error' | 'info', text: string) => void;
+}): JSX.Element {
+  const { lang, t, tx } = useI18n();
+  const branchId = props.bootstrap.active_branch_id;
+  const printConfig = props.bootstrap.print_config;
+  const templates = printConfig?.templates ?? [];
+
+  const [lhName, setLhName] = useState<string>(printConfig?.letterhead.display_name ?? '');
+  const [lhPhone, setLhPhone] = useState<string>(printConfig?.letterhead.phone ?? '');
+  const [lhAddress, setLhAddress] = useState<string>(printConfig?.letterhead.address ?? '');
+  const [lhTaxId, setLhTaxId] = useState<string>(printConfig?.letterhead.tax_id ?? '');
+  const [lhFooterNote, setLhFooterNote] = useState<string>(printConfig?.letterhead.footer_note ?? '');
+  const [lhShowLogo, setLhShowLogo] = useState<boolean>(printConfig?.letterhead.show_logo ?? true);
+  const [lhPaper, setLhPaper] = useState<PrintPaperWidth>(
+    printConfig?.letterhead.default_paper_width ?? '80mm',
+  );
+  const [savingLh, setSavingLh] = useState<boolean>(false);
+
+  const [selectedTplId, setSelectedTplId] = useState<string>(
+    templates[0]?.id ?? 'thermal_80_customer',
+  );
+  const selectedTpl = templates.find((item) => item.id === selectedTplId) ?? templates[0];
+
+  const [tplNameAr, setTplNameAr] = useState<string>(selectedTpl?.name_ar ?? '');
+  const [tplKind, setTplKind] = useState<PrintTemplateKind>(
+    selectedTpl?.kind ?? 'customer_receipt',
+  );
+  const [tplPaper, setTplPaper] = useState<PrintPaperWidth>(selectedTpl?.paper_width ?? '80mm');
+  const [tplHeader, setTplHeader] = useState<string>(selectedTpl?.header_title_ar ?? '');
+  const [tplReturnHeader, setTplReturnHeader] = useState<string>(
+    selectedTpl?.return_title_ar ?? 'إشعار مرتجع',
+  );
+  const [tplFooter, setTplFooter] = useState<string>(
+    selectedTpl?.footer_text ?? 'Powered by ©Nex Solutions',
+  );
+  const [tplShowLogo, setTplShowLogo] = useState<boolean>(selectedTpl?.show_logo ?? true);
+  const [tplShowPrices, setTplShowPrices] = useState<boolean>(selectedTpl?.show_prices ?? true);
+  const [tplShowCustomer, setTplShowCustomer] = useState<boolean>(
+    selectedTpl?.show_customer ?? true,
+  );
+  const [tplShowVat, setTplShowVat] = useState<boolean>(selectedTpl?.show_vat ?? true);
+  const [creatingCustom, setCreatingCustom] = useState<boolean>(false);
+  const [customId, setCustomId] = useState<string>('');
+  const [savingTpl, setSavingTpl] = useState<boolean>(false);
+  const [testPrintJob, setTestPrintJob] = useState<PrintJobSpec | null>(null);
+
+  useEffect(() => {
+    if (!printConfig) return;
+    setLhName(printConfig.letterhead.display_name);
+    setLhPhone(printConfig.letterhead.phone);
+    setLhAddress(printConfig.letterhead.address);
+    setLhTaxId(printConfig.letterhead.tax_id);
+    setLhFooterNote(printConfig.letterhead.footer_note);
+    setLhShowLogo(printConfig.letterhead.show_logo);
+    setLhPaper(printConfig.letterhead.default_paper_width);
+  }, [printConfig]);
+
+  useEffect(() => {
+    if (!selectedTpl || creatingCustom) return;
+    setTplNameAr(selectedTpl.name_ar);
+    setTplKind(selectedTpl.kind);
+    setTplPaper(selectedTpl.paper_width);
+    setTplHeader(selectedTpl.header_title_ar);
+    setTplReturnHeader(selectedTpl.return_title_ar);
+    setTplFooter(selectedTpl.footer_text);
+    setTplShowLogo(selectedTpl.show_logo);
+    setTplShowPrices(selectedTpl.show_prices);
+    setTplShowCustomer(selectedTpl.show_customer);
+    setTplShowVat(selectedTpl.show_vat);
+  }, [selectedTpl, creatingCustom]);
+
+  const handleSaveLetterhead = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    setSavingLh(true);
+    try {
+      const nextLh: Partial<BranchLetterheadConfig> = {
+        display_name: lhName.trim(),
+        phone: lhPhone.trim(),
+        address: lhAddress.trim(),
+        tax_id: lhTaxId.trim(),
+        footer_note: lhFooterNote.trim(),
+        show_logo: lhShowLogo,
+        default_paper_width: lhPaper,
+      };
+      await callKernelAction({
+        action: 'core.printTemplate.save',
+        payload: { branch_id: branchId, letterhead: nextLh },
+        actorId: props.user.id,
+        deviceId: props.activeDeviceId,
+      });
+      props.notify('success', tx('تم حفظ ترويسة الفرع', 'Branch letterhead saved'));
+      await props.onRefresh();
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setSavingLh(false);
+    }
+  };
+
+  const handleSaveTemplate = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    const targetId = creatingCustom
+      ? customId
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '_')
+      : selectedTplId;
+    if (!targetId) {
+      props.notify('error', tx('أدخل معرفاً للقالب الجديد', 'Enter a template ID'));
+      return;
+    }
+    setSavingTpl(true);
+    try {
+      const templatePayload: Partial<ReceiptTemplateDefinition> & { id: string } = {
+        id: targetId,
+        name_ar: tplNameAr.trim() || targetId,
+        kind: tplKind,
+        paper_width: tplPaper,
+        header_title_ar: tplHeader.trim() || 'إيصال مبيعات',
+        return_title_ar: tplReturnHeader.trim() || 'إشعار مرتجع',
+        footer_text: tplFooter.trim() || 'Powered by ©Nex Solutions',
+        show_logo: tplShowLogo,
+        show_prices: tplShowPrices,
+        show_customer: tplShowCustomer,
+        show_vat: tplShowVat,
+      };
+      await callKernelAction({
+        action: 'core.printTemplate.save',
+        payload: { branch_id: branchId, template: templatePayload },
+        actorId: props.user.id,
+        deviceId: props.activeDeviceId,
+      });
+      setCreatingCustom(false);
+      setSelectedTplId(targetId);
+      setCustomId('');
+      props.notify('success', tx('تم حفظ قالب الطباعة', 'Print template saved'));
+      await props.onRefresh();
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setSavingTpl(false);
+    }
+  };
+
+  const livePreviewConfig = {
+    branch_id: branchId,
+    letterhead: {
+      branch_id: branchId,
+      display_name: lhName || props.bootstrap.organization.name,
+      logo_url: printConfig?.letterhead.logo_url ?? '/brand/nc-logo-dark.png',
+      show_logo: lhShowLogo,
+      phone: lhPhone,
+      address: lhAddress,
+      tax_id: lhTaxId,
+      footer_note: lhFooterNote,
+      default_paper_width: lhPaper,
+    },
+    templates: [
+      ...templates.filter((item) => item.id !== selectedTplId),
+      {
+        id: creatingCustom ? customId || 'custom_preview' : selectedTplId,
+        name_ar: tplNameAr || 'معاينة',
+        kind: tplKind,
+        paper_width: tplPaper,
+        header_title_ar: tplHeader || 'إيصال مبيعات',
+        return_title_ar: tplReturnHeader || 'إشعار مرتجع',
+        show_logo: tplShowLogo,
+        show_prices: tplShowPrices,
+        show_customer: tplShowCustomer,
+        show_vat: tplShowVat,
+        show_cashier: true,
+        footer_text: tplFooter || 'Powered by ©Nex Solutions',
+        is_builtin: !creatingCustom,
+        is_default: true,
+      },
+    ],
+  };
+
+  const previewJob: PrintJobSpec =
+    tplKind === 'daily_close'
+      ? {
+          templateId: creatingCustom ? customId || 'custom_preview' : selectedTplId,
+          paperWidthOverride: tplPaper,
+          dailyClose: {
+            shift_id: 'shift_preview',
+            branch_name: lhName || props.bootstrap.organization.name,
+            cashier_name: props.user.name,
+            opened_at: new Date(Date.now() - 28_800_000).toISOString(),
+            closed_at: new Date().toISOString(),
+            opening_float_piasters: 50000,
+            orders_count: 34,
+            sales_total_piasters: 845000,
+            counted_cash_piasters: 520000,
+            counted_card_piasters: 210000,
+            counted_wallet_piasters: 65000,
+            counted_instapay_piasters: 100000,
+            expected_cash_piasters: 520000,
+            variance_cash_piasters: 0,
+          },
+        }
+      : {
+          templateId: creatingCustom ? customId || 'custom_preview' : selectedTplId,
+          paperWidthOverride: tplPaper,
+          order: SAMPLE_PREVIEW_ORDER,
+        };
+
+  return (
+    <div className="space-y-5">
+      {/* Branch Letterhead Form */}
+      <Card className="p-5">
+        <h3 className="mb-3 text-sm font-bold text-[var(--ink-primary)]">
+          {t('settingsLetterhead')}
+        </h3>
+        <form onSubmit={(e) => void handleSaveLetterhead(e)} className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('اسم الترويسة', 'Header Name')}
+            </label>
+            <input
+              type="text"
+              value={lhName}
+              onChange={(e) => setLhName(e.target.value)}
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)]"
+              required
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('هاتف الفرع', 'Branch Phone')}
+            </label>
+            <input
+              type="text"
+              value={lhPhone}
+              onChange={(e) => setLhPhone(e.target.value)}
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)] tabular-nums"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('العنوان', 'Address')}
+            </label>
+            <input
+              type="text"
+              value={lhAddress}
+              onChange={(e) => setLhAddress(e.target.value)}
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)]"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('الرقم الضريبي', 'Tax ID')}
+            </label>
+            <input
+              type="text"
+              value={lhTaxId}
+              onChange={(e) => setLhTaxId(e.target.value)}
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)] tabular-nums"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('مقاس الورق الافتراضي', 'Default Paper')}
+            </label>
+            <select
+              value={lhPaper}
+              onChange={(e) => setLhPaper(e.target.value as PrintPaperWidth)}
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs font-semibold text-[var(--ink-primary)]"
+            >
+              <option value="80mm">80mm</option>
+              <option value="58mm">58mm</option>
+              <option value="A4">A4</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('رسالة ختامية', 'Footer Note')}
+            </label>
+            <input
+              type="text"
+              value={lhFooterNote}
+              onChange={(e) => setLhFooterNote(e.target.value)}
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)]"
+            />
+          </div>
+          <div className="flex items-center justify-between sm:col-span-2 lg:col-span-3 pt-1">
+            <label className="flex cursor-pointer items-center gap-2 font-semibold text-[var(--ink-primary)]">
+              <input
+                type="checkbox"
+                checked={lhShowLogo}
+                onChange={(e) => setLhShowLogo(e.target.checked)}
+                className="rounded border-[var(--outline-strong)]"
+              />
+              <span>{tx('إظهار اللوجو في الترويسة', 'Show Logo')}</span>
+            </label>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={savingLh}
+              loading={savingLh}
+              icon={<Save className="h-3.5 w-3.5" />}
+            >
+              {t('saveChanges')}
+            </Button>
+          </div>
+        </form>
+      </Card>
+
+      {/* Template Editor + Live Print Preview */}
+      <div className="grid gap-5 lg:grid-cols-12">
+        <Card className="space-y-4 p-5 lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+              {t('settingsTemplates')}
+            </h3>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setCreatingCustom(true);
+                setCustomId(`custom_${Date.now().toString().slice(-4)}`);
+                setTplNameAr('قالب مخصص جديد');
+              }}
+              icon={<Plus className="h-3.5 w-3.5" />}
+            >
+              {t('settingsAddTemplate')}
+            </Button>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {templates.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => {
+                  setCreatingCustom(false);
+                  setSelectedTplId(tpl.id);
+                }}
+                className={`flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-semibold transition-colors ${
+                  !creatingCustom && selectedTplId === tpl.id
+                    ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+                    : 'border-[var(--outline-strong)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+                }`}
+              >
+                <span>{tpl.name_ar}</span>
+                <Badge tone="neutral">{tpl.paper_width}</Badge>
+              </button>
+            ))}
+          </div>
+
+          <form onSubmit={(e) => void handleSaveTemplate(e)} className="grid gap-3 text-xs sm:grid-cols-2">
+            {creatingCustom ? (
+              <div className="sm:col-span-2">
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  {tx('معرف القالب', 'Template Key')}
+                </label>
+                <input
+                  type="text"
+                  value={customId}
+                  onChange={(e) => setCustomId(e.target.value)}
+                  className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 font-mono text-xs text-[var(--ink-primary)]"
+                  required
+                />
+              </div>
+            ) : null}
+
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('اسم القالب', 'Template Name')}
+              </label>
+              <input
+                type="text"
+                value={tplNameAr}
+                onChange={(e) => setTplNameAr(e.target.value)}
+                className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)]"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('مقاس الورق', 'Paper Size')}
+              </label>
+              <select
+                value={tplPaper}
+                onChange={(e) => setTplPaper(e.target.value as PrintPaperWidth)}
+                className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs font-semibold text-[var(--ink-primary)]"
+              >
+                <option value="80mm">80mm</option>
+                <option value="58mm">58mm</option>
+                <option value="A4">A4</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('عنوان الإيصال', 'Header Title')}
+              </label>
+              <input
+                type="text"
+                value={tplHeader}
+                onChange={(e) => setTplHeader(e.target.value)}
+                className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)]"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('عنوان المرتجع', 'Return Title')}
+              </label>
+              <input
+                type="text"
+                value={tplReturnHeader}
+                onChange={(e) => setTplReturnHeader(e.target.value)}
+                className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)]"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('تذييل الطباعة', 'Footer Text')}
+              </label>
+              <input
+                type="text"
+                value={tplFooter}
+                onChange={(e) => setTplFooter(e.target.value)}
+                className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)]"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-4 sm:col-span-2">
+              <label className="flex cursor-pointer items-center gap-1.5 font-semibold">
+                <input type="checkbox" checked={tplShowLogo} onChange={(e) => setTplShowLogo(e.target.checked)} />
+                <span>{tx('اللوجو', 'Logo')}</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-1.5 font-semibold">
+                <input type="checkbox" checked={tplShowPrices} onChange={(e) => setTplShowPrices(e.target.checked)} />
+                <span>{tx('الأسعار', 'Prices')}</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-1.5 font-semibold">
+                <input type="checkbox" checked={tplShowCustomer} onChange={(e) => setTplShowCustomer(e.target.checked)} />
+                <span>{tx('بيانات العميل', 'Customer')}</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-1.5 font-semibold">
+                <input type="checkbox" checked={tplShowVat} onChange={(e) => setTplShowVat(e.target.checked)} />
+                <span>{tx('الضريبة', 'VAT')}</span>
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 sm:col-span-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setTestPrintJob(previewJob)}
+                icon={<Printer className="h-3.5 w-3.5" />}
+              >
+                {t('settingsPrintPreview')}
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                disabled={savingTpl}
+                loading={savingTpl}
+                icon={<Save className="h-3.5 w-3.5" />}
+              >
+                {t('save')}
+              </Button>
+            </div>
+          </form>
+        </Card>
+
+        {/* Live Receipt Preview */}
+        <Card className="flex flex-col items-center justify-start bg-[var(--surface-subtle)] p-5 lg:col-span-5">
+          <div className="mb-3 text-xs font-semibold text-[var(--ink-muted)]">
+            {tx('معاينة الطباعة الحية', 'Live Print Preview')} ({tplPaper})
+          </div>
+          <div className="w-full overflow-x-auto">
+            <ReceiptPreviewSurface
+              printConfig={livePreviewConfig}
+              job={previewJob}
+              previewMode
+            />
+          </div>
+        </Card>
+      </div>
+
+      <PrintPortal
+        job={testPrintJob}
+        printConfig={livePreviewConfig}
+        onComplete={() => setTestPrintJob(null)}
+      />
+    </div>
+  );
+}

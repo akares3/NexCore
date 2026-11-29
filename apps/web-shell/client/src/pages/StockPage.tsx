@@ -29,6 +29,7 @@ import {
   formatNumber,
   translateErrorAr,
 } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import type {
   AuthUser,
   BootstrapData,
@@ -47,6 +48,7 @@ export function StockPage(props: {
   onNavigate: (target: NavRoute | `/${string}`) => void;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
+  const { t, tx } = useI18n();
   const [search, setSearch] = useState<string>('');
   const [stockFilter, setStockFilter] = useState<string>('all');
 
@@ -441,8 +443,8 @@ export function StockPage(props: {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="المخازن والفروع والتحويلات (NexStock)"
-        subtitle="مراقبة الرصيد الفعلي في كل فرع ومخزن، التحويل بخطوتين (إرسال ← استلام)، وتسجيل الهالك والجرد"
+        title={t('stockTitle')}
+        subtitle={tx('أرصدة المخازن والتحويلات والجرد الدوري', 'Warehouse stock, transfers, and stocktakes')}
         actions={
           <>
             <Button
@@ -453,7 +455,7 @@ export function StockPage(props: {
               onClick={() => openReconcileDrawer()}
               icon={<ClipboardCheck className="h-4 w-4" aria-hidden="true" />}
             >
-              جرد وتسوية
+              {tx('جرد وتسوية', 'Stocktake')}
             </Button>
             <Button
               type="button"

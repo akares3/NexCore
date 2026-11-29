@@ -38,6 +38,7 @@ import {
   parseEgpToPiasters,
   translateErrorAr,
 } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import type {
   AuthUser,
   BootstrapData,
@@ -64,6 +65,7 @@ export function PurchasesPage(props: {
   onRefresh: () => Promise<void>;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
+  const { t, tx } = useI18n();
   const [tab, setTab] = useState<'invoices' | 'suppliers'>('invoices');
   const [suppliers, setSuppliers] = useState<SupplierSummaryRecord[]>([]);
   const [invoices, setInvoices] = useState<PurchaseInvoiceRecord[]>([]);
@@ -77,12 +79,14 @@ export function PurchasesPage(props: {
   const [contextLoading, setContextLoading] = useState<boolean>(false);
   const [contextError, setContextError] = useState<string | null>(null);
 
-  // Add Supplier Drawer
+  // Add / Edit Supplier Drawer
   const [supDrawerOpen, setSupDrawerOpen] = useState<boolean>(false);
+  const [editingSupplier, setEditingSupplier] = useState<SupplierSummaryRecord | null>(null);
   const [supName, setSupName] = useState<string>('');
   const [supPhone, setSupPhone] = useState<string>('');
   const [supTaxId, setSupTaxId] = useState<string>('');
   const [supTerms, setSupTerms] = useState<string>('آجل 30 يوم');
+  const [supActive, setSupActive] = useState<boolean>(true);
   const [supBusy, setSupBusy] = useState<boolean>(false);
 
   // Record Purchase Drawer
@@ -207,22 +211,41 @@ export function PurchasesPage(props: {
     if (!supName.trim()) return;
     setSupBusy(true);
     try {
-      await callKernelAction({
-        action: 'inventory.supplier.create',
-        payload: {
-          name: supName.trim(),
-          phone: supPhone.trim() || undefined,
-          tax_id: supTaxId.trim() || undefined,
-          payment_terms: supTerms.trim() || undefined,
-        },
-        actorId: props.user.id,
-        deviceId: activeDeviceId,
-      });
+      if (editingSupplier) {
+        await callKernelAction({
+          action: 'inventory.supplier.update',
+          payload: {
+            supplier_id: editingSupplier.id,
+            name: supName.trim(),
+            phone: supPhone.trim() || null,
+            tax_id: supTaxId.trim() || null,
+            payment_terms: supTerms.trim() || null,
+            is_active: supActive ? 1 : 0,
+          },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        });
+        props.notify('success', tx('تم تحديث بيانات المورد', 'Supplier updated'));
+      } else {
+        await callKernelAction({
+          action: 'inventory.supplier.create',
+          payload: {
+            name: supName.trim(),
+            phone: supPhone.trim() || undefined,
+            tax_id: supTaxId.trim() || undefined,
+            payment_terms: supTerms.trim() || undefined,
+          },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        });
+        props.notify('success', tx('تم إضافة المورد بنجاح', 'Supplier created'));
+      }
       setSupDrawerOpen(false);
+      setEditingSupplier(null);
       setSupName('');
       setSupPhone('');
       setSupTaxId('');
-      props.notify('success', 'تم إضافة المورد بنجاح.');
+      setSupActive(true);
       await Promise.all([loadPurchases(), props.onRefresh()]);
     } catch (err: unknown) {
       props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
@@ -495,13 +518,35 @@ export function PurchasesPage(props: {
         );
       },
     },
+    {
+      key: 'actions',
+      header: t('actions'),
+      render: (s) => (
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            setEditingSupplier(s);
+            setSupName(s.name);
+            setSupPhone(s.phone ?? '');
+            setSupTaxId(s.tax_id ?? '');
+            setSupTerms(s.payment_terms ?? '');
+            setSupActive(s.is_active !== 0);
+            setSupDrawerOpen(true);
+          }}
+        >
+          {t('edit')}
+        </Button>
+      ),
+    },
   ];
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="الموردين وفواتير الشراء"
-        subtitle="أدخل فواتير الشراء ليتغذى المخزون مباشرة ويتحدث متوسط التكلفة وتُسجّل ضريبة المدخلات 14% بالمحاسبة"
+        title={t('purchasesTitle')}
+        subtitle={tx('فواتير التوريد والذمم وحساب ضريبة المدخلات', 'Supplier invoices, payables, and input VAT')}
         actions={
           <>
             <Button
@@ -511,7 +556,7 @@ export function PurchasesPage(props: {
               onClick={() => void loadPurchases()}
               icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
             >
-              تحديث
+              {t('refresh')}
             </Button>
             <Button
               type="button"
@@ -746,9 +791,12 @@ export function PurchasesPage(props: {
       {/* Add Supplier Drawer */}
       <Drawer
         open={supDrawerOpen}
-        title="إضافة مورد جديد"
-        subtitle="بيانات المورد والشروط الضريبية"
-        onClose={() => setSupDrawerOpen(false)}
+        title={editingSupplier ? tx('تعديل بيانات المورد', 'Edit Supplier') : tx('مورد جديد', 'New Supplier')}
+        subtitle={tx('بيانات التواصل والشروط الضريبية', 'Contact and tax details')}
+        onClose={() => {
+          setSupDrawerOpen(false);
+          setEditingSupplier(null);
+        }}
       >
         <form
           onSubmit={(e) => {

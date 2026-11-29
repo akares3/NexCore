@@ -2,9 +2,11 @@ import { useEffect, useState, type FormEvent } from 'react';
 import {
   Building2,
   Database,
+  Edit3,
   HardDriveDownload,
   Lock,
   Plus,
+  Printer,
   Puzzle,
   RefreshCw,
   Shield,
@@ -13,6 +15,7 @@ import {
   Warehouse,
 } from 'lucide-react';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
+import { PrintSettingsPanel } from '../components/PrintSettingsPanel';
 import {
   Badge,
   Button,
@@ -27,26 +30,30 @@ import {
   PROPOSAL_STATUS_AR,
   ROLE_AR,
   formatDateTime,
-  translateErrorAr,
+  translateError,
 } from '../lib/format';
-import { getActivePluginDependents } from '../lib/uxHelpers';
+import { useI18n } from '../lib/i18n';
+import { getActivePluginDependents, getTransitiveActivePluginDependents } from '../lib/uxHelpers';
 import type {
   AuthUser,
   BackupLogRecord,
   BootstrapData,
+  BranchRecord,
   NavRoute,
   ProposalRecord,
   VerticalPreset,
+  WarehouseRecord,
 } from '../lib/types';
 
 export { getActivePluginDependents };
 
-export type SettingsTabId = 'branches' | 'staff' | 'plugins' | 'pilot' | 'backups';
+export type SettingsTabId = 'branches' | 'staff' | 'printing' | 'plugins' | 'pilot' | 'backups';
 
 function normalizeSettingsTab(raw?: string): SettingsTabId {
   if (
     raw === 'branches' ||
     raw === 'staff' ||
+    raw === 'printing' ||
     raw === 'plugins' ||
     raw === 'pilot' ||
     raw === 'backups'
@@ -66,6 +73,7 @@ export function SettingsPage(props: {
   onResetComplete: (nextBootstrap: BootstrapData | null, message: string) => void;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
+  const { lang, t, tx } = useI18n();
   const [tab, setTab] = useState<SettingsTabId>(() => normalizeSettingsTab(props.activeTab));
 
   useEffect(() => {
@@ -102,11 +110,33 @@ export function SettingsPage(props: {
   const [staffPin, setStaffPin] = useState<string>('');
   const [staffBusy, setStaffBusy] = useState<boolean>(false);
 
+  // Audited Edit Drawers (Branches / Warehouses / Staff)
+  const [editingBranch, setEditingBranch] = useState<BranchRecord | null>(null);
+  const [editBranchName, setEditBranchName] = useState<string>('');
+  const [editBranchAddress, setEditBranchAddress] = useState<string>('');
+  const [editBranchPhone, setEditBranchPhone] = useState<string>('');
+  const [editBranchActive, setEditBranchActive] = useState<boolean>(true);
+  const [editBranchBusy, setEditBranchBusy] = useState<boolean>(false);
+
+  const [editingWh, setEditingWh] = useState<WarehouseRecord | null>(null);
+  const [editWhName, setEditWhName] = useState<string>('');
+  const [editWhDefault, setEditWhDefault] = useState<boolean>(false);
+  const [editWhActive, setEditWhActive] = useState<boolean>(true);
+  const [editWhBusy, setEditWhBusy] = useState<boolean>(false);
+
+  const [editingUser, setEditingUser] = useState<AuthUser | null>(null);
+  const [editUserName, setEditUserName] = useState<string>('');
+  const [editUserRoleId, setEditUserRoleId] = useState<string>('role_cashier');
+  const [editUserBranchId, setEditUserBranchId] = useState<string>('');
+  const [editUserPin, setEditUserPin] = useState<string>('');
+  const [editUserActive, setEditUserActive] = useState<boolean>(true);
+  const [editUserBusy, setEditUserBusy] = useState<boolean>(false);
+
   // Plugins (gated by Developer PIN)
   const [pluginBusy, setPluginBusy] = useState<boolean>(false);
   const [pendingPluginOp, setPendingPluginOp] = useState<
     | { kind: 'preset'; preset: VerticalPreset }
-    | { kind: 'toggle'; pluginId: string; nextEnabled: boolean }
+    | { kind: 'toggle'; pluginId: string; nextEnabled: boolean; cascadeDependents?: boolean; dependentNames?: string[] }
     | null
   >(null);
   const [devPinInput, setDevPinInput] = useState<string>('');
@@ -169,7 +199,7 @@ export function SettingsPage(props: {
       props.notify('success', 'تم إنشاء الفرع وتجهيز مخزنه وجهاز الكاشير وسياسة الضريبة بنجاح.');
       await props.onRefresh();
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setBranchBusy(false);
     }
@@ -189,7 +219,7 @@ export function SettingsPage(props: {
       props.notify('success', 'تم إضافة المخزن الجديد بنجاح.');
       await props.onRefresh();
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setWhBusy(false);
     }
@@ -215,10 +245,10 @@ export function SettingsPage(props: {
       setStaffDrawerOpen(false);
       setStaffName('');
       setStaffPin('');
-      props.notify('success', 'تم إنشاء حساب الموظف وتشفير الرقم السري (Argon2id) بنجاح.');
+      props.notify('success', tx('تم إضافة الموظف وحفظ رمز الدخول بنجاح', 'Staff member created'));
       await props.onRefresh();
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setStaffBusy(false);
     }
@@ -231,17 +261,21 @@ export function SettingsPage(props: {
 
   const handleTogglePlugin = (pluginId: string, nextEnabled: boolean): void => {
     if (!nextEnabled) {
-      const activeDependents = getActivePluginDependents(pluginId, props.bootstrap.plugins);
+      const activeDependents = getTransitiveActivePluginDependents(pluginId, props.bootstrap.plugins);
       if (activeDependents.length > 0) {
-        props.notify(
-          'error',
-          `لا يمكن إيقاف هذه الإضافة لأنها مطلوبة من: ${activeDependents.map((d) => d.manifest.brand_name).join('، ')}`,
-        );
+        setDevPinInput('');
+        setPendingPluginOp({
+          kind: 'toggle',
+          pluginId,
+          nextEnabled: false,
+          cascadeDependents: true,
+          dependentNames: activeDependents.map((d) => d.manifest.brand_name),
+        });
         return;
       }
     }
     setDevPinInput('');
-    setPendingPluginOp({ kind: 'toggle', pluginId, nextEnabled });
+    setPendingPluginOp({ kind: 'toggle', pluginId, nextEnabled, cascadeDependents: false });
   };
 
   const handleConfirmPluginOp = async (e: FormEvent): Promise<void> => {
@@ -257,26 +291,31 @@ export function SettingsPage(props: {
           actor_id: props.user.id,
           device_id: activeDeviceId,
         });
-        props.notify('success', 'تم تبديل وضع النشاط والـ Plugins حياً في هذا الفرع.');
+        props.notify('success', 'تم تبديل وضع النشاط بنجاح.');
       } else {
         await apiPost('/api/plugins/toggle', {
           branch_id: activeBranchId,
           plugin_id: pendingPluginOp.pluginId,
           enabled: pendingPluginOp.nextEnabled,
+          cascade_dependents: pendingPluginOp.cascadeDependents === true,
           developer_pin: devPinInput.trim(),
           actor_id: props.user.id,
           device_id: activeDeviceId,
         });
         props.notify(
           'success',
-          pendingPluginOp.nextEnabled ? 'تم تفعيل الإضافة بنجاح.' : 'تم إيقاف الإضافة.',
+          pendingPluginOp.nextEnabled
+            ? 'تم تفعيل الإضافة.'
+            : pendingPluginOp.cascadeDependents
+              ? 'تم تعطيل الإضافة والتابعين لها.'
+              : 'تم إيقاف الإضافة.',
         );
       }
       setPendingPluginOp(null);
       setDevPinInput('');
       await props.onRefresh();
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setPluginBusy(false);
     }
@@ -294,7 +333,7 @@ export function SettingsPage(props: {
       props.notify('success', 'تم أخذ نسخة احتياطية مشفّرة (AES-256-GCM) بنجاح.');
       await loadBackups();
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setBackupBusy(false);
     }
@@ -319,7 +358,7 @@ export function SettingsPage(props: {
           : 'تم إعادة تحميل بيانات كايرو ستوديو التجريبية. سجّل الدخول مجدداً.',
       );
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setResetBusy(false);
     }
@@ -340,7 +379,7 @@ export function SettingsPage(props: {
       props.notify('success', 'تم اعتماد المقترح وتنفيذ الأمر.');
       await props.onRefresh();
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setProposalBusy(false);
     }
@@ -360,11 +399,96 @@ export function SettingsPage(props: {
       props.notify('info', 'تم رفض المقترح وتسجيل القرار في سجل التدقيق.');
       await props.onRefresh();
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setProposalBusy(false);
     }
   };
+
+  const handleUpdateBranch = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!editingBranch) return;
+    setEditBranchBusy(true);
+    try {
+      await callKernelAction({
+        action: 'core.branch.update',
+        payload: {
+          branch_id: editingBranch.id,
+          name: editBranchName.trim(),
+          address: editBranchAddress.trim() || null,
+          phone: editBranchPhone.trim() || null,
+          is_active: editBranchActive ? 1 : 0,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setEditingBranch(null);
+      props.notify('success', tx('تم تحديث بيانات الفرع', 'Branch updated'));
+      await props.onRefresh();
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setEditBranchBusy(false);
+    }
+  };
+
+  const handleUpdateWarehouse = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!editingWh) return;
+    setEditWhBusy(true);
+    try {
+      await callKernelAction({
+        action: 'inventory.warehouse.update',
+        payload: {
+          warehouse_id: editingWh.id,
+          name: editWhName.trim(),
+          is_default_prep_warehouse: editWhDefault ? 1 : 0,
+          is_active: editWhActive ? 1 : 0,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setEditingWh(null);
+      props.notify('success', tx('تم تحديث بيانات المخزن', 'Warehouse updated'));
+      await props.onRefresh();
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setEditWhBusy(false);
+    }
+  };
+
+  const handleUpdateUser = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!editingUser) return;
+    setEditUserBusy(true);
+    try {
+      await callKernelAction({
+        action: 'core.user.update',
+        payload: {
+          user_id: editingUser.id,
+          name: editUserName.trim(),
+          role_id: editUserRoleId,
+          branch_id: editUserBranchId || null,
+          pin_code: editUserPin.trim() || undefined,
+          is_active: editUserActive ? 1 : 0,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setEditingUser(null);
+      setEditUserPin('');
+      props.notify('success', tx('تم تحديث بيانات الموظف', 'Staff member updated'));
+      await props.onRefresh();
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setEditUserBusy(false);
+    }
+  };
+
+  const visibleBranches = props.bootstrap.all_branches ?? props.bootstrap.branches;
+  const visibleWarehouses = props.bootstrap.all_warehouses ?? props.bootstrap.warehouses;
 
   const pluginBrandMap = new Map(
     props.bootstrap.plugins.map((pl) => [pl.manifest.id, pl.manifest.brand_name]),
@@ -373,30 +497,31 @@ export function SettingsPage(props: {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="إعدادات الفروع، الفريق، الإضافات والنسخ الاحتياطي"
-        subtitle="إدارة البنية التشغيلية لشركتك: إنشاء الفروع والمخازن والموظفين وتبديل الوحدات وأخذ النسخ المشفّرة"
+        title={t('settingsTitle')}
+        subtitle={tx('الفروع والمخازن والفريق وقوالب الطباعة والنسخ الاحتياطي', 'Branches, team, print templates, and backups')}
       />
 
       {/* Sub-tabs */}
       <div className="flex flex-wrap gap-2 border-b border-[var(--outline-subtle)] pb-3">
         {(
           [
-            { id: 'branches', label: 'الفروع والمخازن', icon: <Building2 className="h-3.5 w-3.5" /> },
-            { id: 'staff', label: 'الفريق والصلاحيات', icon: <Users className="h-3.5 w-3.5" /> },
-            { id: 'plugins', label: 'نوع النشاط والـ Plugins', icon: <Puzzle className="h-3.5 w-3.5" /> },
-            { id: 'pilot', label: 'مساعد الذكاء (NexPilot)', icon: <Sparkles className="h-3.5 w-3.5" /> },
-            { id: 'backups', label: 'النسخ الاحتياطي ووضع البيانات', icon: <Database className="h-3.5 w-3.5" /> },
+            { id: 'branches', label: t('settingsTabBranches'), icon: <Building2 className="h-3.5 w-3.5" /> },
+            { id: 'staff', label: t('settingsTabStaff'), icon: <Users className="h-3.5 w-3.5" /> },
+            { id: 'printing', label: t('settingsTabPrinting'), icon: <Printer className="h-3.5 w-3.5" /> },
+            { id: 'plugins', label: t('settingsTabPlugins'), icon: <Puzzle className="h-3.5 w-3.5" /> },
+            { id: 'pilot', label: t('routePilot'), icon: <Sparkles className="h-3.5 w-3.5" /> },
+            { id: 'backups', label: t('settingsTabBackups'), icon: <Database className="h-3.5 w-3.5" /> },
           ] as const
-        ).map((t) => (
+        ).map((tabItem) => (
           <Button
-            key={t.id}
+            key={tabItem.id}
             type="button"
-            variant={tab === t.id ? 'primary' : 'secondary'}
+            variant={tab === tabItem.id ? 'primary' : 'secondary'}
             size="sm"
-            onClick={() => selectTab(t.id)}
-            icon={t.icon}
+            onClick={() => selectTab(tabItem.id)}
+            icon={tabItem.icon}
           >
-            {t.label}
+            {tabItem.label}
           </Button>
         ))}
       </div>
@@ -407,7 +532,9 @@ export function SettingsPage(props: {
             <div className="mb-4 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Building2 className="h-4 w-4 text-[var(--ink-secondary)]" aria-hidden="true" />
-                <h3 className="text-sm font-bold text-[var(--ink-primary)]">الفروع المسجّلة</h3>
+                <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                  {tx('الفروع المسجّلة', 'Registered Branches')}
+                </h3>
               </div>
               <Button
                 type="button"
@@ -416,28 +543,48 @@ export function SettingsPage(props: {
                 onClick={() => setBranchDrawerOpen(true)}
                 icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
               >
-                فرع جديد
+                {tx('فرع جديد', 'Add Branch')}
               </Button>
             </div>
             <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-              {props.bootstrap.branches.map((b) => (
+              {visibleBranches.map((b) => (
                 <div
                   key={b.id}
                   className={`rounded-[var(--radius-card)] border p-4 text-xs ${
-                    b.id === activeBranchId
-                      ? 'border-[var(--tone-info-border)] bg-[var(--tone-info-bg)]'
-                      : 'border-[var(--outline-subtle)] bg-[var(--surface-base)]'
+                    b.is_active === 0
+                      ? 'border-dashed border-[var(--outline-strong)] bg-[var(--surface-subtle)] opacity-75'
+                      : b.id === activeBranchId
+                        ? 'border-[var(--tone-info-border)] bg-[var(--tone-info-bg)]'
+                        : 'border-[var(--outline-subtle)] bg-[var(--surface-base)]'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-bold text-[var(--ink-primary)]">{b.name}</span>
-                    <Badge tone={b.id === activeBranchId ? 'info' : 'neutral'}>{b.code}</Badge>
+                    <div className="flex items-center gap-1.5">
+                      <Badge tone={b.is_active === 0 ? 'neutral' : b.id === activeBranchId ? 'info' : 'success'}>
+                        {b.is_active === 0 ? t('inactive') : b.code}
+                      </Badge>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingBranch(b);
+                          setEditBranchName(b.name);
+                          setEditBranchAddress(b.address ?? '');
+                          setEditBranchPhone(b.phone ?? '');
+                          setEditBranchActive(b.is_active !== 0);
+                        }}
+                        aria-label={t('edit')}
+                        className="rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] p-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                   <p className="mt-1.5 text-[var(--ink-secondary)]">
-                    {b.address ?? 'بدون عنوان مسجل'}
+                    {b.address ?? tx('بدون عنوان', 'No address')}
                   </p>
                   <p className="mt-0.5 text-[var(--ink-muted)] tabular-nums">
-                    {b.phone ?? 'بدون هاتف'}
+                    {b.phone ?? tx('بدون هاتف', 'No phone')}
                   </p>
                 </div>
               ))}
@@ -449,7 +596,7 @@ export function SettingsPage(props: {
               <div className="flex items-center gap-2">
                 <Warehouse className="h-4 w-4 text-[var(--ink-secondary)]" aria-hidden="true" />
                 <h3 className="text-sm font-bold text-[var(--ink-primary)]">
-                  المخازن المرتبطة بالفروع
+                  {tx('المخازن المرتبطة بالفروع', 'Branch Warehouses')}
                 </h3>
               </div>
               <Button
@@ -462,28 +609,48 @@ export function SettingsPage(props: {
                 }}
                 icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
               >
-                مخزن جديد
+                {tx('مخزن جديد', 'Add Warehouse')}
               </Button>
             </div>
             <table className="w-full text-right text-xs">
               <thead className="border-b border-[var(--outline-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">اسم المخزن</th>
-                  <th className="px-4 py-3 font-semibold">الفرع التابع</th>
-                  <th className="px-4 py-3 font-semibold">النوع</th>
+                  <th className="px-4 py-3 font-semibold">{tx('اسم المخزن', 'Warehouse')}</th>
+                  <th className="px-4 py-3 font-semibold">{tx('الفرع', 'Branch')}</th>
+                  <th className="px-4 py-3 font-semibold">{t('status')}</th>
+                  <th className="px-4 py-3 font-semibold">{t('actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--outline-subtle)]">
-                {props.bootstrap.warehouses.map((w) => (
+                {visibleWarehouses.map((w) => (
                   <tr key={w.id}>
                     <td className="px-4 py-3 font-bold text-[var(--ink-primary)]">{w.name}</td>
                     <td className="px-4 py-3 text-[var(--ink-secondary)]">{w.branch_name}</td>
                     <td className="px-4 py-3">
-                      <Badge tone={w.is_default_prep_warehouse === 1 ? 'success' : 'neutral'}>
-                        {w.is_default_prep_warehouse === 1
-                          ? 'مخزن صرف الكاشير الرئيسي'
-                          : 'مخزن إضافي / مركزي'}
-                      </Badge>
+                      <div className="flex items-center gap-1.5">
+                        <Badge tone={w.is_default_prep_warehouse === 1 ? 'success' : 'neutral'}>
+                          {w.is_default_prep_warehouse === 1
+                            ? tx('صرف رئيسي', 'Default Prep')
+                            : tx('مخزن إضافي', 'Secondary')}
+                        </Badge>
+                        {w.is_active === 0 ? <Badge tone="danger">{t('inactive')}</Badge> : null}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setEditingWh(w);
+                          setEditWhName(w.name);
+                          setEditWhDefault(w.is_default_prep_warehouse === 1);
+                          setEditWhActive(w.is_active !== 0);
+                        }}
+                        icon={<Edit3 className="h-3.5 w-3.5" />}
+                      >
+                        {t('edit')}
+                      </Button>
                     </td>
                   </tr>
                 ))}
@@ -496,7 +663,9 @@ export function SettingsPage(props: {
       {tab === 'staff' ? (
         <Card className="overflow-hidden">
           <div className="flex items-center justify-between border-b border-[var(--outline-subtle)] px-5 py-3.5">
-            <h3 className="text-sm font-bold text-[var(--ink-primary)]">فريق العمل وأدوار الصلاحيات</h3>
+            <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+              {tx('فريق العمل والصلاحيات', 'Team & Permissions')}
+            </h3>
             <Button
               type="button"
               variant="primary"
@@ -507,16 +676,17 @@ export function SettingsPage(props: {
               }}
               icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
             >
-              إضافة موظف
+              {tx('إضافة موظف', 'Add Staff')}
             </Button>
           </div>
           <table className="w-full text-right text-xs">
             <thead className="border-b border-[var(--outline-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
               <tr>
-                <th className="px-4 py-3 font-semibold">الاسم</th>
-                <th className="px-4 py-3 font-semibold">الدور الوظيفي</th>
-                <th className="px-4 py-3 font-semibold">أقصى خصم بدون مدير</th>
-                <th className="px-4 py-3 font-semibold">التشفير</th>
+                <th className="px-4 py-3 font-semibold">{tx('الاسم', 'Name')}</th>
+                <th className="px-4 py-3 font-semibold">{tx('الدور', 'Role')}</th>
+                <th className="px-4 py-3 font-semibold">{tx('حد الخصم', 'Discount Limit')}</th>
+                <th className="px-4 py-3 font-semibold">{tx('الأمان', 'Security')}</th>
+                <th className="px-4 py-3 font-semibold">{t('actions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--outline-subtle)]">
@@ -534,7 +704,25 @@ export function SettingsPage(props: {
                     {(u.max_order_discount_bps / 100).toFixed(0)}%
                   </td>
                   <td className="px-4 py-3 font-semibold text-[var(--tone-success-ink)]">
-                    Argon2id PIN
+                    {tx('رمز PIN محمي', 'Protected PIN')}
+                  </td>
+                  <td className="px-4 py-3">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setEditingUser(u);
+                        setEditUserName(u.name);
+                        setEditUserRoleId(u.role_id ?? `role_${u.role_code}`);
+                        setEditUserBranchId(u.branch_id ?? activeBranchId);
+                        setEditUserPin('');
+                        setEditUserActive(true);
+                      }}
+                      icon={<Edit3 className="h-3.5 w-3.5" />}
+                    >
+                      {t('edit')}
+                    </Button>
                   </td>
                 </tr>
               ))}
@@ -543,32 +731,78 @@ export function SettingsPage(props: {
         </Card>
       ) : null}
 
+      {tab === 'printing' ? (
+        <PrintSettingsPanel
+          bootstrap={props.bootstrap}
+          user={props.user}
+          activeDeviceId={activeDeviceId}
+          onRefresh={props.onRefresh}
+          notify={props.notify}
+        />
+      ) : null}
+
       {tab === 'plugins' ? (
         <div className="space-y-5">
           <Card className="p-5">
             <h3 className="mb-1 text-sm font-bold text-[var(--ink-primary)]">
-              اختيار نوع النشاط (Presets)
+              {tx('اختيار نوع النشاط (Presets)', 'Business Vertical Presets')}
             </h3>
             <p className="mb-4 text-xs text-[var(--ink-muted)]">
-              يمكنك تحويل نفس المنصة لحظياً لتناسب متجر ملابس/تجزئة أو مطعم وكافيه أو نشاط مختلط.
+              {tx(
+                'يمكنك تحويل المنصة لحظياً لتناسب التجزئة أو المطاعم والكافيهات أو الخدمات أو المقاولات أو الموبيليا أو النشاط المختلط.',
+                'Switch active modules instantaneously across Retail, F&B, Services, Contracting, Furniture, or Hybrid presets.',
+              )}
             </p>
             <div className="grid gap-3 md:grid-cols-3">
               {(
                 [
                   {
                     id: 'retail',
-                    title: 'تجزئة ومحلات ملابس (Retail)',
-                    desc: 'باركود سريع + قفل أسعار + عملاء VIP بدون مطبخ.',
+                    title: tx('التجزئة والمحلات', 'Retail & Shops'),
+                    desc: tx(
+                      'كاشير باركود ومخازن ومحاسبة وعملاء بدون مطبخ.',
+                      'Barcode POS, stock, accounting, and CRM without kitchen.',
+                    ),
                   },
                   {
                     id: 'fnb',
-                    title: 'مطعم وكافيه (F&B)',
-                    desc: 'تفعيل شاشة المطبخ والبار والطاولات ورسوم الخدمة.',
+                    title: tx('المطاعم والكافيهات', 'Restaurants & Cafes'),
+                    desc: tx(
+                      'كاشير ومطبخ وبار وطاولات ومخازن ومحاسبة.',
+                      'POS, Kitchen/Bar KDS, dining tables, stock, and accounting.',
+                    ),
+                  },
+                  {
+                    id: 'services',
+                    title: tx('شركات الخدمات', 'Service Businesses'),
+                    desc: tx(
+                      'محاسبة موحدة وعملاء ولوحة مالك بدون كاشير.',
+                      'Unified accounting, CRM, and Owner Dashboard without POS.',
+                    ),
+                  },
+                  {
+                    id: 'contracting',
+                    title: tx('المقاولات والمشاريع', 'Contracting & Projects'),
+                    desc: tx(
+                      'محاسبة ومخازن خامات وعملاء بدون كاشير.',
+                      'Project accounting, material warehouses, and CRM without POS.',
+                    ),
+                  },
+                  {
+                    id: 'furniture',
+                    title: tx('الموبيليا والتصنيع', 'Furniture & Manufacturing'),
+                    desc: tx(
+                      'محاسبة ومخازن ومعارض وعملاء بدون كاشير.',
+                      'Manufacturing accounting, showrooms stock, and CRM without POS.',
+                    ),
                   },
                   {
                     id: 'hybrid',
-                    title: 'الوضع المختلط (Hybrid)',
-                    desc: 'بيع تجزئة + بار/مطبخ معاً في نفس الكاشير.',
+                    title: tx('نشاط مختلط', 'Hybrid Operations'),
+                    desc: tx(
+                      'تجزئة مع بار ومطبخ على دفتر مالي واحد.',
+                      'Retail store with bar/kitchen on a single general ledger.',
+                    ),
                   },
                 ] as const
               ).map((preset) => {
@@ -589,7 +823,7 @@ export function SettingsPage(props: {
                       <span className="text-xs font-extrabold text-[var(--ink-primary)]">
                         {preset.title}
                       </span>
-                      {active ? <Badge tone="info">نشط</Badge> : null}
+                      {active ? <Badge tone="info">{tx('نشط', 'Active')}</Badge> : null}
                     </div>
                     <p className="mt-1.5 text-[11px] text-[var(--ink-secondary)]">{preset.desc}</p>
                   </button>
@@ -602,11 +836,13 @@ export function SettingsPage(props: {
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-[var(--ink-primary)]">
-                  مدير الإضافات والاعتماديات (Plugin Manager)
+                  {tx('مدير الإضافات والاعتماديات', 'Plugins & Dependencies')}
                 </h3>
                 <p className="text-xs text-[var(--ink-muted)]">
-                  يعرض حالة التفعيل، الاعتماديات المتبادلة، وفتحات الواجهة (UI Slots) المحمية داخل{' '}
-                  <code>PluginErrorBoundary</code>.
+                  {tx(
+                    'تحكم في الوحدات المفعّلة واعتمادياتها مع عزل كامل لكل شاشة.',
+                    'Manage active modules and dependencies with isolated screens.',
+                  )}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -661,14 +897,14 @@ export function SettingsPage(props: {
 
                         <button
                           type="button"
-                          disabled={pluginBusy || isLocked}
+                          disabled={pluginBusy}
                           onClick={() => void handleTogglePlugin(p.manifest.id, !p.is_enabled)}
                           title={
                             isLocked
-                              ? `مقفولة لأنها مطلوبة من: ${dependents.map((d) => d.manifest.brand_name).join('، ')}`
+                              ? `مطلوبة من: ${dependents.map((d) => d.manifest.brand_name).join('، ')} — اضغط للتعطيل مع التابعين`
                               : p.is_enabled
-                                ? 'إيقاف الإضافة'
-                                : 'تفعيل الإضافة'
+                                ? 'تعطيل'
+                                : 'تفعيل'
                           }
                           className={`inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-[var(--radius-control)] border px-3 py-1 text-[11px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-65 ${
                             p.is_enabled
@@ -736,7 +972,10 @@ export function SettingsPage(props: {
               سجل مقترحات المساعد الذكي (NexPilot)
             </h3>
             <p className="text-xs text-[var(--ink-muted)]">
-              بوابة الأمان تمنع أي وكيل ذكاء اصطناعي من التعديل المباشر — ينفذ فقط مسودة Dry-Run بانتظار موافقة + PIN المالك.
+              {tx(
+                'بوابة الأمان تمنع أي تعديل مباشر — كل مقترح ينتظر اعتماد المالك برمز PIN.',
+                'Security gate blocks direct edits — every proposal requires Owner PIN approval.',
+              )}
             </p>
           </div>
           {props.bootstrap.proposals.length === 0 ? (
@@ -1065,8 +1304,8 @@ export function SettingsPage(props: {
       {/* Add Staff Drawer */}
       <Drawer
         open={staffDrawerOpen}
-        title="إضافة موظف جديد للنظام"
-        subtitle="يتم تشفير الرقم السري (PIN) تلقائياً بخوارزمية Argon2id"
+        title={tx('إضافة موظف جديد', 'Add Staff Member')}
+        subtitle={tx('يُحفظ رمز PIN بشكل مشفّر وآمن', 'PIN is stored securely')}
         onClose={() => setStaffDrawerOpen(false)}
       >
         <form
@@ -1293,12 +1532,23 @@ export function SettingsPage(props: {
           }}
           className="space-y-4 text-xs"
         >
+          {pendingPluginOp?.kind === 'toggle' &&
+          pendingPluginOp.dependentNames &&
+          pendingPluginOp.dependentNames.length > 0 ? (
+            <div className="rounded-[var(--radius-control)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 text-xs text-[var(--tone-warning-ink)]">
+              <div className="font-bold">إضافات تابعة نشطة</div>
+              <div className="mt-0.5">
+                سيتم تعطيل الإضافات التابعة معاً:{' '}
+                <strong>{pendingPluginOp.dependentNames.join('، ')}</strong>
+              </div>
+            </div>
+          ) : null}
           <p className="leading-relaxed text-[var(--ink-secondary)]">
-            تغيير وضع النشاط أو تفعيل/تعطيل الإضافات يتطلب إدخال رقم <strong>Developer PIN</strong> الخاص بمطوري NexSolutions.
+            أدخل رقم <strong>Developer PIN</strong> للمتابعة.
           </p>
           <div>
             <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-              الرقم السري للمطور (Developer PIN)
+              رقم PIN المطور
             </label>
             <input
               type="password"
@@ -1326,16 +1576,220 @@ export function SettingsPage(props: {
             </Button>
             <Button
               type="submit"
-              variant="primary"
+              variant={
+                pendingPluginOp?.kind === 'toggle' && pendingPluginOp.cascadeDependents
+                  ? 'danger'
+                  : 'primary'
+              }
               size="sm"
               disabled={pluginBusy || !devPinInput.trim()}
               loading={pluginBusy}
             >
-              {pluginBusy ? 'جاري التحقق...' : 'تأكيد وتنفيذ'}
+              {pluginBusy
+                ? tx('جاري التنفيذ...', 'Working...')
+                : pendingPluginOp?.kind === 'toggle' && pendingPluginOp.cascadeDependents
+                  ? t('storeDisableWithDeps')
+                  : t('confirm')}
             </Button>
           </div>
         </form>
       </Modal>
+
+      {/* Audited Edit Branch Drawer */}
+      <Drawer
+        open={editingBranch !== null}
+        title={t('settingsEditBranch')}
+        subtitle={editingBranch?.code}
+        onClose={() => setEditingBranch(null)}
+      >
+        <form onSubmit={(e) => void handleUpdateBranch(e)} className="space-y-4 text-xs">
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('اسم الفرع', 'Branch Name')}
+            </label>
+            <input
+              type="text"
+              value={editBranchName}
+              onChange={(e) => setEditBranchName(e.target.value)}
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 text-sm text-[var(--ink-primary)]"
+              required
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('العنوان', 'Address')}
+            </label>
+            <input
+              type="text"
+              value={editBranchAddress}
+              onChange={(e) => setEditBranchAddress(e.target.value)}
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 text-xs text-[var(--ink-primary)]"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('الهاتف', 'Phone')}
+            </label>
+            <input
+              type="text"
+              value={editBranchPhone}
+              onChange={(e) => setEditBranchPhone(e.target.value)}
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 text-xs text-[var(--ink-primary)] tabular-nums"
+            />
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 font-semibold text-[var(--ink-primary)]">
+            <input
+              type="checkbox"
+              checked={editBranchActive}
+              onChange={(e) => setEditBranchActive(e.target.checked)}
+              className="rounded border-[var(--outline-strong)]"
+            />
+            <span>{tx('الفرع نشط', 'Branch Active')}</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setEditingBranch(null)}>
+              {t('cancel')}
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={editBranchBusy} loading={editBranchBusy}>
+              {t('saveChanges')}
+            </Button>
+          </div>
+        </form>
+      </Drawer>
+
+      {/* Audited Edit Warehouse Drawer */}
+      <Drawer
+        open={editingWh !== null}
+        title={t('settingsEditWarehouse')}
+        subtitle={editingWh?.branch_name}
+        onClose={() => setEditingWh(null)}
+      >
+        <form onSubmit={(e) => void handleUpdateWarehouse(e)} className="space-y-4 text-xs">
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('اسم المخزن', 'Warehouse Name')}
+            </label>
+            <input
+              type="text"
+              value={editWhName}
+              onChange={(e) => setEditWhName(e.target.value)}
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 text-sm text-[var(--ink-primary)]"
+              required
+            />
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 font-semibold text-[var(--ink-primary)]">
+            <input
+              type="checkbox"
+              checked={editWhDefault}
+              onChange={(e) => setEditWhDefault(e.target.checked)}
+              className="rounded border-[var(--outline-strong)]"
+            />
+            <span>{tx('مخزن صرف الكاشير الرئيسي', 'Default POS Prep Warehouse')}</span>
+          </label>
+          <label className="flex cursor-pointer items-center gap-2 font-semibold text-[var(--ink-primary)]">
+            <input
+              type="checkbox"
+              checked={editWhActive}
+              onChange={(e) => setEditWhActive(e.target.checked)}
+              className="rounded border-[var(--outline-strong)]"
+            />
+            <span>{tx('المخزن نشط', 'Warehouse Active')}</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setEditingWh(null)}>
+              {t('cancel')}
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={editWhBusy} loading={editWhBusy}>
+              {t('saveChanges')}
+            </Button>
+          </div>
+        </form>
+      </Drawer>
+
+      {/* Audited Edit Staff Drawer (with optional PIN reset & last-owner guard) */}
+      <Drawer
+        open={editingUser !== null}
+        title={t('settingsEditUser')}
+        subtitle={editingUser?.role_name}
+        onClose={() => setEditingUser(null)}
+      >
+        <form onSubmit={(e) => void handleUpdateUser(e)} className="space-y-4 text-xs">
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('الاسم', 'Name')}
+            </label>
+            <input
+              type="text"
+              value={editUserName}
+              onChange={(e) => setEditUserName(e.target.value)}
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 text-sm text-[var(--ink-primary)]"
+              required
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('الدور والصلاحية', 'Role')}
+            </label>
+            <select
+              value={editUserRoleId}
+              onChange={(e) => setEditUserRoleId(e.target.value)}
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs font-semibold text-[var(--ink-primary)]"
+            >
+              {props.bootstrap.roles.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {ROLE_AR[r.code] ?? r.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('الفرع', 'Branch')}
+            </label>
+            <select
+              value={editUserBranchId}
+              onChange={(e) => setEditUserBranchId(e.target.value)}
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs font-semibold text-[var(--ink-primary)]"
+            >
+              {props.bootstrap.branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {t('settingsResetPin')} ({tx('اختياري', 'Optional')})
+            </label>
+            <input
+              type="password"
+              inputMode="numeric"
+              value={editUserPin}
+              onChange={(e) => setEditUserPin(e.target.value)}
+              placeholder="••••"
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-3 text-center font-bold tracking-widest text-[var(--ink-primary)]"
+            />
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 font-semibold text-[var(--ink-primary)]">
+            <input
+              type="checkbox"
+              checked={editUserActive}
+              onChange={(e) => setEditUserActive(e.target.checked)}
+              className="rounded border-[var(--outline-strong)]"
+            />
+            <span>{tx('الحساب نشط', 'Account Active')}</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setEditingUser(null)}>
+              {t('cancel')}
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={editUserBusy} loading={editUserBusy}>
+              {t('saveChanges')}
+            </Button>
+          </div>
+        </form>
+      </Drawer>
     </div>
   );
 }

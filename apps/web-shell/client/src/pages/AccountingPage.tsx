@@ -41,6 +41,7 @@ import {
   parseEgpToPiasters,
   translateErrorAr,
 } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import type {
   AccountBalanceLine,
   AccountingOverviewData,
@@ -68,6 +69,7 @@ export function AccountingPage(props: {
   onRefresh: () => Promise<void>;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
+  const { t, tx } = useI18n();
   const todayStr = new Date().toISOString().slice(0, 10);
   const monthStartStr = `${todayStr.slice(0, 7)}-01`;
 
@@ -408,8 +410,8 @@ export function AccountingPage(props: {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="المحاسبة والمصروفات والضرائب (NexBooks)"
-        subtitle="كل قيد يُنشأ آلياً عند البيع أو المرتجع أو الشراء أو الصرف — مع شجرة الـ 35 حساب وتصدير Excel أوفلاين"
+        title={t('accountingTitle')}
+        subtitle={tx('دليل الحسابات والقيود اليومية والمصروفات والضريبة', 'Chart of accounts, journals, expenses, and VAT')}
         actions={
           <>
             <a
@@ -418,7 +420,7 @@ export function AccountingPage(props: {
               className="inline-flex min-h-[var(--control-height)] items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3 py-1.5 text-xs font-bold text-[var(--tone-success-ink)] hover:opacity-90"
             >
               <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
-              <span>تصدير Excel (.xlsx)</span>
+              <span>{t('exportExcel')}</span>
             </a>
             <a
               href={exportCsvHref}
@@ -426,7 +428,7 @@ export function AccountingPage(props: {
               className="inline-flex min-h-[var(--control-height)] items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-1.5 text-xs font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
-              <span>CSV</span>
+              <span>{t('exportCsv')}</span>
             </a>
             <Button
               type="button"
@@ -438,7 +440,7 @@ export function AccountingPage(props: {
               }}
               icon={<Plus className="h-4 w-4" aria-hidden="true" />}
             >
-              تسجيل مصروف
+              {tx('مصروف جديد', 'Add Expense')}
             </Button>
           </>
         }

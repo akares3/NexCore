@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { defineAction } from '@nexcore/core';
+import { assertPathWithinAllowedRoots, defineAction } from '@nexcore/core';
 import {
   buildCsvContent,
   buildXlsxBuffer,
@@ -56,6 +56,18 @@ function requireInt(obj: Record<string, unknown>, field: string, actionName: str
   return parsed;
 }
 
+function optionalInt(obj: Record<string, unknown>, field: string): number | undefined {
+  const raw = obj[field];
+  if (raw === undefined || raw === null || raw === '') {
+    return undefined;
+  }
+  const parsed = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : Number.NaN;
+  if (!Number.isInteger(parsed)) {
+    throw new Error(`${field} must be an integer`);
+  }
+  return parsed;
+}
+
 function parseArrayInput(raw: unknown, field: string, actionName: string): unknown[] {
   if (Array.isArray(raw)) {
     return raw;
@@ -67,6 +79,16 @@ function parseArrayInput(raw: unknown, field: string, actionName: string): unkno
     }
   }
   throw new Error(`${actionName}.${field} must be an array`);
+}
+
+function optionalBoolean(obj: Record<string, unknown>, field: string): boolean {
+  const val = obj[field];
+  return val === true || val === 1 || val === '1' || val === 'true';
+}
+
+function lastDayOfMonthIso(year: number, month: number): string {
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return `${String(year)}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
 }
 
 function todayIsoDate(): string {
@@ -972,6 +994,7 @@ export interface PeriodCloseInput {
   year: number;
   month: number;
   closed_by_user_id: string;
+  close_to_retained_earnings?: boolean;
 }
 
 export interface PeriodCloseOutput {
@@ -985,13 +1008,16 @@ export interface PeriodCloseOutput {
   entry_count: number;
   total_debit_piasters: number;
   total_credit_piasters: number;
+  closing_journal_entry_id: string | null;
+  net_income_closed_piasters: number;
 }
 
 export const accountingPeriodCloseAction = defineAction<PeriodCloseInput, PeriodCloseOutput>({
   name: 'accounting.period.close',
   module: 'accounting',
   permissionCode: 'accounting.period.close',
-  description: 'Close a monthly accounting period and lock further direct journal posting',
+  description:
+    'Close a monthly accounting period, optionally transferring P&L accounts (4xxx/5xxx/6xxx) to Retained Earnings (3030), and lock further posting',
   supportsIdempotency: true,
   supportsDryRun: true,
   isWrite: true,
@@ -1011,6 +1037,7 @@ export const accountingPeriodCloseAction = defineAction<PeriodCloseInput, Period
       year,
       month,
       closed_by_user_id: requireString(obj, 'closed_by_user_id', 'accounting.period.close'),
+      close_to_retained_earnings: optionalBoolean(obj, 'close_to_retained_earnings'),
     };
   },
   getEntityId(_input, output) {
@@ -1058,6 +1085,98 @@ export const accountingPeriodCloseAction = defineAction<PeriodCloseInput, Period
       );
     }
 
+    let closingJournalEntryId: string | null = null;
+    let netIncomeClosedPiasters = 0;
+
+    if (input.close_to_retained_earnings) {
+      const plRows = ctx.db
+        .prepare(
+          `SELECT a.id AS account_id,
+                  a.code AS account_code,
+                  a.account_type,
+                  COALESCE(SUM(jl.debit_piasters), 0) AS sum_debit,
+                  COALESCE(SUM(jl.credit_piasters), 0) AS sum_credit
+           FROM journal_entries je
+           JOIN journal_lines jl ON jl.journal_entry_id = je.id
+           JOIN accounts a ON a.id = jl.account_id
+           WHERE je.period_id = ?
+             AND je.branch_id = ?
+             AND a.account_type IN ('revenue', 'expense')
+           GROUP BY a.id, a.code, a.account_type
+           ORDER BY a.code ASC`,
+        )
+        .all(periodRow.id, input.branch_id) as Array<{
+        account_id: string;
+        account_code: string;
+        account_type: 'revenue' | 'expense';
+        sum_debit: number;
+        sum_credit: number;
+      }>;
+
+      const closingLines: JournalLineInput[] = [];
+      let netCreditMinusDebit = 0;
+
+      for (const row of plRows) {
+        const debit = Number(row.sum_debit);
+        const credit = Number(row.sum_credit);
+        const diff = credit - debit; // positive = net credit balance (typical revenue); negative = net debit (typical expense)
+        if (diff === 0) continue;
+
+        netCreditMinusDebit += diff;
+        if (diff > 0) {
+          // Close net credit balance by debiting the account
+          closingLines.push({
+            account_id: row.account_id,
+            debit_piasters: diff,
+            credit_piasters: 0,
+            memo: `Period close ${input.year}-${String(input.month).padStart(2, '0')} (${row.account_code})`,
+          });
+        } else {
+          // Close net debit balance by crediting the account
+          closingLines.push({
+            account_id: row.account_id,
+            debit_piasters: 0,
+            credit_piasters: Math.abs(diff),
+            memo: `Period close ${input.year}-${String(input.month).padStart(2, '0')} (${row.account_code})`,
+          });
+        }
+      }
+
+      if (closingLines.length > 0) {
+        netIncomeClosedPiasters = netCreditMinusDebit;
+        if (netCreditMinusDebit > 0) {
+          closingLines.push({
+            system_role: 'retained_earnings',
+            debit_piasters: 0,
+            credit_piasters: netCreditMinusDebit,
+            memo: `Transfer net income to Retained Earnings (${input.year}-${String(input.month).padStart(2, '0')})`,
+          });
+        } else if (netCreditMinusDebit < 0) {
+          closingLines.push({
+            system_role: 'retained_earnings',
+            debit_piasters: Math.abs(netCreditMinusDebit),
+            credit_piasters: 0,
+            memo: `Transfer net loss to Retained Earnings (${input.year}-${String(input.month).padStart(2, '0')})`,
+          });
+        }
+
+        const closingJe = postBalancedJournalEntry(ctx.db, {
+          branchId: input.branch_id,
+          periodId: periodRow.id,
+          entryDate: lastDayOfMonthIso(input.year, input.month),
+          description: `Period Closing Voucher ${input.year}-${String(input.month).padStart(2, '0')} -> Retained Earnings (3030)`,
+          referenceType: 'period_close',
+          referenceId: periodRow.id,
+          idempotencyKey: ctx.dryRun
+            ? `dry_period_close_je_${periodRow.id}_${ctx.idempotencyKey}`
+            : `period_close_je_${periodRow.id}_${ctx.idempotencyKey}`,
+          createdBy: input.closed_by_user_id,
+          lines: closingLines,
+        });
+        closingJournalEntryId = closingJe.journal_entry_id;
+      }
+    }
+
     const summary = ctx.db
       .prepare(
         `SELECT COUNT(DISTINCT je.id) AS entry_count,
@@ -1099,6 +1218,8 @@ export const accountingPeriodCloseAction = defineAction<PeriodCloseInput, Period
       entry_count: Number(summary.entry_count),
       total_debit_piasters: Number(summary.total_debit_piasters),
       total_credit_piasters: Number(summary.total_credit_piasters),
+      closing_journal_entry_id: closingJournalEntryId,
+      net_income_closed_piasters: netIncomeClosedPiasters,
     };
   },
 });
@@ -1435,6 +1556,7 @@ export const accountingReportsDailyProfitLossAction = defineAction<
            AND je.entry_date >= ?
            AND je.entry_date <= ?
            AND a.account_type IN ('revenue', 'expense')
+           AND COALESCE(je.reference_type, '') <> 'period_close'
          GROUP BY je.entry_date, a.account_type, a.system_role
          ORDER BY je.entry_date ASC`,
       )
@@ -1568,6 +1690,7 @@ export const accountingReportsVatAction = defineAction<ReportVatInput, ReportVat
          JOIN journal_lines jl ON jl.journal_entry_id = je.id
          JOIN accounts a ON a.id = jl.account_id
          WHERE je.branch_id = ?
+           AND COALESCE(je.reference_type, '') <> 'period_close'
            AND (
              (ap.year = ? AND ap.month = ?)
              OR substr(je.entry_date, 1, 7) = ?
@@ -1587,6 +1710,7 @@ export const accountingReportsVatAction = defineAction<ReportVatInput, ReportVat
          FROM journal_entries je
          JOIN accounting_periods ap ON ap.id = je.period_id
          WHERE je.branch_id = ?
+           AND COALESCE(je.reference_type, '') <> 'period_close'
            AND (
              (ap.year = ? AND ap.month = ?)
              OR substr(je.entry_date, 1, 7) = ?
@@ -1813,12 +1937,20 @@ export const accountingReportsDailyExportAction = defineAction<
       row.memo,
     ]);
 
-    const filePath =
-      input.output_path ??
-      path.join(
-        os.tmpdir(),
-        `nexcore-daily-export-${input.branch_id}-${input.from_date}-to-${input.to_date}.${input.format}`,
-      );
+    const allowedExportRoots = [
+      process.env['NEXCORE_EXPORTS_DIR'] ?? path.join(os.homedir(), '.nexcore', 'exports'),
+      os.tmpdir(),
+    ];
+    const defaultExportPath = path.join(
+      os.tmpdir(),
+      `nexcore-daily-export-${input.branch_id}-${input.from_date}-to-${input.to_date}.${input.format}`,
+    );
+    const filePath = input.output_path
+      ? assertPathWithinAllowedRoots(input.output_path, allowedExportRoots, {
+          label: 'accounting.reports.dailyExport.output_path',
+          allowedExtensions: [`.${input.format}`],
+        })
+      : defaultExportPath;
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
 
     let payloadBuffer: Buffer;
@@ -1840,6 +1972,159 @@ export const accountingReportsDailyExportAction = defineAction<
       total_debit_piasters: totalDebit,
       total_credit_piasters: totalCredit,
       rows,
+    };
+  },
+});
+
+export interface AccountingOverviewInput {
+  branch_id: string;
+  from_date: string;
+  to_date: string;
+  year: number;
+  month: number;
+}
+
+export interface AccountingOverviewOutput {
+  branch_id: string;
+  from_date: string;
+  to_date: string;
+  year: number;
+  month: number;
+  balances: ReportBalancesOutput;
+  pnl: ReportDailyProfitLossOutput;
+  vat: ReportVatOutput;
+  expenses: Array<Record<string, unknown>>;
+  periods: Array<Record<string, unknown>>;
+  journal_entries: Array<Record<string, unknown>>;
+  payment_breakdown: Array<{ payment_method: string; total_piasters: number }>;
+}
+
+export const accountingOverviewReadAction = defineAction<
+  AccountingOverviewInput,
+  AccountingOverviewOutput
+>({
+  name: 'accounting.overview.read',
+  module: 'accounting',
+  permissionCode: 'accounting.reports.read',
+  description:
+    'Returns the complete branch accounting overview (trial balance, P&L, VAT, expenses, periods, journal entries, and payment breakdown).',
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'branch',
+  validate(raw) {
+    const obj = asRecord(raw, 'accounting.overview.read');
+    const now = new Date();
+    const todayStr = now.toISOString().slice(0, 10);
+    const monthStartStr = `${todayStr.slice(0, 7)}-01`;
+    const fromDate = parseIsoYearMonth(optionalString(obj, 'from_date') ?? monthStartStr).datePart;
+    const toDate = parseIsoYearMonth(optionalString(obj, 'to_date') ?? todayStr).datePart;
+    if (fromDate > toDate) {
+      throw new Error('from_date must be <= to_date');
+    }
+    const year = optionalInt(obj, 'year') ?? now.getUTCFullYear();
+    const month = optionalInt(obj, 'month') ?? now.getUTCMonth() + 1;
+    if (year < 2020) {
+      throw new Error('accounting.overview.read.year must be >= 2020');
+    }
+    if (month < 1 || month > 12) {
+      throw new Error('accounting.overview.read.month must be between 1 and 12');
+    }
+    return {
+      branch_id: requireString(obj, 'branch_id', 'accounting.overview.read'),
+      from_date: fromDate,
+      to_date: toDate,
+      year,
+      month,
+    };
+  },
+  getEntityId: (input) => input.branch_id,
+  handler(ctx, input) {
+    const balances = accountingReportsBalancesAction.definition.handler(ctx, {
+      branch_id: input.branch_id,
+    });
+    const pnl = accountingReportsDailyProfitLossAction.definition.handler(ctx, {
+      branch_id: input.branch_id,
+      from_date: input.from_date,
+      to_date: input.to_date,
+    });
+    const vat = accountingReportsVatAction.definition.handler(ctx, {
+      branch_id: input.branch_id,
+      year: input.year,
+      month: input.month,
+    });
+
+    const expenses = ctx.db
+      .prepare(
+        `SELECT e.id, e.category_id, ec.name AS category_name, e.amount_piasters,
+                e.paid_from_account_role, e.notes, e.journal_entry_id, e.created_at,
+                u.name AS created_by_name, app.name AS approved_by_name
+         FROM expenses e
+         JOIN expense_categories ec ON ec.id = e.category_id
+         LEFT JOIN users u ON u.id = e.created_by
+         LEFT JOIN users app ON app.id = e.approved_by_user_id
+         WHERE e.branch_id = ?
+         ORDER BY e.created_at DESC
+         LIMIT 100`,
+      )
+      .all(input.branch_id) as unknown as Array<Record<string, unknown>>;
+
+    const periods = ctx.db
+      .prepare(
+        `SELECT id, year, month, status, closed_at
+         FROM accounting_periods
+         WHERE branch_id = ?
+         ORDER BY year DESC, month DESC`,
+      )
+      .all(input.branch_id) as unknown as Array<Record<string, unknown>>;
+
+    const journalHeaders = ctx.db
+      .prepare(
+        `SELECT id, entry_number, entry_date, description, reference_type, reference_id, created_at
+         FROM journal_entries
+         WHERE branch_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 30`,
+      )
+      .all(input.branch_id) as unknown as Array<Record<string, unknown>>;
+
+    const jlStmt = ctx.db.prepare(
+      `SELECT jl.id, jl.account_id, a.code AS account_code, a.name AS account_name,
+              jl.debit_piasters, jl.credit_piasters, jl.memo
+       FROM journal_lines jl
+       JOIN accounts a ON a.id = jl.account_id
+       WHERE jl.journal_entry_id = ?
+       ORDER BY jl.rowid ASC`,
+    );
+
+    const journalEntries = journalHeaders.map((je) => ({
+      ...je,
+      lines: jlStmt.all(String(je['id'])),
+    }));
+
+    const paymentBreakdown = ctx.db
+      .prepare(
+        `SELECT op.payment_method, COALESCE(SUM(op.amount_piasters), 0) AS total_piasters
+         FROM order_payments op
+         JOIN orders o ON o.id = op.order_id
+         WHERE o.branch_id = ? AND op.payment_kind = 'sale' AND o.status IN ('completed', 'out_with_courier')
+         GROUP BY op.payment_method`,
+      )
+      .all(input.branch_id) as unknown as Array<{ payment_method: string; total_piasters: number }>;
+
+    return {
+      branch_id: input.branch_id,
+      from_date: input.from_date,
+      to_date: input.to_date,
+      year: input.year,
+      month: input.month,
+      balances,
+      pnl,
+      vat,
+      expenses,
+      periods,
+      journal_entries: journalEntries,
+      payment_breakdown: paymentBreakdown,
     };
   },
 });

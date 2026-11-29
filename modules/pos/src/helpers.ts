@@ -5,7 +5,7 @@ import {
   resolveBranchTaxPolicy,
   type OrderChannelType,
 } from '@nexcore/accounting';
-import { verifyPinOrPassword } from '@nexcore/core';
+import { verifyDbUserPinWithLockout } from '@nexcore/core';
 
 export type VoidStage = 'before_prep' | 'after_prep' | 'served';
 export type PaymentMethod = 'cash' | 'card' | 'wallet' | 'instapay' | 'cod' | 'aggregator_app';
@@ -122,19 +122,14 @@ export function requireManagerOrOwner(
 }
 
 /**
- * Verifies a user's PIN using the Phase 1 Argon2id password/PIN verifier.
+ * Verifies a user's PIN using the Phase 1 Argon2id verifier with 5/10/15 lockout enforcement.
  */
 export function verifyUserPin(db: DatabaseSync, userId: string, rawPin: string): void {
-  const row = db
-    .prepare('SELECT id, is_active, pin_code_hash FROM users WHERE id = ?')
-    .get(userId) as { id: string; is_active: number; pin_code_hash: string } | undefined;
-
-  if (!row || row.is_active !== 1) {
-    throw new Error(`USER_NOT_FOUND_OR_INACTIVE: '${userId}'`);
-  }
-  if (!verifyPinOrPassword(rawPin, row.pin_code_hash)) {
-    throw new Error(`INVALID_PIN: PIN verification failed for user '${userId}'`);
-  }
+  verifyDbUserPinWithLockout(db, {
+    userId,
+    rawPin,
+    errorPrefix: 'INVALID_PIN',
+  });
 }
 
 /**

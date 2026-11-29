@@ -28,6 +28,7 @@ import {
   type PilotScannedAgentDto,
 } from '../lib/api';
 import { PROPOSAL_STATUS_AR, formatDateTime, translateErrorAr } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import type { AuthUser, BootstrapData, NavRoute, ProposalRecord } from '../lib/types';
 
 export type PilotTabId = 'copilot' | 'studio';
@@ -41,6 +42,7 @@ export function PilotPage(props: {
   onRefresh: () => Promise<void>;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
+  const { t, tx } = useI18n();
   const [tab, setTab] = useState<PilotTabId>(
     props.activeTab === 'studio' ? 'studio' : 'copilot',
   );
@@ -245,10 +247,10 @@ export function PilotPage(props: {
   };
 
   return (
-    <div className="space-y-6 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto">
+    <div className="mx-auto max-w-6xl space-y-5">
       <PageHeader
-        title="NexPilot — مساعد المالك الذكي واستوديو المطور"
-        subtitle="اربط أدوات الذكاء الاصطناعي المثبتة على جهازك بضغطة زر للتحليل والاستعلام الآمن، أو أنشئ إضافات جديدة مقفولة برقم PIN المطور."
+        title={t('pilotTitle')}
+        subtitle={t('pilotSubtitle')}
         actions={
           <div className="flex items-center gap-2">
             <Button
@@ -258,12 +260,12 @@ export function PilotPage(props: {
                 void loadAgents(true);
               }}
               disabled={loadingAgents}
-              icon={<RefreshCw className={`h-4 w-4 ${loadingAgents ? 'animate-spin' : ''}`} />}
+              icon={<RefreshCw className={`h-3.5 w-3.5 ${loadingAgents ? 'animate-spin' : ''}`} strokeWidth={1.5} />}
             >
-              فحص الأدوات المحلية
+              {tx('فحص الأدوات', 'Scan Tools')}
             </Button>
             <Button variant="secondary" size="sm" onClick={() => props.onNavigate('launcher')}>
-              العودة للـ Launcher
+              {t('routeLauncher')}
             </Button>
           </div>
         }
@@ -274,71 +276,77 @@ export function PilotPage(props: {
         <button
           type="button"
           onClick={() => selectTab('copilot')}
-          className={`flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition ${
+          className={`flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] px-3 text-xs font-semibold transition-colors ${
             tab === 'copilot'
-              ? 'bg-indigo-600 text-white shadow-sm'
-              : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+              ? 'bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+              : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)]'
           }`}
         >
-          <Bot className="h-4 w-4" />
-          <span>مساعد المالك والربط السريع (Copilot)</span>
+          <Bot className="h-3.5 w-3.5" strokeWidth={1.5} />
+          <span>{t('pilotTabCopilot')}</span>
         </button>
         <button
           type="button"
           onClick={() => selectTab('studio')}
-          className={`flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold transition ${
+          className={`flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] px-3 text-xs font-semibold transition-colors ${
             tab === 'studio'
-              ? 'bg-purple-700 text-white shadow-sm'
-              : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+              ? 'bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+              : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)]'
           }`}
         >
-          <Hammer className="h-4 w-4" />
-          <span>استوديو المطور لتوليد الإضافات</span>
-          <Lock className="h-3 w-3 opacity-80" />
+          <Hammer className="h-3.5 w-3.5" strokeWidth={1.5} />
+          <span>{t('pilotTabStudio')}</span>
+          <Lock className="h-3 w-3 opacity-80" strokeWidth={1.5} />
         </button>
       </div>
 
       {tab === 'copilot' ? (
-        <div className="space-y-6">
+        <div className="space-y-5">
           {/* Branch Scope Toggle */}
-          <Card className="p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3 text-xs">
-              <ShieldAlert className="h-5 w-5 text-emerald-600 shrink-0" />
+          <Card className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+            <div className="flex items-center gap-2.5 text-xs">
+              <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--tone-success-ink)]" strokeWidth={1.5} />
               <div>
-                <div className="font-bold text-[var(--ink-primary)]">
-                  صلاحيات المساعد: قراءة فقط + مسودات Dry-Run بانتظار PIN المالك
+                <div className="font-semibold text-[var(--ink-primary)]">
+                  {tx(
+                    'صلاحيات المساعد: قراءة فقط مع مسودات بانتظار اعتماد المالك',
+                    'Assistant access: read-only with owner-approved draft proposals',
+                  )}
                 </div>
                 <div className="text-[var(--ink-muted)]">
-                  لا يمكن لأي وكيل ذكاء اصطناعي تغيير الفواتير أو الرصيد مباشرة، ويُعزل التوكن بالفرع المختار.
+                  {tx(
+                    'لا يمكن تعديل الفواتير أو الأرصدة مباشرة، وتُعزل الصلاحية بنطاق الفرع المختار.',
+                    'Invoices and balances cannot be modified directly; access is scoped per branch.',
+                  )}
                 </div>
               </div>
             </div>
             {props.user.role_code === 'owner' ? (
-              <label className="flex items-center gap-2 text-xs font-semibold text-[var(--ink-primary)] cursor-pointer">
+              <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--ink-primary)]">
                 <input
                   type="checkbox"
                   checked={scopeAllBranches}
                   onChange={(e) => setScopeAllBranches(e.target.checked)}
                   className="rounded border-[var(--outline-strong)]"
                 />
-                <span>سماح بقراءة كل الفروع (All Branches)</span>
+                <span>{tx('قراءة كل الفروع', 'All Branches')}</span>
               </label>
             ) : null}
           </Card>
 
           {/* Local CLI Agents Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
             {agents.map((agent) => {
               const conn = connections.find((c) => c.agent_id === agent.id);
               const isBusy = connectBusyId === agent.id;
 
               return (
-                <Card key={agent.id} className="p-5 flex flex-col justify-between space-y-4">
+                <Card key={agent.id} className="flex flex-col justify-between space-y-4 p-4">
                   <div>
-                    <div className="flex items-start justify-between gap-2 mb-2">
+                    <div className="mb-2 flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2.5">
-                        <div className="p-2 rounded-lg bg-[var(--surface-subtle)]">
-                          <Terminal className="h-5 w-5 text-indigo-600" />
+                        <div className="flex h-9 w-9 items-center justify-center rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)]">
+                          <Terminal className="h-4 w-4 text-[var(--ink-primary)]" strokeWidth={1.5} />
                         </div>
                         <div>
                           <div className="text-sm font-bold text-[var(--ink-primary)]">
@@ -362,24 +370,24 @@ export function PilotPage(props: {
                         }
                       >
                         {conn
-                          ? 'متصل الآن'
+                          ? tx('متصل', 'Connected')
                           : agent.status === 'ready'
-                            ? 'جاهز'
+                            ? tx('جاهز', 'Ready')
                             : agent.status === 'needs_login'
-                              ? 'يحتاج تسجيل دخول'
-                              : 'غير مثبّت'}
+                              ? tx('يتطلب دخول', 'Sign In')
+                              : tx('غير مثبّت', 'Not Installed')}
                       </Badge>
                     </div>
                     <p className="text-xs text-[var(--ink-secondary)]">{agent.authDetailsAr}</p>
                     {conn ? (
-                      <div className="mt-2 text-[11px] text-[var(--tone-success-ink)] bg-[var(--tone-success-bg)] rounded-lg px-2.5 py-1.5">
-                        النطاق: {conn.all_branches ? 'كل الفروع' : conn.branch_id}
+                      <div className="mt-2 rounded-[var(--radius-control)] bg-[var(--tone-success-bg)] px-2.5 py-1.5 text-[11px] text-[var(--tone-success-ink)]">
+                        {tx('النطاق', 'Scope')}: {conn.all_branches ? tx('كل الفروع', 'All Branches') : conn.branch_id}
                       </div>
                     ) : null}
                   </div>
 
                   {agent.supportsAutoConnect ? (
-                    <div className="pt-3 border-t border-[var(--outline-subtle)] flex items-center justify-between gap-2">
+                    <div className="flex items-center justify-between gap-2 border-t border-[var(--outline-subtle)] pt-3">
                       {conn ? (
                         <Button
                           variant="danger"
@@ -388,9 +396,9 @@ export function PilotPage(props: {
                           onClick={() => {
                             void handleDisconnect(agent.id);
                           }}
-                          icon={<Unlink className="h-3.5 w-3.5" />}
+                          icon={<Unlink className="h-3.5 w-3.5" strokeWidth={1.5} />}
                         >
-                          {isBusy ? 'جاري الفصل...' : 'فصل وإلغاء التوكن'}
+                          {isBusy ? tx('جاري الفصل...', 'Disconnecting...') : t('pilotDisconnect')}
                         </Button>
                       ) : (
                         <Button
@@ -400,9 +408,9 @@ export function PilotPage(props: {
                           onClick={() => {
                             void handleConnect(agent.id);
                           }}
-                          icon={<Link2 className="h-3.5 w-3.5" />}
+                          icon={<Link2 className="h-3.5 w-3.5" strokeWidth={1.5} />}
                         >
-                          {isBusy ? 'جاري الربط...' : 'ربط تلقائي بضغطة زر'}
+                          {isBusy ? tx('جاري الربط...', 'Connecting...') : t('pilotConnect')}
                         </Button>
                       )}
                     </div>
@@ -411,40 +419,46 @@ export function PilotPage(props: {
               );
             })}
 
-            {/* Reserved Phase 12 Local Trained Model Slot */}
-            <Card className="p-5 flex flex-col justify-between border-dashed">
+            {/* Reserved Local Trained Model Slot */}
+            <Card className="flex flex-col justify-between border-dashed p-4">
               <div>
-                <div className="flex items-start justify-between gap-2 mb-2">
+                <div className="mb-2 flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5">
-                    <div className="p-2 rounded-lg bg-[var(--surface-subtle)]">
-                      <Cpu className="h-5 w-5 text-slate-500" />
+                    <div className="flex h-9 w-9 items-center justify-center rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)]">
+                      <Cpu className="h-4 w-4 text-[var(--ink-muted)]" strokeWidth={1.5} />
                     </div>
                     <div>
                       <div className="text-sm font-bold text-[var(--ink-primary)]">
-                        نموذج محلي مدرّب للشركة
+                        {tx('نموذج محلي للشركة', 'Local Company Model')}
                       </div>
                       <div className="text-[11px] text-[var(--ink-muted)]">
-                        local-trained-model
+                        {tx('عمل أوفلاين بالكامل', '100% offline')}
                       </div>
                     </div>
                   </div>
-                  <Badge tone="neutral">المرحلة 12</Badge>
+                  <Badge tone="neutral">{tx('قريباً', 'Upcoming')}</Badge>
                 </div>
                 <p className="text-xs text-[var(--ink-secondary)]">
-                  فتحة جاهزة لتوصيل نموذج ذكاء اصطناعي محلي مدرّب خصيصاً على بيانات شركتك بدون إنترنت في التحديثات القادمة.
+                  {tx(
+                    'مساحة جاهزة لتشغيل نموذج محلي خاص بشركتك بدون إنترنت في التحديثات القادمة.',
+                    'Reserved slot for a dedicated offline company AI model in upcoming releases.',
+                  )}
                 </p>
               </div>
             </Card>
           </div>
 
-          {/* Pending Dry-Run AI Proposals */}
-          <Card className="p-5 space-y-4">
+          {/* Pending Owner-Approval Proposals */}
+          <Card className="space-y-4 p-4">
             <div>
               <h3 className="text-sm font-bold text-[var(--ink-primary)]">
-                مقترحات التعديل بانتظار موافقة المالك ({props.bootstrap.proposals.length})
+                {tx('مقترحات بانتظار موافقة المالك', 'Pending Owner Proposals')} ({props.bootstrap.proposals.length})
               </h3>
               <p className="text-xs text-[var(--ink-muted)]">
-                كل مقترح تم فحصه بتجربة Dry-Run مع التراجع الكامل، ولن يلمس قاعدة البيانات إلا بعد تأكيدك برقم Owner PIN.
+                {tx(
+                  'تم التحقق المسبق من كل مقترح ولن يُنفّذ إلا بعد تأكيدك برمز المالك.',
+                  'Each proposal is pre-validated and executes only after Owner PIN approval.',
+                )}
               </p>
             </div>
 
@@ -625,7 +639,7 @@ export function PilotPage(props: {
               <div className="mt-4 p-4 rounded-xl bg-[var(--surface-subtle)] border border-[var(--outline-strong)] space-y-3 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-bold text-[var(--ink-primary)] flex items-center gap-1.5">
-                    <Wrench className="h-4 w-4 text-purple-600" />
+                    <Wrench className="h-4 w-4 text-[var(--ink-primary)]" strokeWidth={1.5} />
                     <span>بطاقة التوليد: {preview.card.id}</span>
                   </div>
                   <Badge tone={preview.recommendation.has_exact_conflict ? 'warning' : 'success'}>

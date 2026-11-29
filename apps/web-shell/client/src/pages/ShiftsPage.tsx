@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Clock, EyeOff, Lock, Play, RefreshCw, ShieldAlert } from 'lucide-react';
+import { Clock, EyeOff, Lock, Play, Printer, RefreshCw, ShieldAlert } from 'lucide-react';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
+import { PrintPortal, type PrintJobSpec } from '../components/PrintPortal';
 import {
   Badge,
   Button,
@@ -16,6 +17,7 @@ import {
   parseEgpToPiasters,
   translateErrorAr,
 } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import type { AuthUser, BootstrapData, ShiftRecord } from '../lib/types';
 
 const EGP_DENOMINATIONS: readonly { label: string; piasters: number }[] = [
@@ -34,7 +36,9 @@ export function ShiftsPage(props: {
   onRefresh: () => Promise<void>;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
+  const { t, tx } = useI18n();
   const [shifts, setShifts] = useState<ShiftRecord[]>([]);
+  const [printJob, setPrintJob] = useState<PrintJobSpec | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
 
   // Open shift form
@@ -278,7 +282,43 @@ export function ShiftsPage(props: {
             </Button>
           </div>
         ) : (
-          <Badge tone="success">مغلقة ومطابقة</Badge>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone="success">{tx('مغلقة', 'Closed')}</Badge>
+            {props.user.role_code !== 'cashier' ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  const branchName =
+                    props.bootstrap.branches.find((b) => b.id === s.branch_id)?.name ?? '';
+                  setPrintJob({
+                    templateId: 'thermal_80_daily_close',
+                    dailyClose: {
+                      shift_id: s.id,
+                      branch_name: branchName,
+                      cashier_name: s.cashier_name,
+                      opened_at: s.opened_at,
+                      closed_at: s.closed_at,
+                      opening_float_piasters: s.opening_float_piasters,
+                      orders_count: s.orders_count,
+                      sales_total_piasters: s.sales_total_piasters ?? 0,
+                      counted_cash_piasters: s.counted_cash_piasters,
+                      counted_card_piasters: s.counted_card_piasters,
+                      counted_wallet_piasters: s.counted_wallet_piasters,
+                      counted_instapay_piasters: s.counted_instapay_piasters,
+                      expected_cash_piasters: s.expected_cash_piasters,
+                      variance_cash_piasters: s.variance_cash_piasters,
+                      discrepancy_resolution: s.discrepancy_resolution,
+                    },
+                  });
+                }}
+                icon={<Printer className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                {t('printDailyClose')}
+              </Button>
+            ) : null}
+          </div>
         ),
     },
   ];
@@ -286,8 +326,11 @@ export function ShiftsPage(props: {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="إدارة الورديات والتقفيل الأعمى"
-        subtitle="النظام يخفي المتوقع بالدرج عن الكاشير أثناء الجرد ثم يكشف الفروق تلقائياً بعد الإغلاق"
+        title={t('shiftsTitle')}
+        subtitle={tx(
+          'الرصيد المتوقع مخفي أثناء الجرد ويُكشف تلقائياً بعد الإغلاق',
+          'Expected cash is hidden during blind count and revealed upon close',
+        )}
         actions={
           <Button
             type="button"
@@ -296,7 +339,7 @@ export function ShiftsPage(props: {
             onClick={() => void loadShifts()}
             icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
           >
-            تحديث
+            {t('refresh')}
           </Button>
         }
       />
@@ -535,6 +578,12 @@ export function ShiftsPage(props: {
         }
         onCancel={() => setResolveShift(null)}
         onConfirm={handleResolveDiscrepancy}
+      />
+
+      <PrintPortal
+        job={printJob}
+        printConfig={props.bootstrap.print_config}
+        onComplete={() => setPrintJob(null)}
       />
     </div>
   );

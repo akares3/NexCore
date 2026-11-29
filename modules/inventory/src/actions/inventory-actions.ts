@@ -5,6 +5,11 @@ import {
   rebuildItemCostProjection,
   type ItemBalanceEntry,
 } from '../costing-engine.js';
+import {
+  assertInventoryPeriodOpen,
+  postBalancedInventoryJournalEntry,
+  type InventoryJournalLineInput,
+} from './gl-helper.js';
 
 function asRecord(raw: unknown, actionName: string): Record<string, unknown> {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -478,6 +483,7 @@ export interface StockOpeningInput {
   item_id: string;
   qty_base_units: number;
   unit_cost_milli_piasters: number;
+  entry_date?: string;
 }
 
 export interface StockOpeningOutput {
@@ -487,13 +493,14 @@ export interface StockOpeningOutput {
   qty_base_units: number;
   unit_cost_milli_piasters: number;
   cost_piasters_total: number;
+  journal_entry_id: string | null;
 }
 
 export const inventoryStockOpeningAction = defineAction<StockOpeningInput, StockOpeningOutput>({
   name: 'inventory.stock.opening',
   module: 'inventory',
   permissionCode: 'inventory.stock.manage',
-  description: 'Records an opening stock balance movement and updates avg_cost_milli_piasters.',
+  description: 'Records an opening stock balance movement, updates avg_cost_milli_piasters, and posts perpetual inventory GL (1210/3010).',
   supportsIdempotency: true,
   supportsDryRun: true,
   entityType: 'stock_movements',
@@ -508,6 +515,7 @@ export const inventoryStockOpeningAction = defineAction<StockOpeningInput, Stock
       item_id: requireString(obj, 'item_id', 'inventory.stock.opening'),
       qty_base_units: qty,
       unit_cost_milli_piasters: requireInt(obj, 'unit_cost_milli_piasters', 'inventory.stock.opening'),
+      entry_date: optionalString(obj, 'entry_date'),
     };
   },
   getEntityId: (_input, output) => output.movement_id,
@@ -521,14 +529,19 @@ export const inventoryStockOpeningAction = defineAction<StockOpeningInput, Stock
       qty_base_units: output.qty_base_units,
       unit_cost_milli_piasters: output.unit_cost_milli_piasters,
       cost_piasters_total: output.cost_piasters_total,
+      journal_entry_id: output.journal_entry_id,
     },
   }),
   handler: (ctx, input) => {
+    const branchId = resolveBranchForWarehouse(ctx.db, input.warehouse_id);
+    const nowIso = new Date().toISOString();
+    const entryDate = input.entry_date ?? nowIso.slice(0, 10);
+    assertInventoryPeriodOpen(ctx.db, branchId, entryDate);
+
     const movementId = `mov_${crypto.randomUUID()}`;
     const totalMilli = input.qty_base_units * input.unit_cost_milli_piasters;
     const costPiastersTotal = Math.round(totalMilli / 1000);
     const remainderMilli = totalMilli - costPiastersTotal * 1000;
-    const nowIso = new Date().toISOString();
 
     ctx.db
       .prepare(
@@ -556,6 +569,36 @@ export const inventoryStockOpeningAction = defineAction<StockOpeningInput, Stock
 
     rebuildItemCostProjection(ctx.db, input.item_id, input.warehouse_id);
 
+    let journalEntryId: string | null = null;
+    if (costPiastersTotal > 0) {
+      const je = postBalancedInventoryJournalEntry(ctx.db, {
+        branchId,
+        entryDate,
+        description: `Opening stock balance: ${input.item_id} (${input.qty_base_units} units)`,
+        referenceType: 'opening_stock',
+        referenceId: movementId,
+        idempotencyKey: ctx.dryRun
+          ? `dry_open_gl_${ctx.idempotencyKey}_${input.item_id}`
+          : `open_gl_${ctx.idempotencyKey}_${input.item_id}`,
+        createdBy: ctx.actorId,
+        lines: [
+          {
+            system_role: 'inventory_asset',
+            debit_piasters: costPiastersTotal,
+            credit_piasters: 0,
+            memo: `Opening stock asset (${input.warehouse_id} / ${input.item_id})`,
+          },
+          {
+            system_role: 'owner_capital',
+            debit_piasters: 0,
+            credit_piasters: costPiastersTotal,
+            memo: `Opening stock owner capital offset (${input.item_id})`,
+          },
+        ],
+      });
+      journalEntryId = je.journal_entry_id;
+    }
+
     return {
       movement_id: movementId,
       warehouse_id: input.warehouse_id,
@@ -563,6 +606,7 @@ export const inventoryStockOpeningAction = defineAction<StockOpeningInput, Stock
       qty_base_units: input.qty_base_units,
       unit_cost_milli_piasters: input.unit_cost_milli_piasters,
       cost_piasters_total: costPiastersTotal,
+      journal_entry_id: journalEntryId,
     };
   },
 });
@@ -596,6 +640,7 @@ export interface RecordPurchaseOutput {
   vat_input_receivable_piasters: number;
   total_piasters: number;
   status: string;
+  journal_entry_id: string | null;
 }
 
 export const inventoryRecordPurchaseAction = defineAction<
@@ -667,6 +712,7 @@ export const inventoryRecordPurchaseAction = defineAction<
     }
 
     const branchId = input.branch_id ?? resolveBranchForWarehouse(ctx.db, input.warehouse_id);
+    assertInventoryPeriodOpen(ctx.db, branchId, input.invoice_date);
     const invoiceId = input.id ?? `pinv_${crypto.randomUUID()}`;
     const createdBy = ctx.actorId ?? input.created_by;
     const nowIso = new Date().toISOString();
@@ -786,6 +832,50 @@ export const inventoryRecordPurchaseAction = defineAction<
       rebuildItemCostProjection(ctx.db, rl.itemId, input.warehouse_id);
     }
 
+    let journalEntryId: string | null = null;
+    if (totalPiasters > 0) {
+      const jeLines: InventoryJournalLineInput[] = [];
+      if (subtotalPiasters > 0) {
+        jeLines.push({
+          system_role: 'inventory_asset',
+          debit_piasters: subtotalPiasters,
+          credit_piasters: 0,
+          memo: `إضافة مخزون مشتريات (${input.invoice_number})`,
+        });
+      }
+      if (vatPiasters > 0) {
+        jeLines.push({
+          system_role: 'vat_input_receivable',
+          debit_piasters: vatPiasters,
+          credit_piasters: 0,
+          memo: `ضريبة مدخلات مشتريات (${input.invoice_number})`,
+        });
+      }
+      jeLines.push({
+        system_role: 'supplier_payable',
+        subledger_entity_type: 'supplier',
+        subledger_entity_id: input.supplier_id,
+        debit_piasters: 0,
+        credit_piasters: totalPiasters,
+        memo: `مستحق مورد فاتورة ${input.invoice_number}`,
+      });
+
+      const je = postBalancedInventoryJournalEntry(ctx.db, {
+        branchId,
+        entryDate: input.invoice_date,
+        description: `فاتورة مشتريات ${input.invoice_number}`,
+        referenceType: 'purchase_invoice',
+        referenceId: invoiceId,
+        idempotencyKey: ctx.dryRun ? `dry_pinv_gl_${ctx.idempotencyKey}` : `pinv_gl:${invoiceId}`,
+        createdBy,
+        lines: jeLines,
+      });
+      journalEntryId = je.journal_entry_id;
+      ctx.db
+        .prepare('UPDATE purchase_invoices SET journal_entry_id = ? WHERE id = ?')
+        .run(journalEntryId, invoiceId);
+    }
+
     return {
       purchase_invoice_id: invoiceId,
       supplier_id: input.supplier_id,
@@ -794,6 +884,7 @@ export const inventoryRecordPurchaseAction = defineAction<
       vat_input_receivable_piasters: vatPiasters,
       total_piasters: totalPiasters,
       status: 'posted',
+      journal_entry_id: journalEntryId,
     };
   },
 });
@@ -809,6 +900,7 @@ export interface PurchaseReverseOutput {
   purchase_invoice_id: string;
   status: 'reversed';
   reversed_movement_ids: string[];
+  journal_entry_id: string | null;
 }
 
 export const inventoryPurchaseReverseAction = defineAction<
@@ -855,9 +947,26 @@ export const inventoryPurchaseReverseAction = defineAction<
     }
 
     const inv = ctx.db
-      .prepare('SELECT id, warehouse_id, status FROM purchase_invoices WHERE id = ?')
+      .prepare(
+        `SELECT id, branch_id, warehouse_id, supplier_id, invoice_number, invoice_date,
+                subtotal_piasters, vat_piasters, total_piasters, paid_amount_piasters, status
+         FROM purchase_invoices
+         WHERE id = ?`,
+      )
       .get(input.purchase_invoice_id) as
-      | { id: string; warehouse_id: string; status: string }
+      | {
+          id: string;
+          branch_id: string;
+          warehouse_id: string;
+          supplier_id: string;
+          invoice_number: string;
+          invoice_date: string;
+          subtotal_piasters: number;
+          vat_piasters: number;
+          total_piasters: number;
+          paid_amount_piasters: number;
+          status: string;
+        }
       | undefined;
     if (!inv) {
       throw new Error(`Purchase invoice not found: ${input.purchase_invoice_id}`);
@@ -865,6 +974,13 @@ export const inventoryPurchaseReverseAction = defineAction<
     if (inv.status === 'reversed') {
       throw new Error(`Purchase invoice already reversed: ${input.purchase_invoice_id}`);
     }
+    if (inv.paid_amount_piasters > 0) {
+      throw new Error(
+        `PURCHASE_ALREADY_PAID: cannot reverse paid purchase invoice '${input.purchase_invoice_id}'`,
+      );
+    }
+    assertInventoryPeriodOpen(ctx.db, inv.branch_id, inv.invoice_date);
+    assertInventoryPeriodOpen(ctx.db, inv.branch_id, new Date().toISOString().slice(0, 10));
 
     ctx.db
       .prepare("UPDATE purchase_invoices SET status = 'reversed' WHERE id = ?")
@@ -918,10 +1034,54 @@ export const inventoryPurchaseReverseAction = defineAction<
       rebuildItemCostProjection(ctx.db, mv.item_id, inv.warehouse_id);
     }
 
+    let journalEntryId: string | null = null;
+    if (inv.total_piasters > 0) {
+      const revJeLines: InventoryJournalLineInput[] = [
+        {
+          system_role: 'supplier_payable',
+          subledger_entity_type: 'supplier',
+          subledger_entity_id: inv.supplier_id,
+          debit_piasters: inv.total_piasters,
+          credit_piasters: 0,
+          memo: `عكس ذمة مورد فاتورة ${inv.invoice_number}`,
+        },
+      ];
+      if (inv.subtotal_piasters > 0) {
+        revJeLines.push({
+          system_role: 'inventory_asset',
+          debit_piasters: 0,
+          credit_piasters: inv.subtotal_piasters,
+          memo: `عكس مخزون فاتورة مشتريات ${inv.invoice_number}`,
+        });
+      }
+      if (inv.vat_piasters > 0) {
+        revJeLines.push({
+          system_role: 'vat_input_receivable',
+          debit_piasters: 0,
+          credit_piasters: inv.vat_piasters,
+          memo: `عكس ضريبة مدخلات فاتورة ${inv.invoice_number}`,
+        });
+      }
+      const revJe = postBalancedInventoryJournalEntry(ctx.db, {
+        branchId: inv.branch_id,
+        entryDate: nowIso.slice(0, 10),
+        description: `عكس فاتورة مشتريات ${inv.invoice_number} (${input.reason})`,
+        referenceType: 'purchase_reversal',
+        referenceId: inv.id,
+        idempotencyKey: ctx.dryRun
+          ? `dry_pinv_rev_gl_${ctx.idempotencyKey}`
+          : `pinv_rev_gl:${inv.id}`,
+        createdBy: input.approved_by_user_id,
+        lines: revJeLines,
+      });
+      journalEntryId = revJe.journal_entry_id;
+    }
+
     return {
       purchase_invoice_id: input.purchase_invoice_id,
       status: 'reversed',
       reversed_movement_ids: reversedIds,
+      journal_entry_id: journalEntryId,
     };
   },
 });
@@ -940,6 +1100,7 @@ export interface PurchaseSettleOutput {
   remaining_payable_piasters: number;
   status: 'partially_paid' | 'paid';
   paid_from_account_role: string;
+  journal_entry_id: string;
 }
 
 export const inventoryPurchaseSettleAction = defineAction<
@@ -991,14 +1152,16 @@ export const inventoryPurchaseSettleAction = defineAction<
   handler: (ctx, input) => {
     const inv = ctx.db
       .prepare(
-        `SELECT id, supplier_id, total_piasters, paid_amount_piasters, status
+        `SELECT id, branch_id, supplier_id, invoice_number, total_piasters, paid_amount_piasters, status
          FROM purchase_invoices
          WHERE id = ?`,
       )
       .get(input.purchase_invoice_id) as
       | {
           id: string;
+          branch_id: string;
           supplier_id: string;
+          invoice_number: string;
           total_piasters: number;
           paid_amount_piasters: number;
           status: string;
@@ -1011,6 +1174,9 @@ export const inventoryPurchaseSettleAction = defineAction<
     if (inv.status === 'reversed') {
       throw new Error('Cannot settle a reversed purchase invoice');
     }
+
+    const settlementDate = new Date().toISOString().slice(0, 10);
+    assertInventoryPeriodOpen(ctx.db, inv.branch_id, settlementDate);
 
     const nextPaid = inv.paid_amount_piasters + input.amount_piasters;
     if (nextPaid > inv.total_piasters) {
@@ -1026,6 +1192,32 @@ export const inventoryPurchaseSettleAction = defineAction<
       .prepare('UPDATE purchase_invoices SET paid_amount_piasters = ?, status = ? WHERE id = ?')
       .run(nextPaid, nextStatus, inv.id);
 
+    const je = postBalancedInventoryJournalEntry(ctx.db, {
+      branchId: inv.branch_id,
+      entryDate: settlementDate,
+      description: `سداد فاتورة مشتريات ${inv.invoice_number}`,
+      referenceType: 'purchase_settlement',
+      referenceId: inv.id,
+      idempotencyKey: `pinv_settle_gl_${ctx.idempotencyKey}`,
+      createdBy: ctx.actorId,
+      lines: [
+        {
+          system_role: 'supplier_payable',
+          subledger_entity_type: 'supplier',
+          subledger_entity_id: inv.supplier_id,
+          debit_piasters: input.amount_piasters,
+          credit_piasters: 0,
+          memo: `سداد مستحقات مورد فاتورة ${inv.invoice_number}`,
+        },
+        {
+          system_role: input.paid_from_account_role,
+          debit_piasters: 0,
+          credit_piasters: input.amount_piasters,
+          memo: `صرف سداد مورد فاتورة ${inv.invoice_number}`,
+        },
+      ],
+    });
+
     return {
       purchase_invoice_id: inv.id,
       supplier_id: inv.supplier_id,
@@ -1033,6 +1225,7 @@ export const inventoryPurchaseSettleAction = defineAction<
       remaining_payable_piasters: inv.total_piasters - nextPaid,
       status: nextStatus,
       paid_from_account_role: input.paid_from_account_role,
+      journal_entry_id: je.journal_entry_id,
     };
   },
 });
@@ -1043,6 +1236,7 @@ export interface RecordWasteInput {
   item_id: string;
   qty_base_units: number;
   reason: string;
+  entry_date?: string;
 }
 
 export interface RecordWasteOutput {
@@ -1051,13 +1245,14 @@ export interface RecordWasteOutput {
   item_id: string;
   qty_base_units: number;
   cost_piasters_total: number;
+  journal_entry_id: string | null;
 }
 
 export const inventoryRecordWasteAction = defineAction<RecordWasteInput, RecordWasteOutput>({
   name: 'inventory.stock.recordWaste',
   module: 'inventory',
   permissionCode: 'inventory.waste.record',
-  description: 'Records inventory spoilage or waste in stock_movements.',
+  description: 'Records inventory spoilage or waste in stock_movements and posts perpetual inventory GL (5020/1210).',
   supportsIdempotency: true,
   supportsDryRun: true,
   entityType: 'stock_movements',
@@ -1072,6 +1267,7 @@ export const inventoryRecordWasteAction = defineAction<RecordWasteInput, RecordW
       item_id: requireString(obj, 'item_id', 'inventory.stock.recordWaste'),
       qty_base_units: qty,
       reason: requireString(obj, 'reason', 'inventory.stock.recordWaste'),
+      entry_date: optionalString(obj, 'entry_date'),
     };
   },
   getEntityId: (_input, output) => output.movement_id,
@@ -1084,10 +1280,16 @@ export const inventoryRecordWasteAction = defineAction<RecordWasteInput, RecordW
       item_id: output.item_id,
       qty_base_units: output.qty_base_units,
       cost_piasters_total: output.cost_piasters_total,
+      journal_entry_id: output.journal_entry_id,
       reason: input.reason,
     },
   }),
   handler: (ctx, input) => {
+    const branchId = resolveBranchForWarehouse(ctx.db, input.warehouse_id);
+    const nowIso = new Date().toISOString();
+    const entryDate = input.entry_date ?? nowIso.slice(0, 10);
+    assertInventoryPeriodOpen(ctx.db, branchId, entryDate);
+
     const item = ctx.db
       .prepare('SELECT avg_cost_milli_piasters FROM items WHERE id = ?')
       .get(input.item_id) as { avg_cost_milli_piasters: number } | undefined;
@@ -1098,7 +1300,6 @@ export const inventoryRecordWasteAction = defineAction<RecordWasteInput, RecordW
     const movementId = `mov_${crypto.randomUUID()}`;
     const totalMilli = input.qty_base_units * item.avg_cost_milli_piasters;
     const costPiasters = Math.round(totalMilli / 1000);
-    const nowIso = new Date().toISOString();
 
     ctx.db
       .prepare(
@@ -1123,12 +1324,43 @@ export const inventoryRecordWasteAction = defineAction<RecordWasteInput, RecordW
         nowIso,
       );
 
+    let journalEntryId: string | null = null;
+    if (costPiasters > 0) {
+      const je = postBalancedInventoryJournalEntry(ctx.db, {
+        branchId,
+        entryDate,
+        description: `Inventory waste: ${input.item_id} (${input.qty_base_units} units) — ${input.reason}`,
+        referenceType: 'waste',
+        referenceId: movementId,
+        idempotencyKey: ctx.dryRun
+          ? `dry_waste_gl_${ctx.idempotencyKey}`
+          : `waste_gl_${ctx.idempotencyKey}`,
+        createdBy: ctx.actorId,
+        lines: [
+          {
+            system_role: 'waste_expense',
+            debit_piasters: costPiasters,
+            credit_piasters: 0,
+            memo: `Waste expense (${input.warehouse_id} / ${input.item_id}): ${input.reason}`,
+          },
+          {
+            system_role: 'inventory_asset',
+            debit_piasters: 0,
+            credit_piasters: costPiasters,
+            memo: `Inventory reduction for waste (${input.item_id})`,
+          },
+        ],
+      });
+      journalEntryId = je.journal_entry_id;
+    }
+
     return {
       movement_id: movementId,
       warehouse_id: input.warehouse_id,
       item_id: input.item_id,
       qty_base_units: input.qty_base_units,
       cost_piasters_total: costPiasters,
+      journal_entry_id: journalEntryId,
     };
   },
 });
@@ -1161,6 +1393,7 @@ export interface StockReconcileOutput {
   stock_count_id: string;
   warehouse_id: string;
   reconciled_at: string;
+  journal_entry_id: string | null;
   items: ReconciledItemSummary[];
 }
 
@@ -1172,7 +1405,7 @@ export const inventoryStockReconcileAction = defineAction<
   module: 'inventory',
   permissionCode: 'inventory.stock.reconcile',
   description:
-    'Reconciles physical counts, rebuilds avg_cost_milli_piasters projection from stock_movements, and writes stock_valuations snapshots.',
+    'Reconciles physical counts, rebuilds avg_cost_milli_piasters projection from stock_movements, posts variance GL (5030/1210), and writes stock_valuations snapshots.',
   supportsIdempotency: true,
   supportsDryRun: true,
   entityType: 'stock_counts',
@@ -1205,6 +1438,7 @@ export const inventoryStockReconcileAction = defineAction<
     payload: {
       stock_count_id: output.stock_count_id,
       warehouse_id: output.warehouse_id,
+      journal_entry_id: output.journal_entry_id,
       items: output.items,
     },
   }),
@@ -1221,29 +1455,26 @@ export const inventoryStockReconcileAction = defineAction<
       throw new Error('RBAC_DENIED: stock reconciliation requires active manager, owner, or accountant approval');
     }
 
+    const branchId = resolveBranchForWarehouse(ctx.db, input.warehouse_id);
     const stockCountId = `cnt_${crypto.randomUUID()}`;
     const nowIso = new Date().toISOString();
     const asOfDate = input.as_of_date ?? nowIso.slice(0, 10);
+    assertInventoryPeriodOpen(ctx.db, branchId, asOfDate);
     const countedBy = input.counted_by ?? ctx.actorId ?? input.approved_by_user_id;
 
-    ctx.db
-      .prepare(
-        `INSERT INTO stock_counts (
-          id, warehouse_id, status, counted_by, approved_by, journal_entry_id,
-          idempotency_key, created_at, reconciled_at
-        ) VALUES (?, ?, 'reconciled', ?, ?, NULL, ?, ?, ?)`,
-      )
-      .run(
-        stockCountId,
-        input.warehouse_id,
-        countedBy,
-        input.approved_by_user_id,
-        `cnt_${ctx.idempotencyKey}`,
-        nowIso,
-        nowIso,
-      );
+    interface PreparedCountLine {
+      index: number;
+      itemId: string;
+      systemQty: number;
+      countedQty: number;
+      varianceQty: number;
+      avgCostMilli: number;
+      varianceCostPiasters: number;
+    }
 
-    const summaries: ReconciledItemSummary[] = [];
+    const preparedLines: PreparedCountLine[] = [];
+    let totalShortagePiasters = 0;
+    let totalOveragePiasters = 0;
 
     for (let i = 0; i < input.counted_lines.length; i += 1) {
       const line = input.counted_lines[i];
@@ -1255,6 +1486,95 @@ export const inventoryStockReconcileAction = defineAction<
       const avgCostMilli = projectionBefore.avgCostMilliPiasters;
       const varianceCostPiasters = Math.round((varianceQty * avgCostMilli) / 1000);
 
+      if (varianceCostPiasters < 0) {
+        totalShortagePiasters += Math.abs(varianceCostPiasters);
+      } else if (varianceCostPiasters > 0) {
+        totalOveragePiasters += varianceCostPiasters;
+      }
+
+      preparedLines.push({
+        index: i,
+        itemId: line.item_id,
+        systemQty,
+        countedQty: line.counted_qty_base_units,
+        varianceQty,
+        avgCostMilli,
+        varianceCostPiasters,
+      });
+    }
+
+    let journalEntryId: string | null = null;
+    const glLines: InventoryJournalLineInput[] = [];
+    if (totalShortagePiasters > 0) {
+      glLines.push(
+        {
+          system_role: 'inventory_waste_adjustment',
+          debit_piasters: totalShortagePiasters,
+          credit_piasters: 0,
+          memo: `Stock count shortage adjustment (${stockCountId})`,
+        },
+        {
+          system_role: 'inventory_asset',
+          debit_piasters: 0,
+          credit_piasters: totalShortagePiasters,
+          memo: `Inventory reduction for count shortage (${stockCountId})`,
+        },
+      );
+    }
+    if (totalOveragePiasters > 0) {
+      glLines.push(
+        {
+          system_role: 'inventory_asset',
+          debit_piasters: totalOveragePiasters,
+          credit_piasters: 0,
+          memo: `Inventory increase for count overage (${stockCountId})`,
+        },
+        {
+          system_role: 'inventory_waste_adjustment',
+          debit_piasters: 0,
+          credit_piasters: totalOveragePiasters,
+          memo: `Stock count overage gain (${stockCountId})`,
+        },
+      );
+    }
+
+    if (glLines.length > 0) {
+      const je = postBalancedInventoryJournalEntry(ctx.db, {
+        branchId,
+        entryDate: asOfDate,
+        description: `Stock reconciliation variance (${input.warehouse_id} / ${stockCountId})`,
+        referenceType: 'stock_reconciliation',
+        referenceId: stockCountId,
+        idempotencyKey: ctx.dryRun
+          ? `dry_rec_gl_${ctx.idempotencyKey}`
+          : `rec_gl_${ctx.idempotencyKey}`,
+        createdBy: ctx.actorId ?? input.approved_by_user_id,
+        lines: glLines,
+      });
+      journalEntryId = je.journal_entry_id;
+    }
+
+    ctx.db
+      .prepare(
+        `INSERT INTO stock_counts (
+          id, warehouse_id, status, counted_by, approved_by, journal_entry_id,
+          idempotency_key, created_at, reconciled_at
+        ) VALUES (?, ?, 'reconciled', ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        stockCountId,
+        input.warehouse_id,
+        countedBy,
+        input.approved_by_user_id,
+        journalEntryId,
+        `cnt_${ctx.idempotencyKey}`,
+        nowIso,
+        nowIso,
+      );
+
+    const summaries: ReconciledItemSummary[] = [];
+
+    for (const prep of preparedLines) {
       ctx.db
         .prepare(
           `INSERT INTO stock_count_lines (
@@ -1265,14 +1585,14 @@ export const inventoryStockReconcileAction = defineAction<
         .run(
           `cntl_${crypto.randomUUID()}`,
           stockCountId,
-          line.item_id,
-          systemQty,
-          line.counted_qty_base_units,
-          varianceQty,
-          varianceCostPiasters,
+          prep.itemId,
+          prep.systemQty,
+          prep.countedQty,
+          prep.varianceQty,
+          prep.varianceCostPiasters,
         );
 
-      if (varianceQty !== 0) {
+      if (prep.varianceQty !== 0) {
         ctx.db
           .prepare(
             `INSERT INTO stock_movements (
@@ -1285,19 +1605,19 @@ export const inventoryStockReconcileAction = defineAction<
           .run(
             `mov_${crypto.randomUUID()}`,
             input.warehouse_id,
-            line.item_id,
-            varianceQty,
-            avgCostMilli,
-            Math.abs(varianceCostPiasters),
+            prep.itemId,
+            prep.varianceQty,
+            prep.avgCostMilli,
+            Math.abs(prep.varianceCostPiasters),
             stockCountId,
-            `rec_${ctx.idempotencyKey}_${i}`,
+            `rec_${ctx.idempotencyKey}_${prep.index}`,
             ctx.actorType,
             ctx.actorId,
             nowIso,
           );
       }
 
-      const projectionAfter = rebuildItemCostProjection(ctx.db, line.item_id, input.warehouse_id);
+      const projectionAfter = rebuildItemCostProjection(ctx.db, prep.itemId, input.warehouse_id);
       const valuationId = `val_${crypto.randomUUID()}`;
 
       ctx.db
@@ -1305,25 +1625,26 @@ export const inventoryStockReconcileAction = defineAction<
           `INSERT INTO stock_valuations (
             id, warehouse_id, item_id, as_of_date, qty_base_units,
             avg_cost_milli_piasters, total_valuation_piasters, reason, journal_entry_id, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'reconciliation', NULL, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'reconciliation', ?, ?)`,
         )
         .run(
           valuationId,
           input.warehouse_id,
-          line.item_id,
+          prep.itemId,
           asOfDate,
           projectionAfter.qtyBaseUnits,
           projectionAfter.avgCostMilliPiasters,
           projectionAfter.totalValuationPiasters,
+          journalEntryId,
           nowIso,
         );
 
       summaries.push({
-        item_id: line.item_id,
-        system_qty_base_units: systemQty,
-        counted_qty_base_units: line.counted_qty_base_units,
-        variance_qty_base_units: varianceQty,
-        variance_cost_piasters: varianceCostPiasters,
+        item_id: prep.itemId,
+        system_qty_base_units: prep.systemQty,
+        counted_qty_base_units: prep.countedQty,
+        variance_qty_base_units: prep.varianceQty,
+        variance_cost_piasters: prep.varianceCostPiasters,
         rebuilt_avg_cost_milli_piasters: projectionAfter.avgCostMilliPiasters,
         valuation_id: valuationId,
       });
@@ -1333,6 +1654,7 @@ export const inventoryStockReconcileAction = defineAction<
       stock_count_id: stockCountId,
       warehouse_id: input.warehouse_id,
       reconciled_at: nowIso,
+      journal_entry_id: journalEntryId,
       items: summaries,
     };
   },
@@ -1501,6 +1823,439 @@ export const inventoryGetBalancesAction = defineAction<StockBalancesInput, Stock
       warehouse_id: input.warehouse_id,
       branch_id: branchId,
       items,
+    };
+  },
+});
+
+// 31. inventory.supplier.list
+export interface SupplierListInput {
+  branch_id?: string;
+  include_inactive?: boolean;
+  search?: string;
+}
+
+export interface SupplierSummaryRow {
+  id: string;
+  name: string;
+  phone: string | null;
+  tax_id: string | null;
+  payment_terms: string | null;
+  is_active: number;
+  created_at: string;
+  total_invoiced_piasters: number;
+  total_paid_piasters: number;
+  payable_balance_piasters: number;
+}
+
+export interface SupplierListOutput {
+  count: number;
+  suppliers: SupplierSummaryRow[];
+}
+
+export const inventorySupplierListAction = defineAction<SupplierListInput, SupplierListOutput>({
+  name: 'inventory.supplier.list',
+  module: 'inventory',
+  permissionCode: 'inventory.stock.read',
+  description: 'Lists suppliers with invoiced, paid, and remaining payable balances.',
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'suppliers',
+  validate(raw) {
+    const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'inventory.supplier.list');
+    return {
+      branch_id: optionalString(obj, 'branch_id'),
+      include_inactive:
+        obj['include_inactive'] === true ||
+        obj['include_inactive'] === 1 ||
+        obj['include_inactive'] === 'true',
+      search: optionalString(obj, 'search'),
+    };
+  },
+  getEntityId: () => 'suppliers_list',
+  handler(ctx, input) {
+    const joinBranchClause = input.branch_id ? 'AND pi.branch_id = ?' : '';
+    const whereClauses: string[] = [];
+    const params: string[] = [];
+
+    if (input.branch_id) {
+      params.push(input.branch_id);
+    }
+    if (!input.include_inactive) {
+      whereClauses.push('s.is_active = 1');
+    }
+    if (input.search) {
+      whereClauses.push('(lower(s.name) LIKE ? OR lower(COALESCE(s.phone, \'\')) LIKE ?)');
+      const needle = `%${input.search.toLowerCase()}%`;
+      params.push(needle, needle);
+    }
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+
+    const rawRows = ctx.db
+      .prepare(
+        `SELECT s.id, s.name, s.phone, s.tax_id, s.payment_terms, s.is_active, s.created_at,
+                COALESCE(SUM(CASE WHEN pi.status <> 'reversed' THEN pi.total_piasters ELSE 0 END), 0) AS total_invoiced_piasters,
+                COALESCE(SUM(CASE WHEN pi.status <> 'reversed' THEN pi.paid_amount_piasters ELSE 0 END), 0) AS total_paid_piasters
+         FROM suppliers s
+         LEFT JOIN purchase_invoices pi ON pi.supplier_id = s.id ${joinBranchClause}
+         ${whereSql}
+         GROUP BY s.id, s.name, s.phone, s.tax_id, s.payment_terms, s.is_active, s.created_at
+         ORDER BY s.name ASC`,
+      )
+      .all(...params) as unknown as Array<{
+      id: string;
+      name: string;
+      phone: string | null;
+      tax_id: string | null;
+      payment_terms: string | null;
+      is_active: number;
+      created_at: string;
+      total_invoiced_piasters: number;
+      total_paid_piasters: number;
+    }>;
+
+    const suppliers: SupplierSummaryRow[] = rawRows.map((r) => {
+      const invoiced = Number(r.total_invoiced_piasters ?? 0);
+      const paid = Number(r.total_paid_piasters ?? 0);
+      return {
+        ...r,
+        total_invoiced_piasters: invoiced,
+        total_paid_piasters: paid,
+        payable_balance_piasters: Math.max(0, invoiced - paid),
+      };
+    });
+
+    return { count: suppliers.length, suppliers };
+  },
+});
+
+// 32. inventory.purchase.list
+export interface PurchaseListInput {
+  branch_id?: string;
+  supplier_id?: string;
+  status?: string;
+  limit: number;
+  offset: number;
+}
+
+export interface PurchaseListOutput {
+  total_count: number;
+  limit: number;
+  offset: number;
+  invoices: Array<Record<string, unknown>>;
+}
+
+export const inventoryPurchaseListAction = defineAction<PurchaseListInput, PurchaseListOutput>({
+  name: 'inventory.purchase.list',
+  module: 'inventory',
+  permissionCode: 'inventory.stock.read',
+  description: 'Lists branch-scoped purchase invoices with line items and supplier payable status.',
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'purchase_invoices',
+  validate(raw) {
+    const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'inventory.purchase.list');
+    const rawLimit = optionalInt(obj, 'limit') ?? 100;
+    const rawOffset = optionalInt(obj, 'offset') ?? 0;
+    return {
+      branch_id: optionalString(obj, 'branch_id'),
+      supplier_id: optionalString(obj, 'supplier_id'),
+      status: optionalString(obj, 'status'),
+      limit: Math.max(1, Math.min(250, rawLimit)),
+      offset: Math.max(0, rawOffset),
+    };
+  },
+  getEntityId: (input) => input.branch_id ?? 'purchase_invoices_list',
+  handler(ctx, input) {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (input.branch_id) {
+      clauses.push('pi.branch_id = ?');
+      params.push(input.branch_id);
+    }
+    if (input.supplier_id) {
+      clauses.push('pi.supplier_id = ?');
+      params.push(input.supplier_id);
+    }
+    if (input.status) {
+      clauses.push('pi.status = ?');
+      params.push(input.status);
+    }
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const countRow = ctx.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM purchase_invoices pi ${whereSql}`)
+      .get(...params) as { cnt: number } | undefined;
+    const totalCount = Number(countRow?.cnt ?? 0);
+
+    const invoiceRows = ctx.db
+      .prepare(
+        `SELECT pi.id, pi.branch_id, pi.warehouse_id, w.name AS warehouse_name,
+                pi.supplier_id, s.name AS supplier_name,
+                pi.invoice_number, pi.invoice_date,
+                pi.subtotal_piasters, pi.vat_piasters, pi.total_piasters,
+                pi.paid_amount_piasters, pi.status, pi.journal_entry_id, pi.created_at
+         FROM purchase_invoices pi
+         JOIN suppliers s ON s.id = pi.supplier_id
+         JOIN warehouses w ON w.id = pi.warehouse_id
+         ${whereSql}
+         ORDER BY pi.created_at DESC, pi.rowid DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, input.limit, input.offset) as unknown as Array<Record<string, unknown>>;
+
+    const lineStmt = ctx.db.prepare(
+      `SELECT pil.id, pil.item_id, i.name AS item_name, i.sku,
+              pil.purchase_qty, pil.quantity_base_units,
+              pil.unit_cost_milli_piasters, pil.line_net_piasters,
+              pil.line_vat_piasters, pil.line_total_piasters
+       FROM purchase_invoice_lines pil
+       JOIN items i ON i.id = pil.item_id
+       WHERE pil.purchase_invoice_id = ?
+       ORDER BY pil.rowid ASC`,
+    );
+
+    const invoices = invoiceRows.map((inv) => ({
+      ...inv,
+      lines: lineStmt.all(String(inv['id'])),
+    }));
+
+    return {
+      total_count: totalCount,
+      limit: input.limit,
+      offset: input.offset,
+      invoices,
+    };
+  },
+});
+
+// 33. inventory.warehouse.update
+export interface WarehouseUpdateInput {
+  warehouse_id: string;
+  name?: string;
+  is_default_prep_warehouse?: 0 | 1;
+  is_active?: 0 | 1;
+}
+
+export interface WarehouseUpdateOutput {
+  id: string;
+  branch_id: string;
+  name: string;
+  is_default_prep_warehouse: number;
+  is_active: number;
+}
+
+export const inventoryWarehouseUpdateAction = defineAction<
+  WarehouseUpdateInput,
+  WarehouseUpdateOutput
+>({
+  name: 'inventory.warehouse.update',
+  module: 'inventory',
+  permissionCode: 'inventory.stock.manage',
+  description: 'Updates warehouse name, default prep flag, or active status with branch safety.',
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'warehouses',
+  validate(raw) {
+    const obj = asRecord(raw, 'inventory.warehouse.update');
+    return {
+      warehouse_id: requireString(obj, 'warehouse_id', 'inventory.warehouse.update'),
+      name: optionalString(obj, 'name'),
+      is_default_prep_warehouse:
+        obj['is_default_prep_warehouse'] === undefined
+          ? undefined
+          : optionalBoolBit(obj, 'is_default_prep_warehouse', 0),
+      is_active:
+        obj['is_active'] === undefined ? undefined : optionalBoolBit(obj, 'is_active', 1),
+    };
+  },
+  getEntityId: (input) => input.warehouse_id,
+  handler(ctx, input) {
+    const current = ctx.db
+      .prepare(
+        'SELECT id, branch_id, name, is_default_prep_warehouse, is_active FROM warehouses WHERE id = ?',
+      )
+      .get(input.warehouse_id) as unknown as WarehouseUpdateOutput | undefined;
+    if (!current) {
+      throw new Error(`WAREHOUSE_NOT_FOUND: '${input.warehouse_id}'`);
+    }
+
+    const nextActive = input.is_active !== undefined ? input.is_active : current.is_active;
+    if (current.is_active === 1 && nextActive === 0) {
+      const cnt = ctx.db
+        .prepare('SELECT COUNT(*) AS cnt FROM warehouses WHERE branch_id = ? AND is_active = 1')
+        .get(current.branch_id) as { cnt: number } | undefined;
+      if (Number(cnt?.cnt ?? 0) <= 1) {
+        throw new Error(
+          'LAST_ACTIVE_WAREHOUSE_PROTECTED: cannot deactivate the last active warehouse in this branch',
+        );
+      }
+    }
+
+    const nextDefault =
+      input.is_default_prep_warehouse !== undefined
+        ? input.is_default_prep_warehouse
+        : current.is_default_prep_warehouse;
+    if (nextDefault === 1) {
+      ctx.db
+        .prepare('UPDATE warehouses SET is_default_prep_warehouse = 0 WHERE branch_id = ? AND id <> ?')
+        .run(current.branch_id, current.id);
+    }
+
+    const nextName = input.name ?? current.name;
+    ctx.db
+      .prepare(
+        'UPDATE warehouses SET name = ?, is_default_prep_warehouse = ?, is_active = ? WHERE id = ?',
+      )
+      .run(nextName, nextDefault, nextActive, current.id);
+
+    return {
+      id: current.id,
+      branch_id: current.branch_id,
+      name: nextName,
+      is_default_prep_warehouse: nextDefault,
+      is_active: nextActive,
+    };
+  },
+});
+
+// 34. inventory.category.update
+export interface CategoryUpdateInput {
+  category_id: string;
+  name?: string;
+  sort_order?: number;
+}
+
+export interface CategoryUpdateOutput {
+  id: string;
+  name: string;
+  sort_order: number;
+}
+
+export const inventoryCategoryUpdateAction = defineAction<
+  CategoryUpdateInput,
+  CategoryUpdateOutput
+>({
+  name: 'inventory.category.update',
+  module: 'inventory',
+  permissionCode: 'inventory.item.manage',
+  description: 'Updates item category name or sort order.',
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'categories',
+  validate(raw) {
+    const obj = asRecord(raw, 'inventory.category.update');
+    return {
+      category_id: requireString(obj, 'category_id', 'inventory.category.update'),
+      name: optionalString(obj, 'name'),
+      sort_order: optionalInt(obj, 'sort_order'),
+    };
+  },
+  getEntityId: (input) => input.category_id,
+  handler(ctx, input) {
+    const current = ctx.db
+      .prepare('SELECT id, name, sort_order FROM categories WHERE id = ?')
+      .get(input.category_id) as unknown as CategoryUpdateOutput | undefined;
+    if (!current) {
+      throw new Error(`CATEGORY_NOT_FOUND: '${input.category_id}'`);
+    }
+    const nextName = input.name ?? current.name;
+    const nextOrder = input.sort_order ?? current.sort_order;
+    ctx.db
+      .prepare('UPDATE categories SET name = ?, sort_order = ? WHERE id = ?')
+      .run(nextName, nextOrder, current.id);
+    return { id: current.id, name: nextName, sort_order: nextOrder };
+  },
+});
+
+// 35. inventory.supplier.update
+export interface SupplierUpdateInput {
+  supplier_id: string;
+  name?: string;
+  phone?: string | null;
+  tax_id?: string | null;
+  payment_terms?: string | null;
+  is_active?: 0 | 1;
+}
+
+export interface SupplierUpdateOutput {
+  id: string;
+  name: string;
+  phone: string | null;
+  tax_id: string | null;
+  payment_terms: string | null;
+  is_active: number;
+}
+
+export const inventorySupplierUpdateAction = defineAction<
+  SupplierUpdateInput,
+  SupplierUpdateOutput
+>({
+  name: 'inventory.supplier.update',
+  module: 'inventory',
+  permissionCode: 'inventory.supplier.manage',
+  description: 'Updates supplier contact, tax info, payment terms, or active status.',
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'suppliers',
+  validate(raw) {
+    const obj = asRecord(raw, 'inventory.supplier.update');
+    const phoneRaw = obj['phone'];
+    const taxRaw = obj['tax_id'];
+    const termsRaw = obj['payment_terms'];
+    return {
+      supplier_id: requireString(obj, 'supplier_id', 'inventory.supplier.update'),
+      name: optionalString(obj, 'name'),
+      phone:
+        phoneRaw === null
+          ? null
+          : typeof phoneRaw === 'string'
+            ? phoneRaw.trim() || null
+            : undefined,
+      tax_id:
+        taxRaw === null ? null : typeof taxRaw === 'string' ? taxRaw.trim() || null : undefined,
+      payment_terms:
+        termsRaw === null
+          ? null
+          : typeof termsRaw === 'string'
+            ? termsRaw.trim() || null
+            : undefined,
+      is_active:
+        obj['is_active'] === undefined ? undefined : optionalBoolBit(obj, 'is_active', 1),
+    };
+  },
+  getEntityId: (input) => input.supplier_id,
+  handler(ctx, input) {
+    const current = ctx.db
+      .prepare('SELECT id, name, phone, tax_id, payment_terms, is_active FROM suppliers WHERE id = ?')
+      .get(input.supplier_id) as unknown as SupplierUpdateOutput | undefined;
+    if (!current) {
+      throw new Error(`SUPPLIER_NOT_FOUND: '${input.supplier_id}'`);
+    }
+    const nextName = input.name ?? current.name;
+    const nextPhone = input.phone !== undefined ? input.phone : current.phone;
+    const nextTaxId = input.tax_id !== undefined ? input.tax_id : current.tax_id;
+    const nextTerms = input.payment_terms !== undefined ? input.payment_terms : current.payment_terms;
+    const nextActive = input.is_active !== undefined ? input.is_active : current.is_active;
+
+    ctx.db
+      .prepare(
+        `UPDATE suppliers
+         SET name = ?, phone = ?, tax_id = ?, payment_terms = ?, is_active = ?
+         WHERE id = ?`,
+      )
+      .run(nextName, nextPhone, nextTaxId, nextTerms, nextActive, current.id);
+
+    return {
+      id: current.id,
+      name: nextName,
+      phone: nextPhone,
+      tax_id: nextTaxId,
+      payment_terms: nextTerms,
+      is_active: nextActive,
     };
   },
 });

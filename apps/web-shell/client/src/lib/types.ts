@@ -23,7 +23,13 @@ export type NavRoute =
   | 'accounting'
   | 'settings';
 
-export type VerticalPreset = 'retail' | 'fnb' | 'hybrid';
+export type VerticalPreset =
+  | 'retail'
+  | 'fnb'
+  | 'services'
+  | 'contracting'
+  | 'furniture'
+  | 'hybrid';
 
 export interface AuthUser {
   id: string;
@@ -57,6 +63,7 @@ export interface BranchRecord {
   address: string | null;
   phone: string | null;
   is_local_server: number;
+  is_active?: number;
   drawer_expense_max_piasters: number;
   cashier_max_shift_discount_piasters: number;
   tax_policy_id: string;
@@ -68,6 +75,7 @@ export interface WarehouseRecord {
   name: string;
   branch_name: string;
   is_default_prep_warehouse: number;
+  is_active?: number;
 }
 
 export interface DeviceRecord {
@@ -153,6 +161,7 @@ export interface PluginRuntimeStatus {
     vertical: PluginVertical;
     requires: string[];
     icon?: string;
+    logo_url?: string;
     availability?: PluginAvailability;
     ui_slots?: readonly PluginUiSlotDescriptor[];
     ui_schema?: PluginUiSchema;
@@ -199,6 +208,7 @@ export interface OpenShiftRecord {
   status: string;
   opened_at: string;
   opening_float_piasters: number;
+  used_discount_piasters?: number;
 }
 
 export interface RoleRecord {
@@ -230,6 +240,7 @@ export interface SupplierSummaryRecord {
   phone: string | null;
   tax_id: string | null;
   payment_terms: string | null;
+  is_active?: number;
   total_invoiced_piasters?: number;
   total_paid_piasters?: number;
 }
@@ -245,12 +256,58 @@ export interface SetupProgress {
   has_open_shift: boolean;
 }
 
+export type PrintPaperWidth = '80mm' | '58mm' | 'A4';
+export type PrintTemplateKind =
+  | 'customer_receipt'
+  | 'delivery_receipt'
+  | 'kitchen_ticket'
+  | 'daily_close'
+  | 'a4_invoice';
+
+export interface BranchLetterheadConfig {
+  branch_id: string;
+  display_name: string;
+  logo_url: string;
+  show_logo: boolean;
+  phone: string;
+  address: string;
+  tax_id: string;
+  footer_note: string;
+  default_paper_width: PrintPaperWidth;
+}
+
+export interface ReceiptTemplateDefinition {
+  id: string;
+  name_ar: string;
+  kind: PrintTemplateKind;
+  paper_width: PrintPaperWidth;
+  header_title_ar: string;
+  return_title_ar: string;
+  show_logo: boolean;
+  show_prices: boolean;
+  show_customer: boolean;
+  show_vat: boolean;
+  show_cashier: boolean;
+  footer_text: string;
+  is_builtin: boolean;
+  is_default: boolean;
+}
+
+export interface PrintConfigData {
+  branch_id: string;
+  letterhead: BranchLetterheadConfig;
+  templates: ReceiptTemplateDefinition[];
+}
+
 export interface BootstrapData {
   organization: { id: string; name: string; default_currency: string };
   data_mode: 'demo' | 'fresh';
   active_branch_id: string;
   branches: BranchRecord[];
+  all_branches?: BranchRecord[];
   warehouses: WarehouseRecord[];
+  all_warehouses?: WarehouseRecord[];
+  print_config?: PrintConfigData;
   devices: DeviceRecord[];
   categories: CategoryRecord[];
   stock_matrix: {
@@ -267,6 +324,12 @@ export interface BootstrapData {
   item_metadata: Record<string, ItemMetadataRecord>;
   item_swatches: Record<string, string>;
   open_shift: OpenShiftRecord | null;
+  tax_policy?: {
+    id: string;
+    tax_rate_bps: number;
+    service_charge_bps: number;
+    price_includes_tax: number;
+  };
   tables: DiningTableRecord[];
   users: AuthUser[];
   roles: RoleRecord[];
@@ -581,6 +644,7 @@ export interface OwnerSummaryData {
     total_tax_piasters: number;
     total_discount_piasters: number;
     expected_cash_total_piasters: number;
+    open_shift_expected_cash_piasters?: number;
   };
   parity: { ok: boolean; mismatches: Array<{ field: string; local: number; cloud: number }> };
   stock_parity: { ok: boolean; mismatches: unknown[] };
@@ -599,6 +663,10 @@ export interface KdsTicketView {
   items: Array<{
     ticket_item_id: string;
     order_item_id: string;
+    item_id?: string;
+    item_name?: string;
+    quantity?: number;
+    notes?: string | null;
     status: 'queued' | 'firing' | 'ready' | 'served' | 'voided';
     fired_at: string;
     ready_at: string | null;

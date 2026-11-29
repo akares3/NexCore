@@ -339,11 +339,11 @@ describe('Phase 9 / P9-T04: NexCore OS Launcher, Plugin Store & Schema-Driven UI
         notify: noop,
       }),
     );
-    expect(launcherHtml).not.toContain('نقطة البيع والكاشير');
-    expect(launcherHtml).not.toContain('الورديات والإقفال الأعمى');
-    expect(launcherHtml).toContain('إدارة العملاء والولاء');
+    expect(launcherHtml).not.toContain('الكاشير');
+    expect(launcherHtml).not.toContain('الورديات');
+    expect(launcherHtml).toContain('العملاء');
     expect(launcherHtml).toContain('إدارة مصنع الأثاث');
-    expect(launcherHtml).toContain('متجر وكتالوج الإضافات');
+    expect(launcherHtml).toContain('متجر الإضافات');
 
     // Render AppLayout sidebar when NexCash is disabled
     const layoutHtml = renderToStaticMarkup(
@@ -364,13 +364,14 @@ describe('Phase 9 / P9-T04: NexCore OS Launcher, Plugin Store & Schema-Driven UI
         children: createElement('div', null, 'OS Content'),
       }),
     );
-    expect(layoutHtml).not.toContain('الكاشير (NexCash)');
-    expect(layoutHtml).not.toContain('الورديات والتقفيل');
-    expect(layoutHtml).not.toContain('الوردية مغلقة');
+    expect(layoutHtml).not.toContain('الكاشير');
+    expect(layoutHtml).not.toContain('الورديات');
+    expect(layoutHtml).not.toContain('وردية مغلقة');
     expect(layoutHtml).not.toContain('وردية مفتوحة');
-    expect(layoutHtml).toContain('شاشة التطبيقات (Launcher)');
-    expect(layoutHtml).toContain('متجر وكتالوج الإضافات');
-    expect(layoutHtml).toContain('إدارة مصنع الأثاث (NexFurniture Custom)');
+    expect(layoutHtml).toContain('data-rail-position="left"');
+    expect(layoutHtml).toContain('التطبيقات');
+    expect(layoutHtml).toContain('متجر الإضافات');
+    expect(layoutHtml).toContain('إدارة مصنع الأثاث');
 
     // Render PluginsStorePage and DynamicPluginView
     const storeHtml = renderToStaticMarkup(
@@ -382,7 +383,7 @@ describe('Phase 9 / P9-T04: NexCore OS Launcher, Plugin Store & Schema-Driven UI
         notify: noop,
       }),
     );
-    expect(storeHtml).toContain('متجر وكتالوج إضافات NexCore OS');
+    expect(storeHtml).toContain('متجر الإضافات');
     expect(storeHtml).toContain('إدارة مصنع الأثاث');
 
     const pluginHtml = renderToStaticMarkup(

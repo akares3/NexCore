@@ -31,6 +31,7 @@ import {
   parseEgpToPiasters,
   translateErrorAr,
 } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import type { AuthUser, BootstrapData, StockMatrixItem } from '../lib/types';
 
 export function CatalogPage(props: {
@@ -39,6 +40,7 @@ export function CatalogPage(props: {
   onRefresh: () => Promise<void>;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
+  const { t, tx } = useI18n();
   const [search, setSearch] = useState<string>('');
   const [catFilter, setCatFilter] = useState<string>('all');
 
@@ -384,8 +386,8 @@ export function CatalogPage(props: {
   return (
     <div className="space-y-5">
       <PageHeader
-        title="المنتجات والتصنيفات والأسعار"
-        subtitle="أضف منتجاتك بتكلفة الشراء وسعر البيع والباركود، أو حدد رصيداً افتتاحياً لكل مخزن"
+        title={t('catalogTitle')}
+        subtitle={tx('المنتجات والأسعار والتصنيفات والباركود', 'Products, pricing, categories, and barcodes')}
         actions={
           <>
             <Button
@@ -395,7 +397,7 @@ export function CatalogPage(props: {
               onClick={() => setCatModalOpen(true)}
               icon={<FolderPlus className="h-4 w-4" aria-hidden="true" />}
             >
-              تصنيف جديد
+              {tx('تصنيف جديد', 'New Category')}
             </Button>
             <Button
               type="button"
@@ -404,7 +406,7 @@ export function CatalogPage(props: {
               onClick={openCreateDrawer}
               icon={<Plus className="h-4 w-4" aria-hidden="true" />}
             >
-              منتج جديد
+              {tx('صنف جديد', 'New Item')}
             </Button>
           </>
         }
@@ -759,13 +761,63 @@ export function CatalogPage(props: {
               size="sm"
               onClick={() => setCatModalOpen(false)}
             >
-              إلغاء
+              {t('cancel')}
             </Button>
             <Button type="submit" variant="primary" size="sm">
-              حفظ التصنيف
+              {t('save')}
             </Button>
           </div>
         </form>
+
+        {props.bootstrap.categories.length > 0 ? (
+          <div className="mt-4 space-y-2 border-t border-[var(--outline-subtle)] pt-3">
+            <div className="text-xs font-bold text-[var(--ink-secondary)]">
+              {tx('تعديل التصنيفات الحالية', 'Rename Categories')}
+            </div>
+            <div className="max-h-48 space-y-1.5 overflow-y-auto">
+              {props.bootstrap.categories.map((cat) => (
+                <form
+                  key={cat.id}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const fd = new FormData(e.currentTarget);
+                    const rawCat = fd.get('cat_name');
+                    const nextName = typeof rawCat === 'string' ? rawCat.trim() : '';
+                    if (!nextName || nextName === cat.name) return;
+                    void callKernelAction({
+                      action: 'inventory.category.update',
+                      payload: { category_id: cat.id, name: nextName },
+                      actorId: props.user.id,
+                      deviceId: activeDeviceId,
+                    })
+                      .then(async () => {
+                        props.notify('success', tx('تم تحديث التصنيف', 'Category updated'));
+                        await props.onRefresh();
+                      })
+                      .catch((err: unknown) => {
+                        props.notify(
+                          'error',
+                          translateErrorAr(err instanceof Error ? err.message : String(err)),
+                        );
+                      });
+                  }}
+                  className="flex items-center gap-1.5"
+                >
+                  <input
+                    name="cat_name"
+                    type="text"
+                    defaultValue={cat.name}
+                    className="h-8 flex-1 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)]"
+                    required
+                  />
+                  <Button type="submit" variant="secondary" size="sm">
+                    {t('save')}
+                  </Button>
+                </form>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </Modal>
 
       <ManagerPinModal

@@ -22,7 +22,21 @@ export {
 } from './theme.js';
 
 export {
+  UI_STRINGS,
+  LANGUAGE_STORAGE_KEY,
+  t,
+  readLanguagePreference,
+  saveLanguagePreference,
+  applyLanguageDocumentAttribute,
+  type LanguageCode,
+  type BilingualText,
+  type TranslationKey,
+} from './i18n.js';
+
+export {
   ROUTE_LABELS_AR,
+  ROUTE_LABELS_EN,
+  getRouteLabel,
   parseAppUrl,
   buildAppUrl,
   buildBreadcrumbs,
@@ -32,12 +46,14 @@ export {
 } from './router.js';
 
 export {
+  isAwesomeBarShortcut,
   matchPosShortcut,
   serializeHeldCarts,
   parseHeldCarts,
   type PosShortcutAction,
   type HeldCartEntry,
 } from './shortcuts.js';
+export { selectInitialFocusTarget, useDialogFocusTrap } from './components/focusTrap.js';
 
 export { Button, type ButtonProps, type ButtonVariant, type ButtonSize } from './components/Button.js';
 export { Card, type CardProps } from './components/Card.js';

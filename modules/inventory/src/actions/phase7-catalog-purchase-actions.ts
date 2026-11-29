@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import { defineAction } from '@nexcore/core';
 import { rebuildItemCostProjection } from '../costing-engine.js';
-import { postBalancedInventoryJournalEntry, type InventoryJournalLineInput } from './gl-helper.js';
+import {
+  assertInventoryPeriodOpen,
+  postBalancedInventoryJournalEntry,
+  type InventoryJournalLineInput,
+} from './gl-helper.js';
 
 function asRecord(raw: unknown, actionName: string): Record<string, unknown> {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -246,7 +250,7 @@ export interface BranchSetupInput {
   address?: string | null;
   phone?: string | null;
   warehouse_name?: string;
-  preset?: 'retail' | 'fnb' | 'hybrid';
+  preset?: 'retail' | 'fnb' | 'services' | 'contracting' | 'furniture' | 'hybrid';
   is_local_server?: 0 | 1;
   tax_rate_bps?: number;
   vat_bps?: number;
@@ -280,8 +284,17 @@ export const inventoryBranchSetupAction = defineAction<BranchSetupInput, BranchS
     const obj = asRecord(raw, 'inventory.branch.setup');
     const name = requireString(obj, 'name', 'inventory.branch.setup');
     const presetRaw = optionalString(obj, 'preset') ?? 'retail';
-    if (presetRaw !== 'retail' && presetRaw !== 'fnb' && presetRaw !== 'hybrid') {
-      throw new Error('inventory.branch.setup.preset must be retail, fnb, or hybrid');
+    if (
+      presetRaw !== 'retail' &&
+      presetRaw !== 'fnb' &&
+      presetRaw !== 'services' &&
+      presetRaw !== 'contracting' &&
+      presetRaw !== 'furniture' &&
+      presetRaw !== 'hybrid'
+    ) {
+      throw new Error(
+        'inventory.branch.setup.preset must be retail, fnb, services, contracting, furniture, or hybrid',
+      );
     }
     const taxRateBps =
       optionalInt(obj, 'tax_rate_bps') ?? optionalInt(obj, 'vat_bps') ?? 1400;
@@ -338,10 +351,11 @@ export const inventoryBranchSetupAction = defineAction<BranchSetupInput, BranchS
     const warehouseId = `wh_${crypto.randomUUID().slice(0, 8)}`;
     const warehouseName = input.warehouse_name ?? `مخزن ${input.name}`;
 
+    const isHospitalityPreset = input.preset === 'fnb' || input.preset === 'hybrid';
     const serviceChargeBps =
-      input.service_charge_bps ?? (input.preset === 'retail' ? 0 : 1200);
+      input.service_charge_bps ?? (isHospitalityPreset ? 1200 : 0);
     const serviceScope =
-      input.service_charge_scope ?? (input.preset === 'retail' ? 'none' : 'dine_in');
+      input.service_charge_scope ?? (isHospitalityPreset ? 'dine_in' : 'none');
 
     ctx.db
       .prepare(
@@ -728,6 +742,7 @@ export const inventoryPurchaseRecordWithGlAction = defineAction<
     }
 
     const branchId = input.branch_id ?? whRow.branch_id;
+    assertInventoryPeriodOpen(ctx.db, branchId, input.invoice_date);
     const invoiceId = input.id ?? `pinv_${crypto.randomUUID()}`;
     const createdBy = ctx.actorId ?? input.created_by ?? 'user_owner_default';
     const nowIso = new Date().toISOString();

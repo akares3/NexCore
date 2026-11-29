@@ -384,31 +384,18 @@ export function rebuildItemCostProjection(
   itemId: string,
   warehouseId?: string,
 ): ItemProjectionResult {
-  const movements = warehouseId
-    ? (db
-        .prepare(
-          `SELECT movement_type, quantity_delta_base_units, unit_cost_milli_piasters
-           FROM stock_movements
-           WHERE item_id = ? AND warehouse_id = ?
-           ORDER BY created_at ASC, rowid ASC`,
-        )
-        .all(itemId, warehouseId) as Array<{
-        movement_type: string;
-        quantity_delta_base_units: number;
-        unit_cost_milli_piasters: number;
-      }>)
-    : (db
-        .prepare(
-          `SELECT movement_type, quantity_delta_base_units, unit_cost_milli_piasters
-           FROM stock_movements
-           WHERE item_id = ?
-           ORDER BY created_at ASC, rowid ASC`,
-        )
-        .all(itemId) as Array<{
-        movement_type: string;
-        quantity_delta_base_units: number;
-        unit_cost_milli_piasters: number;
-      }>);
+  const movements = db
+    .prepare(
+      `SELECT movement_type, quantity_delta_base_units, unit_cost_milli_piasters
+       FROM stock_movements
+       WHERE item_id = ?
+       ORDER BY created_at ASC, rowid ASC`,
+    )
+    .all(itemId) as Array<{
+    movement_type: string;
+    quantity_delta_base_units: number;
+    unit_cost_milli_piasters: number;
+  }>;
 
   let runningQty = 0;
   let runningAvgCostMilli = 0;
@@ -438,16 +425,29 @@ export function rebuildItemCostProjection(
     }
   }
 
+  const normalizedAvgCostMilli = Math.max(0, runningAvgCostMilli);
   db.prepare('UPDATE items SET avg_cost_milli_piasters = ? WHERE id = ?').run(
-    Math.max(0, runningAvgCostMilli),
+    normalizedAvgCostMilli,
     itemId,
   );
 
+  const scopedQty = warehouseId
+    ? ((
+        db
+          .prepare(
+            `SELECT COALESCE(SUM(quantity_delta_base_units), 0) AS qty
+             FROM stock_movements
+             WHERE item_id = ? AND warehouse_id = ?`,
+          )
+          .get(itemId, warehouseId) as { qty: number }
+      ).qty)
+    : runningQty;
+
   return {
     itemId,
-    qtyBaseUnits: runningQty,
-    avgCostMilliPiasters: Math.max(0, runningAvgCostMilli),
-    totalValuationPiasters: Math.round((runningQty * Math.max(0, runningAvgCostMilli)) / 1000),
+    qtyBaseUnits: scopedQty,
+    avgCostMilliPiasters: normalizedAvgCostMilli,
+    totalValuationPiasters: Math.round((scopedQty * normalizedAvgCostMilli) / 1000),
   };
 }
 

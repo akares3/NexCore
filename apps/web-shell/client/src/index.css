@@ -15,17 +15,73 @@
   font-variant-numeric: tabular-nums;
 }
 
+.print-only {
+  display: none;
+}
+
 @media print {
-  .no-print {
+  html,
+  body {
+    height: auto !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  .no-print,
+  body[data-nexcore-print-active="true"] #root {
     display: none !important;
+  }
+
+  body[data-nexcore-print-active="true"] #nexcore-print-root {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #111111 !important;
   }
 
   .print-only {
     display: block !important;
   }
 
-  body {
+  .nexcore-receipt-80mm {
+    width: 76mm !important;
+    max-width: 76mm !important;
+    margin: 0 auto !important;
+    padding: 2mm !important;
+    font-size: 11px !important;
+    line-height: 1.45 !important;
+    direction: rtl !important;
+    color: #000000 !important;
     background: #ffffff !important;
-    color: #171717 !important;
+  }
+
+  .nexcore-receipt-58mm {
+    width: 54mm !important;
+    max-width: 54mm !important;
+    margin: 0 auto !important;
+    padding: 1.5mm !important;
+    font-size: 10px !important;
+    line-height: 1.35 !important;
+    direction: rtl !important;
+    color: #000000 !important;
+    background: #ffffff !important;
+  }
+
+  .nexcore-receipt-a4 {
+    width: 190mm !important;
+    max-width: 190mm !important;
+    margin: 0 auto !important;
+    padding: 8mm !important;
+    font-size: 12px !important;
+    line-height: 1.5 !important;
+    direction: rtl !important;
+    color: #000000 !important;
+    background: #ffffff !important;
   }
 }

@@ -1,3 +1,5 @@
+import type { LanguageCode } from './i18n.js';
+
 export type AppRouteId =
   | 'launcher'
   | 'plugins'
@@ -176,15 +178,86 @@ export function buildAppUrl(parsed: ParsedAppRoute): string {
   return `/${parsed.route}`;
 }
 
+export const ROUTE_LABELS_EN: Record<AppRouteId, string> = {
+  launcher: 'Apps',
+  plugins: 'App Store',
+  plugin: 'Extension',
+  pilot: 'NexPilot',
+  dashboard: 'Overview',
+  pos: 'POS',
+  orders: 'Invoices',
+  shifts: 'Shifts',
+  kds: 'Kitchen',
+  catalog: 'Items',
+  stock: 'Stock',
+  purchases: 'Purchases',
+  customers: 'Customers',
+  accounting: 'Accounting',
+  settings: 'Settings',
+};
+
+const ROUTE_SECTION_LABELS_EN: Record<AppRouteId, string | null> = {
+  launcher: null,
+  plugins: 'System',
+  plugin: 'Extensions',
+  pilot: 'System',
+  dashboard: null,
+  pos: 'Sales',
+  orders: 'Sales',
+  shifts: 'Sales',
+  kds: 'Sales',
+  catalog: 'Inventory',
+  stock: 'Inventory',
+  purchases: 'Inventory',
+  customers: 'CRM & Finance',
+  accounting: 'CRM & Finance',
+  settings: 'System',
+};
+
+const PILOT_TAB_LABELS_EN: Record<string, string> = {
+  copilot: 'AI Assistants',
+  proposals: 'Proposals',
+  studio: 'Plugin Studio',
+};
+
+const SETTINGS_TAB_LABELS_EN: Record<string, string> = {
+  plugins: 'Plugins',
+  branches: 'Branches',
+  staff: 'Team',
+  users: 'Team',
+  printing: 'Print Templates',
+  general: 'General',
+  backups: 'Backups',
+  sync: 'Sync',
+  pilot: 'NexPilot',
+};
+
+const ACCOUNTING_TAB_LABELS_EN: Record<string, string> = {
+  overview: 'Overview',
+  pnl: 'Profit & Loss',
+  expenses: 'Expenses',
+  trial: 'Trial Balance',
+  gl: 'General Ledger',
+  journal: 'Journal Entries',
+  journals: 'Journal Entries',
+  coa: 'Chart of Accounts',
+};
+
+export function getRouteLabel(route: AppRouteId, lang: LanguageCode = 'ar'): string {
+  return lang === 'en' ? ROUTE_LABELS_EN[route] : ROUTE_LABELS_AR[route];
+}
+
 /**
- * Builds Arabic RTL breadcrumbs for the sticky shell header.
+ * Builds breadcrumbs for the sticky shell header (bilingual AR/EN).
  */
 export function buildBreadcrumbs(
   parsed: ParsedAppRoute,
   recordLabel?: string,
+  lang: LanguageCode = 'ar',
 ): BreadcrumbItem[] {
   const items: BreadcrumbItem[] = [];
-  const sectionLabel = ROUTE_SECTION_LABELS_AR[parsed.route];
+  const sectionLabel =
+    lang === 'en' ? ROUTE_SECTION_LABELS_EN[parsed.route] : ROUTE_SECTION_LABELS_AR[parsed.route];
 
   if (sectionLabel) {
     items.push({
@@ -196,7 +269,7 @@ export function buildBreadcrumbs(
 
   const hasDetail = Boolean(parsed.recordId || parsed.tab);
   items.push({
-    label: ROUTE_LABELS_AR[parsed.route],
+    label: getRouteLabel(parsed.route, lang),
     route: parsed.route,
     href: `/${parsed.route}`,
     current: !hasDetail,
@@ -204,11 +277,17 @@ export function buildBreadcrumbs(
 
   if (parsed.tab) {
     const tabMap =
-      parsed.route === 'settings'
-        ? SETTINGS_TAB_LABELS_AR
-        : parsed.route === 'pilot'
-          ? PILOT_TAB_LABELS_AR
-          : ACCOUNTING_TAB_LABELS_AR;
+      lang === 'en'
+        ? parsed.route === 'settings'
+          ? SETTINGS_TAB_LABELS_EN
+          : parsed.route === 'pilot'
+            ? PILOT_TAB_LABELS_EN
+            : ACCOUNTING_TAB_LABELS_EN
+        : parsed.route === 'settings'
+          ? SETTINGS_TAB_LABELS_AR
+          : parsed.route === 'pilot'
+            ? PILOT_TAB_LABELS_AR
+            : ACCOUNTING_TAB_LABELS_AR;
     items.push({
       label: recordLabel ?? tabMap[parsed.tab] ?? parsed.tab,
       current: true,

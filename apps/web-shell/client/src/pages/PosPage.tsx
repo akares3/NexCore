@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   Barcode,
   CheckCircle2,
+  ChefHat,
   CreditCard,
   Lock,
+  MessageCircle,
   Minus,
   PauseCircle,
   Percent,
@@ -13,6 +15,7 @@ import {
   Search,
   ShoppingBag,
   Trash2,
+  Truck,
   UserPlus,
   Wallet,
 } from 'lucide-react';
@@ -22,15 +25,16 @@ import {
   serializeHeldCarts,
   type HeldCartEntry,
 } from '@nexcore/ui';
+import { PrintPortal, type PrintJobSpec, type PrintableOrderData } from '../components/PrintPortal';
 import { Badge, Button, Card, EmptyState, Modal } from '../components/UiPrimitives';
 import { callKernelAction } from '../lib/api';
 import {
-  ORDER_TYPE_AR,
-  PAYMENT_METHOD_AR,
   formatEgp,
+  formatPiastersInput,
   parseEgpToPiasters,
-  translateErrorAr,
+  translateError,
 } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import { buildHeldCartsStorageKey, computePosCartTotals } from '../lib/uxHelpers';
 import type {
   AuthUser,
@@ -53,20 +57,24 @@ export interface CartLineWithLock extends CartItem {
   approval?: PendingPriceApproval;
 }
 
-interface ReceiptSummary {
-  orderNumber: string;
-  createdAt: string;
-  cashierName: string;
-  branchName: string;
-  customerName: string | null;
-  orderType: string;
-  items: Array<{ name: string; quantity: number; unitPrice: number; total: number }>;
-  subtotal: number;
-  discount: number;
-  total: number;
-  paymentMethod: string;
-  tendered: number;
-  change: number;
+type PaymentMethodId = 'cash' | 'card' | 'wallet' | 'instapay';
+
+interface SplitPaymentRow {
+  id: string;
+  method: PaymentMethodId;
+  amountEgp: string;
+}
+
+const AUTO_PRINT_KEY = 'nexcore.pos.auto_print';
+
+function readAutoPrintPref(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(AUTO_PRINT_KEY);
+    return raw === null ? true : raw === 'true';
+  } catch {
+    return true;
+  }
 }
 
 function readHeldCartsFromStorage(storageKey: string): HeldCartEntry<CartLineWithLock>[] {
@@ -97,7 +105,12 @@ export function PosPage(props: {
   onNavigate: (route: NavRoute) => void;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
+  const { lang, t, tx } = useI18n();
   const barcodeInputRef = useRef<HTMLInputElement | null>(null);
+  const deliveryPhoneRef = useRef<HTMLInputElement | null>(null);
+  const deliveryNameRef = useRef<HTMLInputElement | null>(null);
+  const deliveryAddressRef = useRef<HTMLInputElement | null>(null);
+  const deliveryFeeRef = useRef<HTMLInputElement | null>(null);
 
   const [search, setSearch] = useState<string>('');
   const [barcodeInput, setBarcodeInput] = useState<string>('');
@@ -106,6 +119,10 @@ export function PosPage(props: {
 
   const [orderType, setOrderType] = useState<'takeaway' | 'dine_in' | 'delivery'>('takeaway');
   const [selectedTableId, setSelectedTableId] = useState<string>('');
+  const [deliveryPhone, setDeliveryPhone] = useState<string>('');
+  const [deliveryName, setDeliveryName] = useState<string>('');
+  const [deliveryAddress, setDeliveryAddress] = useState<string>('');
+  const [deliveryFeeEgp, setDeliveryFeeEgp] = useState<string>('0');
   const [customerQuery, setCustomerQuery] = useState<string>('');
   const [attachedCustomer, setAttachedCustomer] = useState<{
     id: string;
@@ -118,8 +135,11 @@ export function PosPage(props: {
     Array<{ id: string; name: string; phone_display: string; is_vip: boolean; loyalty_points: number }>
   >([]);
 
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card' | 'wallet' | 'instapay'>('cash');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethodId>('cash');
   const [cashTenderedEgp, setCashTenderedEgp] = useState<string>('');
+  const [splitMode, setSplitMode] = useState<boolean>(false);
+  const [splitPayments, setSplitPayments] = useState<SplitPaymentRow[]>([]);
+  const [autoPrint, setAutoPrint] = useState<boolean>(readAutoPrintPref);
 
   // Inline open shift state
   const [floatEgp, setFloatEgp] = useState<string>('200');
@@ -139,6 +159,7 @@ export function PosPage(props: {
   const [discountApproverId, setDiscountApproverId] = useState<string>('');
   const [discountPin, setDiscountPin] = useState<string>('');
   const [discountReason, setDiscountReason] = useState<string>('خصم ترويجي للعميل');
+  const [discountModalError, setDiscountModalError] = useState<string | null>(null);
   const [appliedDiscount, setAppliedDiscount] = useState<{
     percent: number;
     approverId?: string;
@@ -151,9 +172,35 @@ export function PosPage(props: {
   const [newCustName, setNewCustName] = useState<string>('');
   const [newCustPhone, setNewCustPhone] = useState<string>('');
 
-  // Checkout & receipt
+  // Checkout & isolated print portal
   const [checkoutBusy, setCheckoutBusy] = useState<boolean>(false);
-  const [receipt, setReceipt] = useState<ReceiptSummary | null>(null);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [lastOrder, setLastOrder] = useState<{
+    orderId: string;
+    data: PrintableOrderData;
+  } | null>(null);
+  const [printJob, setPrintJob] = useState<PrintJobSpec | null>(null);
+
+  // Intentional Smart Focus on desktop load (never forces touch mobile keyboard)
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+      barcodeInputRef.current?.focus();
+    }
+  }, []);
+
+  const toggleAutoPrint = (): void => {
+    setAutoPrint((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(AUTO_PRINT_KEY, String(next));
+        } catch {
+          // ignore
+        }
+      }
+      return next;
+    });
+  };
 
   const activeBranchId = props.bootstrap.active_branch_id;
   const heldStorageKey = buildHeldCartsStorageKey(activeBranchId, props.user.id);
@@ -174,7 +221,9 @@ export function PosPage(props: {
   const defaultPrepWh =
     branchWarehouses.find((w) => w.is_default_prep_warehouse === 1) ?? branchWarehouses[0];
 
-  const kitchenMode = props.bootstrap.active_preset !== 'retail';
+  const kitchenMode = props.bootstrap.plugins.some(
+    (p) => p.manifest.id === 'nexcore.plugin.nexkitchen' && p.is_enabled,
+  );
   const approvers = props.bootstrap.users.filter(
     (u) => u.role_code === 'owner' || u.role_code === 'manager',
   );
@@ -221,7 +270,12 @@ export function PosPage(props: {
   const handleBarcodeSubmit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
     const code = barcodeInput.trim();
-    if (!code) return;
+    if (!code) {
+      if (!checkoutBusy && cart.length > 0 && props.bootstrap.open_shift) {
+        void handleCheckout();
+      }
+      return;
+    }
     try {
       const res = await callKernelAction<{
         found: boolean;
@@ -252,7 +306,7 @@ export function PosPage(props: {
       }
       setBarcodeInput('');
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     }
   };
 
@@ -276,7 +330,7 @@ export function PosPage(props: {
       props.notify('success', 'تم فتح الوردية بنجاح ويمكنك البدء بالبيع الآن.');
       await props.onRefresh();
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setShiftBusy(false);
     }
@@ -323,7 +377,7 @@ export function PosPage(props: {
         props.notify('info', 'لم يتم العثور على عميل بهذا الرقم. يمكنك إضافته فوراً.');
       }
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     }
   };
 
@@ -353,7 +407,7 @@ export function PosPage(props: {
       props.notify('success', `تم حفظ وربط العميل ${res.name}`);
       await props.onRefresh();
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     }
   };
 
@@ -449,44 +503,134 @@ export function PosPage(props: {
     writeHeldCartsToStorage(heldStorageKey, remaining);
   };
 
+  const itemVatMap: Record<string, number> = {};
+  for (const [id, meta] of Object.entries(props.bootstrap.item_metadata)) {
+    itemVatMap[id] = meta.vat_applicable;
+  }
+
   const {
     subtotalPiasters,
     discountPiasters,
     serviceChargeEstimatePiasters,
+    taxEstimatePiasters,
     netTotalPiasters,
   } = computePosCartTotals({
     cart,
     discountPercent: appliedDiscount?.percent ?? 0,
     kitchenMode,
     orderType,
+    taxPolicy: props.bootstrap.tax_policy,
+    itemVatMap,
   });
 
+  const cashierMaxDiscountBps = Math.max(0, props.user.max_order_discount_bps ?? 0);
+  const shiftMaxDiscountPiasters = activeBranch?.cashier_max_shift_discount_piasters ?? 0;
+  const shiftUsedDiscountPiasters = props.bootstrap.open_shift?.used_discount_piasters ?? 0;
+  const remainingShiftDiscountPiasters = Math.max(
+    0,
+    shiftMaxDiscountPiasters - shiftUsedDiscountPiasters,
+  );
+  const modalDiscPct = Number.parseFloat(discountPercent) || 0;
+  const modalDiscBps = Math.round(Math.max(0, Math.min(100, modalDiscPct)) * 100);
+  const modalDiscPiasters = Math.round((subtotalPiasters * modalDiscBps) / 10000);
+  const isPrivilegedRole =
+    props.user.role_code === 'owner' || props.user.role_code === 'manager';
+  const discountNeedsApproval =
+    !isPrivilegedRole &&
+    modalDiscPct > 0 &&
+    (modalDiscBps > cashierMaxDiscountBps || modalDiscPiasters > remainingShiftDiscountPiasters);
+
+  const hasPrepItems =
+    kitchenMode &&
+    cart.some((c) => {
+      const st = props.bootstrap.item_metadata[c.item_id]?.prep_station;
+      return st === 'bar' || st === 'kitchen';
+    });
+
+  const deliveryFeePiasters =
+    orderType === 'delivery' ? parseEgpToPiasters(deliveryFeeEgp) : 0;
+  const grandTotalPiasters = netTotalPiasters + deliveryFeePiasters;
+
+  const splitAllocatedPiasters = splitPayments.reduce(
+    (sum, r) => sum + parseEgpToPiasters(r.amountEgp),
+    0,
+  );
+  const splitRemainingPiasters = Math.max(0, grandTotalPiasters - splitAllocatedPiasters);
+
+  const handleAddSplitMethod = (method: PaymentMethodId): void => {
+    const remaining = Math.max(0, grandTotalPiasters - splitAllocatedPiasters);
+    setSplitPayments((prev) => [
+      ...prev,
+      {
+        id: `sp_${Date.now()}_${prev.length}`,
+        method,
+        amountEgp: formatPiastersInput(remaining),
+      },
+    ]);
+  };
+
   const tenderedPiasters =
-    cashTenderedEgp.trim() !== '' ? parseEgpToPiasters(cashTenderedEgp) : netTotalPiasters;
+    cashTenderedEgp.trim() !== '' ? parseEgpToPiasters(cashTenderedEgp) : grandTotalPiasters;
   const changePiasters =
-    paymentMethod === 'cash' && tenderedPiasters > netTotalPiasters
-      ? tenderedPiasters - netTotalPiasters
+    !splitMode && paymentMethod === 'cash' && tenderedPiasters > grandTotalPiasters
+      ? tenderedPiasters - grandTotalPiasters
       : 0;
+
+  const triggerAuditedReprint = useCallback(
+    (templateId: string): void => {
+      if (!lastOrder) return;
+      void callKernelAction({
+        action: 'pos.print.reprint',
+        payload: {
+          order_id: lastOrder.orderId,
+          job_type: templateId === 'thermal_80_kitchen' ? 'kitchen_ticket' : 'customer_receipt',
+          reason: 'إعادة طباعة من شاشة الكاشير',
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      }).catch(() => undefined);
+      setPrintJob({
+        templateId,
+        order: { ...lastOrder.data, is_reprint: true },
+      });
+    },
+    [lastOrder, props.user.id, activeDeviceId],
+  );
 
   const handleCheckout = useCallback(async (): Promise<void> => {
     const openShift = props.bootstrap.open_shift;
     if (!openShift) {
-      props.notify('error', 'افتح الوردية أولاً لإتمام البيع.');
+      props.notify('error', tx('افتح الوردية أولاً لإتمام البيع.', 'Open a shift first.'));
       return;
     }
     if (cart.length === 0) {
-      props.notify('error', 'السلة فارغة — أضف منتجات أولاً.');
+      props.notify('error', tx('السلة فارغة — أضف أصنافاً أولاً.', 'Cart is empty.'));
       return;
     }
-    if (paymentMethod === 'cash' && tenderedPiasters < netTotalPiasters) {
-      props.notify('error', 'المبلغ المدفوع من العميل أقل من قيمة الفاتورة.');
+    if (!splitMode && paymentMethod === 'cash' && tenderedPiasters < grandTotalPiasters) {
+      props.notify('error', tx('المبلغ المدفوع أقل من الإجمالي.', 'Tendered amount is less than total.'));
       return;
+    }
+    if (splitMode) {
+      const validRows = splitPayments.filter((r) => parseEgpToPiasters(r.amountEgp) > 0);
+      if (validRows.length === 0) {
+        props.notify('error', tx('أضف وسيلة دفع واحدة على الأقل.', 'Add at least one payment.'));
+        return;
+      }
+      if (splitAllocatedPiasters < grandTotalPiasters) {
+        props.notify('error', tx('مجموع الدفع المجزأ أقل من الإجمالي.', 'Split payment total is below order total.'));
+        return;
+      }
     }
 
     setCheckoutBusy(true);
+    setCheckoutError(null);
     let createdOrderId: string | null = null;
     try {
-      // 1. Create Order
+      const effectiveOrderType: 'takeaway' | 'dine_in' | 'delivery' =
+        orderType === 'dine_in' && !kitchenMode ? 'takeaway' : orderType;
+
+      // 1. Create Order (with optional delivery fields)
       const createdOrder = await callKernelAction<{
         order_id: string;
         order_number: string;
@@ -495,9 +639,22 @@ export function PosPage(props: {
         payload: {
           branch_id: activeBranchId,
           shift_id: openShift.id,
-          order_type: kitchenMode ? orderType : 'takeaway',
-          table_id: orderType === 'dine_in' && selectedTableId ? selectedTableId : undefined,
+          order_type: effectiveOrderType,
+          table_id: effectiveOrderType === 'dine_in' && selectedTableId ? selectedTableId : undefined,
           customer_id: attachedCustomer?.id,
+          customer_name:
+            effectiveOrderType === 'delivery' && deliveryName.trim()
+              ? deliveryName.trim()
+              : attachedCustomer?.name,
+          customer_phone:
+            effectiveOrderType === 'delivery' && deliveryPhone.trim()
+              ? deliveryPhone.trim()
+              : attachedCustomer?.phone,
+          delivery_address:
+            effectiveOrderType === 'delivery' && deliveryAddress.trim()
+              ? deliveryAddress.trim()
+              : undefined,
+          delivery_fee_piasters: effectiveOrderType === 'delivery' ? deliveryFeePiasters : 0,
           device_id: activeDeviceId,
         },
         actorId: props.user.id,
@@ -523,6 +680,27 @@ export function PosPage(props: {
       });
 
       let latestTotal = addRes.total_piasters;
+
+      // 2b. Auto-dispatch KDS kitchen/bar tickets on checkout when NexKitchen is enabled
+      if (kitchenMode) {
+        const prepOrderItemIds = cart
+          .map((c, idx) => {
+            const st = props.bootstrap.item_metadata[c.item_id]?.prep_station;
+            return st === 'bar' || st === 'kitchen' ? addRes.added_order_item_ids[idx] : undefined;
+          })
+          .filter((id): id is string => Boolean(id));
+        if (prepOrderItemIds.length > 0) {
+          await callKernelAction({
+            action: 'pos.order.fireItems',
+            payload: {
+              order_id: createdOrder.order_id,
+              order_item_ids: prepOrderItemIds,
+            },
+            actorId: props.user.id,
+            deviceId: activeDeviceId,
+          });
+        }
+      }
 
       // 3. Apply per-line Price Lock overrides cleanly via protected Kernel action
       for (let i = 0; i < cart.length; i += 1) {
@@ -566,14 +744,22 @@ export function PosPage(props: {
         latestTotal = discRes.total_piasters;
       }
 
-      // 5. Pay & Complete -> triggers automatic stock deduction + COGS + Revenue/VAT GL posting!
+      // 5. Pay & Complete (supports single OR split payments!)
       const effectiveCashTendered =
         cashTenderedEgp.trim() !== '' ? tenderedPiasters : latestTotal;
-      await callKernelAction({
-        action: 'pos.order.payAndComplete',
-        payload: {
-          order_id: createdOrder.order_id,
-          payments: [
+      const paymentsPayload = splitMode
+        ? splitPayments
+            .filter((r) => parseEgpToPiasters(r.amountEgp) > 0)
+            .map((r) => {
+              const amt = parseEgpToPiasters(r.amountEgp);
+              return {
+                payment_method: r.method,
+                amount_piasters: amt,
+                cash_tendered_piasters: r.method === 'cash' ? amt : undefined,
+                change_piasters: 0,
+              };
+            })
+        : [
             {
               payment_method: paymentMethod,
               amount_piasters: latestTotal,
@@ -581,85 +767,251 @@ export function PosPage(props: {
               change_piasters:
                 paymentMethod === 'cash' ? Math.max(0, effectiveCashTendered - latestTotal) : 0,
             },
-          ],
+          ];
+
+      await callKernelAction({
+        action: 'pos.order.payAndComplete',
+        payload: {
+          order_id: createdOrder.order_id,
+          payments: paymentsPayload,
         },
         actorId: props.user.id,
         deviceId: activeDeviceId,
       });
 
-      setReceipt({
-        orderNumber: createdOrder.order_number,
-        createdAt: new Date().toISOString(),
-        cashierName: props.user.name,
-        branchName: activeBranch?.name ?? 'الفرع الرئيسي',
-        customerName: attachedCustomer?.name ?? null,
-        orderType: kitchenMode ? orderType : 'takeaway',
+      const tableObj = props.bootstrap.tables.find((tbl) => tbl.id === selectedTableId);
+      const printableOrder: PrintableOrderData = {
+        order_number: createdOrder.order_number,
+        order_type: effectiveOrderType,
+        status: 'completed',
+        created_at: new Date().toISOString(),
+        cashier_name: props.user.name,
+        table_code: tableObj?.table_code ?? null,
+        customer_name:
+          effectiveOrderType === 'delivery' && deliveryName.trim()
+            ? deliveryName.trim()
+            : attachedCustomer?.name ?? null,
+        customer_phone:
+          effectiveOrderType === 'delivery' && deliveryPhone.trim()
+            ? deliveryPhone.trim()
+            : attachedCustomer?.phone ?? null,
+        customer_address:
+          effectiveOrderType === 'delivery' && deliveryAddress.trim()
+            ? deliveryAddress.trim()
+            : null,
+        subtotal_piasters: subtotalPiasters,
+        discount_piasters: discountPiasters,
+        service_charge_piasters: serviceChargeEstimatePiasters,
+        delivery_fee_piasters: effectiveOrderType === 'delivery' ? deliveryFeePiasters : 0,
+        tax_piasters: Math.max(
+          0,
+          latestTotal -
+            subtotalPiasters +
+            discountPiasters -
+            serviceChargeEstimatePiasters -
+            (effectiveOrderType === 'delivery' ? deliveryFeePiasters : 0),
+        ),
+        total_piasters: latestTotal,
+        paid_piasters: latestTotal,
         items: cart.map((c) => ({
-          name: c.name,
+          item_name: c.name,
           quantity: c.quantity,
-          unitPrice: c.unit_price_piasters,
-          total: c.unit_price_piasters * c.quantity,
+          unit_price_piasters: c.unit_price_piasters,
+          line_total_piasters: c.unit_price_piasters * c.quantity,
         })),
-        subtotal: subtotalPiasters,
-        discount: discountPiasters,
-        total: latestTotal,
-        paymentMethod,
-        tendered: paymentMethod === 'cash' ? effectiveCashTendered : latestTotal,
-        change: paymentMethod === 'cash' ? Math.max(0, effectiveCashTendered - latestTotal) : 0,
-      });
+        payments: paymentsPayload,
+      };
 
+      setLastOrder({ orderId: createdOrder.order_id, data: printableOrder });
+
+      if (autoPrint) {
+        setPrintJob({
+          templateId:
+            effectiveOrderType === 'delivery' ? 'thermal_80_delivery' : 'thermal_80_customer',
+          order: printableOrder,
+        });
+      }
+
+      // Reset cart immediately for zero-friction rush-hour speed!
       setCart([]);
       setAppliedDiscount(null);
       setCashTenderedEgp('');
+      setSplitMode(false);
+      setSplitPayments([]);
       setAttachedCustomer(null);
+      setDeliveryPhone('');
+      setDeliveryName('');
+      setDeliveryAddress('');
+      setDeliveryFeeEgp('0');
+
       props.notify(
         'success',
-        `تم إتمام الفاتورة ${createdOrder.order_number} وخصم المخزون وترحيل القيود المحاسبية.`,
+        tx(
+          `تم إتمام الفاتورة ${createdOrder.order_number}`,
+          `Invoice ${createdOrder.order_number} completed`,
+        ),
       );
       await props.onRefresh();
-    } catch (err: unknown) {
-      if (createdOrderId) {
-        try {
-          await callKernelAction({
-            action: 'pos.order.voidOrder',
-            payload: {
-              order_id: createdOrderId,
-              reason: 'إلغاء تلقائي لمسودة فاتورة غير مدفوعة بعد فشل خطوة اعتماد',
-            },
-            actorId: props.user.id,
-            deviceId: activeDeviceId,
-          });
-        } catch {
-          // ignore cleanup failure
-        }
+      setCheckoutError(null);
+      if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+        barcodeInputRef.current?.focus();
       }
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } catch (err: unknown) {
+      const msg = translateError(err instanceof Error ? err.message : String(err), lang);
+      setCheckoutError(createdOrderId ? `${msg}` : msg);
+      props.notify('error', msg);
     } finally {
       setCheckoutBusy(false);
     }
   }, [
     props,
     cart,
+    splitMode,
+    splitPayments,
+    splitAllocatedPiasters,
     paymentMethod,
     tenderedPiasters,
-    netTotalPiasters,
+    grandTotalPiasters,
     activeBranchId,
     kitchenMode,
     orderType,
     selectedTableId,
     attachedCustomer,
+    deliveryName,
+    deliveryPhone,
+    deliveryAddress,
+    deliveryFeePiasters,
     activeDeviceId,
     appliedDiscount,
     cashTenderedEgp,
-    activeBranch,
     subtotalPiasters,
     discountPiasters,
+    serviceChargeEstimatePiasters,
+    autoPrint,
+    lang,
+    tx,
   ]);
 
-  // POS Keyboard Shortcuts (F2, F4, F9, Esc)
+  const handleSendToKitchen = useCallback(async (): Promise<void> => {
+    const openShift = props.bootstrap.open_shift;
+    if (!openShift) {
+      props.notify('error', tx('افتح الوردية أولاً.', 'Open a shift first.'));
+      return;
+    }
+    if (!kitchenMode || !hasPrepItems || cart.length === 0) {
+      return;
+    }
+    setCheckoutBusy(true);
+    setCheckoutError(null);
+    try {
+      const effectiveOrderType: 'takeaway' | 'dine_in' | 'delivery' =
+        orderType === 'dine_in' || orderType === 'delivery' ? orderType : 'takeaway';
+      const createdOrder = await callKernelAction<{
+        order_id: string;
+        order_number: string;
+      }>({
+        action: 'pos.order.create',
+        payload: {
+          branch_id: activeBranchId,
+          shift_id: openShift.id,
+          order_type: effectiveOrderType,
+          table_id: effectiveOrderType === 'dine_in' && selectedTableId ? selectedTableId : undefined,
+          customer_id: attachedCustomer?.id,
+          device_id: activeDeviceId,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+
+      const addRes = await callKernelAction<{
+        added_order_item_ids: string[];
+      }>({
+        action: 'pos.order.addItems',
+        payload: {
+          order_id: createdOrder.order_id,
+          items: cart.map((c) => ({
+            item_id: c.item_id,
+            quantity: c.quantity,
+          })),
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+
+      const prepIds = cart
+        .map((c, idx) => {
+          const st = props.bootstrap.item_metadata[c.item_id]?.prep_station;
+          return st === 'bar' || st === 'kitchen' ? addRes.added_order_item_ids[idx] : undefined;
+        })
+        .filter((id): id is string => Boolean(id));
+
+      if (prepIds.length > 0) {
+        await callKernelAction({
+          action: 'pos.order.fireItems',
+          payload: {
+            order_id: createdOrder.order_id,
+            order_item_ids: prepIds,
+          },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        });
+      }
+
+      setCart([]);
+      setAppliedDiscount(null);
+      props.notify(
+        'success',
+        tx(
+          `تم إرسال الطلب ${createdOrder.order_number} إلى شاشة المطبخ`,
+          `Order ${createdOrder.order_number} sent to kitchen`,
+        ),
+      );
+      await props.onRefresh();
+    } catch (err: unknown) {
+      const msg = translateError(err instanceof Error ? err.message : String(err), lang);
+      setCheckoutError(msg);
+      props.notify('error', msg);
+    } finally {
+      setCheckoutBusy(false);
+    }
+  }, [
+    props,
+    kitchenMode,
+    hasPrepItems,
+    orderType,
+    activeBranchId,
+    selectedTableId,
+    attachedCustomer,
+    activeDeviceId,
+    cart,
+    tx,
+    lang,
+  ]);
+
+  // POS Keyboard Shortcuts (F2, F4, F9, Ctrl+Enter, Ctrl+P, Esc)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onKeyDown = (event: KeyboardEvent): void => {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault();
+        if (!checkoutBusy && cart.length > 0 && props.bootstrap.open_shift) {
+          void handleCheckout();
+        }
+        return;
+      }
+
+      if ((event.ctrlKey || event.metaKey) && (event.code === 'KeyP' || event.key.toLowerCase() === 'p')) {
+        if (lastOrder) {
+          event.preventDefault();
+          triggerAuditedReprint(
+            lastOrder.data.order_type === 'delivery'
+              ? 'thermal_80_delivery'
+              : 'thermal_80_customer',
+          );
+        }
+        return;
+      }
+
       const action = matchPosShortcut(event.key);
       if (!action) return;
 
@@ -684,9 +1036,7 @@ export function PosPage(props: {
       }
 
       if (action === 'clear_or_close') {
-        if (receipt) {
-          setReceipt(null);
-        } else if (newCustomerOpen) {
+        if (newCustomerOpen) {
           setNewCustomerOpen(false);
         } else if (discountModalOpen) {
           setDiscountModalOpen(false);
@@ -707,7 +1057,8 @@ export function PosPage(props: {
     checkoutBusy,
     cart.length,
     props.bootstrap.open_shift,
-    receipt,
+    lastOrder,
+    triggerAuditedReprint,
     newCustomerOpen,
     discountModalOpen,
     priceModalItem,
@@ -960,55 +1311,194 @@ export function PosPage(props: {
               </div>
             </form>
           ) : (
-            <div className="flex items-center justify-between border-b border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-4 py-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-4 py-2.5 text-xs">
               <div className="flex items-center gap-2">
                 <span className="h-2 w-2 rounded-full bg-[var(--tone-success-ink)]" />
                 <span className="font-bold text-[var(--ink-primary)]">
-                  وردية مفتوحة: {props.bootstrap.open_shift.cashier_name}
+                  {props.bootstrap.open_shift.cashier_name}
                 </span>
               </div>
-              <span className="text-[var(--ink-secondary)] tabular-nums">
-                عهدة: {formatEgp(props.bootstrap.open_shift.opening_float_piasters)}
-              </span>
+              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-[var(--ink-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={autoPrint}
+                  onChange={toggleAutoPrint}
+                  className="rounded border-[var(--outline-strong)]"
+                />
+                <Printer className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                <span>{t('posAutoPrint')}</span>
+              </label>
             </div>
           )}
 
-          {/* Optional F&B Order Channel & Table Selector */}
-          {kitchenMode ? (
-            <div className="border-b border-[var(--outline-subtle)] px-4 py-3">
-              <div className="flex flex-wrap items-center gap-2">
-                {(['takeaway', 'dine_in', 'delivery'] as const).map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => setOrderType(t)}
-                    className={`min-h-[var(--control-height)] rounded-[var(--radius-control)] border px-3 py-1 text-xs font-semibold ${
-                      orderType === t
-                        ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
-                        : 'border-[var(--outline-strong)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
-                    }`}
+          {/* Non-Blocking Last-Order Quick Reprint Bar */}
+          {lastOrder ? (
+            <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3 py-2 text-[11px]">
+              <div className="flex items-center gap-1.5 font-bold text-[var(--tone-success-ink)] tabular-nums">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {t('posLastInvoice')}: {lastOrder.data.order_number}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    triggerAuditedReprint(
+                      lastOrder.data.order_type === 'delivery'
+                        ? 'thermal_80_delivery'
+                        : 'thermal_80_customer',
+                    )
+                  }
+                  className="rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                >
+                  {lastOrder.data.order_type === 'delivery'
+                    ? t('posReprintDelivery')
+                    : t('posReprintCustomer')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => triggerAuditedReprint('thermal_80_kitchen')}
+                  className="rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                >
+                  {t('posReprintKitchen')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => triggerAuditedReprint('a4_invoice')}
+                  className="rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                >
+                  {t('posReprintA4')}
+                </button>
+                {lastOrder.data.customer_phone ? (
+                  <a
+                    href={`https://wa.me/${lastOrder.data.customer_phone.replace(/\D+/g, '')}?text=${encodeURIComponent(
+                      `فاتورة ${lastOrder.data.order_number} - الإجمالي: ${formatEgp(lastOrder.data.total_piasters, 'ar')} - ${props.bootstrap.organization.name}`,
+                    )}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-[var(--tone-success-border)] bg-[var(--surface-base)] px-2 py-1 text-[11px] font-semibold text-[var(--tone-success-ink)] hover:opacity-80"
                   >
-                    {ORDER_TYPE_AR[t]}
-                  </button>
-                ))}
-                {orderType === 'dine_in' ? (
-                  <select
-                    value={selectedTableId}
-                    onChange={(e) => setSelectedTableId(e.target.value)}
-                    aria-label="اختيار الطاولة"
-                    className="mr-auto min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-primary)]"
-                  >
-                    <option value="">اختر الطاولة</option>
-                    {props.bootstrap.tables.map((tbl) => (
-                      <option key={tbl.id} value={tbl.id}>
-                        {tbl.table_code} — {tbl.section_name}
-                      </option>
-                    ))}
-                  </select>
+                    <MessageCircle className="h-3 w-3" aria-hidden="true" />
+                    <span>{t('posSendWhatsapp')}</span>
+                  </a>
                 ) : null}
               </div>
             </div>
           ) : null}
+
+          {/* Order Channel Selector (Takeaway / Dine-In / Delivery) */}
+          <div className="border-b border-[var(--outline-subtle)] px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'takeaway' as const, label: t('posOrderTakeaway'), show: true },
+                  { id: 'dine_in' as const, label: t('posOrderDineIn'), show: kitchenMode },
+                  { id: 'delivery' as const, label: t('posOrderDelivery'), show: true },
+                ]
+              )
+                .filter((opt) => opt.show)
+                .map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setOrderType(opt.id);
+                      if (opt.id === 'delivery') {
+                        window.setTimeout(() => deliveryPhoneRef.current?.focus(), 40);
+                      }
+                    }}
+                    className={`flex h-8 items-center gap-1 rounded-[var(--radius-control)] border px-2.5 text-xs font-semibold transition-colors ${
+                      orderType === opt.id
+                        ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+                        : 'border-[var(--outline-strong)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    {opt.id === 'delivery' ? <Truck className="h-3.5 w-3.5" strokeWidth={1.5} /> : null}
+                    <span>{opt.label}</span>
+                  </button>
+                ))}
+              {orderType === 'dine_in' && kitchenMode ? (
+                <select
+                  value={selectedTableId}
+                  onChange={(e) => setSelectedTableId(e.target.value)}
+                  aria-label={tx('اختيار الطاولة', 'Select table')}
+                  className="ms-auto h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 text-xs font-semibold text-[var(--ink-primary)]"
+                >
+                  <option value="">{tx('اختر الطاولة', 'Table')}</option>
+                  {props.bootstrap.tables.map((tbl) => (
+                    <option key={tbl.id} value={tbl.id}>
+                      {tbl.table_code} — {tbl.section_name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+            </div>
+
+            {/* Inline Delivery Details with Smooth Enter-Advance */}
+            {orderType === 'delivery' ? (
+              <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+                <input
+                  ref={deliveryPhoneRef}
+                  type="tel"
+                  value={deliveryPhone}
+                  onChange={(e) => setDeliveryPhone(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      deliveryNameRef.current?.focus();
+                    }
+                  }}
+                  placeholder={t('posDeliveryPhone')}
+                  className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)] tabular-nums"
+                />
+                <input
+                  ref={deliveryNameRef}
+                  type="text"
+                  value={deliveryName}
+                  onChange={(e) => setDeliveryName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      deliveryAddressRef.current?.focus();
+                    }
+                  }}
+                  placeholder={t('posDeliveryName')}
+                  className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
+                />
+                <input
+                  ref={deliveryAddressRef}
+                  type="text"
+                  value={deliveryAddress}
+                  onChange={(e) => setDeliveryAddress(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      deliveryFeeRef.current?.focus();
+                    }
+                  }}
+                  placeholder={t('posDeliveryAddress')}
+                  className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
+                />
+                <input
+                  ref={deliveryFeeRef}
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={deliveryFeeEgp}
+                  onChange={(e) => setDeliveryFeeEgp(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && cart.length > 0 && props.bootstrap.open_shift) {
+                      e.preventDefault();
+                      void handleCheckout();
+                    }
+                  }}
+                  placeholder={t('posDeliveryFee')}
+                  className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs font-semibold text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)] tabular-nums"
+                />
+              </div>
+            ) : null}
+          </div>
 
           {/* NexCRM 4-digit Customer Lookup */}
           <div className="border-b border-[var(--outline-subtle)] px-4 py-3">
@@ -1225,91 +1715,232 @@ export function PosPage(props: {
               </div>
               {serviceChargeEstimatePiasters > 0 ? (
                 <div className="flex justify-between text-[var(--ink-secondary)]">
-                  <span>تقدير خدمة الصالة (12%)</span>
+                  <span>{tx('تقدير خدمة الصالة (12%)', 'Service Charge (12%)')}</span>
                   <span className="font-semibold text-[var(--ink-primary)] tabular-nums">
-                    +{formatEgp(serviceChargeEstimatePiasters)}
+                    +{formatEgp(serviceChargeEstimatePiasters, lang)}
                   </span>
                 </div>
               ) : null}
+              {taxEstimatePiasters > 0 ? (
+                <div className="flex justify-between text-[var(--ink-secondary)]">
+                  <span>{tx('ضريبة القيمة المضافة (14%)', 'VAT (14%)')}</span>
+                  <span className="font-semibold text-[var(--ink-primary)] tabular-nums">
+                    +{formatEgp(taxEstimatePiasters, lang)}
+                  </span>
+                </div>
+              ) : null}
+              {deliveryFeePiasters > 0 ? (
+                <div className="flex justify-between text-[var(--ink-secondary)]">
+                  <span>{t('posDeliveryFee')}</span>
+                  <span className="tabular-nums">+{formatEgp(deliveryFeePiasters, lang)}</span>
+                </div>
+              ) : null}
               <div className="flex justify-between border-t border-[var(--outline-subtle)] pt-2 text-base font-extrabold text-[var(--ink-primary)]">
-                <span>الإجمالي المطلوب (شامل 14% VAT)</span>
-                <span className="tabular-nums">{formatEgp(netTotalPiasters)}</span>
+                <span>{t('total')}</span>
+                <span className="tabular-nums">{formatEgp(grandTotalPiasters, lang)}</span>
               </div>
             </div>
 
-            {/* Payment Method Selector */}
-            <div className="grid grid-cols-4 gap-1.5">
-              {(
-                [
-                  { id: 'cash', label: 'كاش', icon: <Wallet className="h-3.5 w-3.5" aria-hidden="true" /> },
-                  { id: 'card', label: 'فيزا', icon: <CreditCard className="h-3.5 w-3.5" aria-hidden="true" /> },
-                  { id: 'wallet', label: 'محفظة', icon: <Wallet className="h-3.5 w-3.5" aria-hidden="true" /> },
-                  {
-                    id: 'instapay',
-                    label: 'إنستاباي',
-                    icon: <CreditCard className="h-3.5 w-3.5" aria-hidden="true" />,
-                  },
-                ] as const
-              ).map((m) => (
+            {/* Payment Method Selector + ERPNext Split Payment Mode */}
+            <div className="space-y-2">
+              <div className="grid grid-cols-5 gap-1.5">
+                {(
+                  [
+                    { id: 'cash' as const, label: t('posPayCash'), icon: <Wallet className="h-3.5 w-3.5" aria-hidden="true" /> },
+                    { id: 'card' as const, label: t('posPayCard'), icon: <CreditCard className="h-3.5 w-3.5" aria-hidden="true" /> },
+                    { id: 'wallet' as const, label: t('posPayWallet'), icon: <Wallet className="h-3.5 w-3.5" aria-hidden="true" /> },
+                    { id: 'instapay' as const, label: t('posPayInstapay'), icon: <CreditCard className="h-3.5 w-3.5" aria-hidden="true" /> },
+                  ]
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      if (splitMode) {
+                        handleAddSplitMethod(m.id);
+                      } else {
+                        setPaymentMethod(m.id);
+                      }
+                    }}
+                    className={`flex min-h-[var(--control-height)] flex-col items-center justify-center gap-0.5 rounded-[var(--radius-control)] border py-1.5 text-[11px] font-bold transition-colors ${
+                      !splitMode && paymentMethod === m.id
+                        ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+                        : 'border-[var(--outline-strong)] bg-[var(--surface-base)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    {m.icon}
+                    <span>{m.label}</span>
+                  </button>
+                ))}
                 <button
-                  key={m.id}
                   type="button"
-                  onClick={() => setPaymentMethod(m.id)}
-                  className={`flex min-h-[var(--control-height)] flex-col items-center justify-center gap-1 rounded-[var(--radius-control)] border py-1.5 text-[11px] font-bold transition-colors ${
-                    paymentMethod === m.id
+                  onClick={() => {
+                    if (!splitMode) {
+                      setSplitMode(true);
+                      if (splitPayments.length === 0 && grandTotalPiasters > 0) {
+                        setSplitPayments([
+                          {
+                            id: `sp_${Date.now()}_0`,
+                            method: paymentMethod,
+                            amountEgp: formatPiastersInput(grandTotalPiasters),
+                          },
+                        ]);
+                      }
+                    } else {
+                      setSplitMode(false);
+                      setSplitPayments([]);
+                    }
+                  }}
+                  className={`flex min-h-[var(--control-height)] flex-col items-center justify-center gap-0.5 rounded-[var(--radius-control)] border py-1.5 text-[11px] font-bold transition-colors ${
+                    splitMode
                       ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
-                      : 'border-[var(--outline-strong)] bg-[var(--surface-base)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+                      : 'border-[var(--outline-strong)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
                   }`}
                 >
-                  {m.icon}
-                  <span>{m.label}</span>
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t('posPaySplit')}</span>
                 </button>
-              ))}
+              </div>
+
+              {splitMode ? (
+                <div className="space-y-1.5 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] p-2.5 text-xs">
+                  {splitPayments.map((row) => (
+                    <div key={row.id} className="flex items-center gap-1.5">
+                      <select
+                        value={row.method}
+                        onChange={(e) =>
+                          setSplitPayments((prev) =>
+                            prev.map((r) =>
+                              r.id === row.id
+                                ? { ...r, method: e.target.value as PaymentMethodId }
+                                : r,
+                            ),
+                          )
+                        }
+                        className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-2 text-xs font-semibold text-[var(--ink-primary)]"
+                      >
+                        <option value="cash">{t('posPayCash')}</option>
+                        <option value="card">{t('posPayCard')}</option>
+                        <option value="instapay">{t('posPayInstapay')}</option>
+                        <option value="wallet">{t('posPayWallet')}</option>
+                      </select>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={row.amountEgp}
+                        onChange={(e) =>
+                          setSplitPayments((prev) =>
+                            prev.map((r) =>
+                              r.id === row.id ? { ...r, amountEgp: e.target.value } : r,
+                            ),
+                          )
+                        }
+                        className="h-8 flex-1 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 text-xs font-bold text-[var(--ink-primary)] tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSplitPayments((prev) => prev.filter((r) => r.id !== row.id))
+                        }
+                        aria-label={t('delete')}
+                        className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] font-semibold">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        const allMethods: PaymentMethodId[] = ['cash', 'card', 'wallet', 'instapay'];
+                        const unused =
+                          allMethods.find((m) => !splitPayments.some((sp) => sp.method === m)) ??
+                          'card';
+                        handleAddSplitMethod(unused);
+                      }}
+                      icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+                    >
+                      {tx('+ إضافة دفعة', '+ Add Payment')}
+                    </Button>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[var(--ink-muted)]">{t('posRemaining')}</span>
+                      <span
+                        className={`tabular-nums ${
+                          splitRemainingPiasters === 0
+                            ? 'text-[var(--tone-success-ink)]'
+                            : 'text-[var(--tone-danger-ink)]'
+                        }`}
+                      >
+                        {formatEgp(splitRemainingPiasters, lang)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             {/* Quick Banknotes for Cash */}
-            {paymentMethod === 'cash' && cart.length > 0 ? (
+            {!splitMode && paymentMethod === 'cash' && cart.length > 0 ? (
               <div className="space-y-2 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] p-2.5">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setCashTenderedEgp((netTotalPiasters / 100).toFixed(2))}
-                    className="min-h-[34px] rounded-[var(--radius-control)] bg-[var(--ink-primary)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-on-accent)]"
+                    onClick={() => setCashTenderedEgp(formatPiastersInput(grandTotalPiasters))}
+                    className="min-h-[32px] rounded-[var(--radius-control)] bg-[var(--ink-primary)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-on-accent)]"
                   >
-                    المبلغ بالضبط
+                    {tx('المبلغ بالضبط', 'Exact')}
                   </button>
                   {[100, 200, 500, 1000].map((note) => (
                     <button
                       key={note}
                       type="button"
                       onClick={() => setCashTenderedEgp(String(note))}
-                      className="min-h-[34px] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] tabular-nums"
+                      className="min-h-[32px] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] tabular-nums"
                     >
-                      {note} ج.م
+                      {note}
                     </button>
                   ))}
                 </div>
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[var(--ink-secondary)]">المدفوع:</span>
+                    <span className="text-[var(--ink-secondary)]">{t('posTendered')}:</span>
                     <input
                       type="number"
                       min="0"
                       step="0.01"
                       value={cashTenderedEgp}
                       onChange={(e) => setCashTenderedEgp(e.target.value)}
-                      placeholder={(netTotalPiasters / 100).toFixed(2)}
-                      className="min-h-[36px] w-24 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 text-xs font-bold text-[var(--ink-primary)] tabular-nums outline-none focus:border-[var(--ink-primary)]"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !checkoutBusy && cart.length > 0 && props.bootstrap.open_shift) {
+                          e.preventDefault();
+                          void handleCheckout();
+                        }
+                      }}
+                      placeholder={formatPiastersInput(grandTotalPiasters)}
+                      className="min-h-[34px] w-24 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 text-xs font-bold text-[var(--ink-primary)] tabular-nums outline-none focus:border-[var(--ink-primary)]"
                     />
                   </div>
                   <div className="font-bold text-[var(--tone-success-ink)] tabular-nums">
-                    الباقي للعميل: {formatEgp(changePiasters)}
+                    {t('posChange')}: {formatEgp(changePiasters, lang)}
                   </div>
                 </div>
               </div>
             ) : null}
 
-            <div className="flex items-center gap-2">
+            {checkoutError ? (
+              <div
+                role="alert"
+                className="rounded-[var(--radius-control)] border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs font-semibold text-[var(--tone-danger-ink)]"
+              >
+                {checkoutError}
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
                 variant="secondary"
@@ -1317,8 +1948,19 @@ export function PosPage(props: {
                 onClick={handleHoldCurrentCart}
                 icon={<PauseCircle className="h-4 w-4" aria-hidden="true" />}
               >
-                تعليق (F4)
+                {t('posHoldCart')}
               </Button>
+              {hasPrepItems ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={checkoutBusy || cart.length === 0 || !props.bootstrap.open_shift}
+                  onClick={() => void handleSendToKitchen()}
+                  icon={<ChefHat className="h-4 w-4" aria-hidden="true" />}
+                >
+                  {tx('إرسال للمطبخ', 'Send Kitchen')}
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 variant="primary"
@@ -1326,9 +1968,9 @@ export function PosPage(props: {
                 loading={checkoutBusy}
                 onClick={() => void handleCheckout()}
                 icon={<CheckCircle2 className="h-4 w-4" aria-hidden="true" />}
-                className="flex-1 text-sm font-extrabold"
+                className="flex-1 text-sm font-bold"
               >
-                {checkoutBusy ? 'جاري تسجيل الفاتورة...' : 'إتمام البيع وإصدار الإيصال (F9)'}
+                {checkoutBusy ? tx('جاري الحفظ...', 'Saving...') : t('posCompleteSale')}
               </Button>
             </div>
           </div>
@@ -1435,21 +2077,34 @@ export function PosPage(props: {
       {/* Discount Modal */}
       <Modal
         open={discountModalOpen}
-        title="تطبيق خصم على الفاتورة"
-        onClose={() => setDiscountModalOpen(false)}
+        title={tx('تطبيق خصم على الفاتورة', 'Apply Invoice Discount')}
+        onClose={() => {
+          setDiscountModalError(null);
+          setDiscountModalOpen(false);
+        }}
       >
         <form
           onSubmit={(e) => {
             e.preventDefault();
             const pct = Number.parseFloat(discountPercent);
-            if (!Number.isFinite(pct) || pct < 0 || pct > 100) return;
+            if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+              setDiscountModalError(tx('أدخل نسبة خصم صحيحة بين 0 و 100.', 'Enter a valid percent between 0 and 100.'));
+              return;
+            }
+            if (pct > 0 && discountNeedsApproval && !discountPin.trim()) {
+              setDiscountModalError(
+                tx('هذا الخصم يتجاوز حد الكاشير — أدخل PIN المدير للاعتماد.', 'Exceeds cashier limit — manager PIN is required.'),
+              );
+              return;
+            }
+            setDiscountModalError(null);
             if (pct === 0) {
               setAppliedDiscount(null);
             } else {
               setAppliedDiscount({
                 percent: pct,
-                approverId: discountApproverId || undefined,
-                pin: discountPin.trim() || undefined,
+                approverId: discountNeedsApproval ? discountApproverId || undefined : undefined,
+                pin: discountNeedsApproval ? discountPin.trim() || undefined : undefined,
                 reason: discountReason.trim() || 'خصم على الفاتورة',
               });
             }
@@ -1459,8 +2114,11 @@ export function PosPage(props: {
         >
           <div>
             <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
-              نسبة الخصم (%) — حد الكاشير بدون موافقة:{' '}
-              {(props.user.max_order_discount_bps / 100).toFixed(0)}%
+              {tx('نسبة الخصم (%) — حد الكاشير:', 'Discount (%) — Cashier limit:')}{' '}
+              {(cashierMaxDiscountBps / 100).toFixed(0)}%
+              {' · '}
+              {tx('المتاح بالوردية:', 'Shift remaining:')}{' '}
+              {formatEgp(remainingShiftDiscountPiasters, lang)}
             </label>
             <input
               type="number"
@@ -1468,44 +2126,60 @@ export function PosPage(props: {
               max="100"
               step="1"
               value={discountPercent}
-              onChange={(e) => setDiscountPercent(e.target.value)}
+              onChange={(e) => {
+                setDiscountPercent(e.target.value);
+                setDiscountModalError(null);
+              }}
               className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm font-bold text-[var(--ink-primary)] tabular-nums"
               required
             />
           </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
-                المدير المعتمد (عند تجاوز الحد)
-              </label>
-              <select
-                value={discountApproverId}
-                onChange={(e) => setDiscountApproverId(e.target.value)}
-                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
-              >
-                {approvers.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name}
-                  </option>
-                ))}
-              </select>
+          {discountNeedsApproval ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
+                  {tx('المدير المعتمد', 'Approving Manager')}
+                </label>
+                <select
+                  value={discountApproverId}
+                  onChange={(e) => setDiscountApproverId(e.target.value)}
+                  className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-2 text-xs text-[var(--ink-primary)]"
+                >
+                  {approvers.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
+                  {tx('PIN المدير', 'Manager PIN')}
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  value={discountPin}
+                  onChange={(e) => {
+                    setDiscountPin(e.target.value);
+                    setDiscountModalError(null);
+                  }}
+                  className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-center text-sm font-bold text-[var(--ink-primary)]"
+                />
+              </div>
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
-                PIN المدير (عند التجاوز)
-              </label>
-              <input
-                type="password"
-                inputMode="numeric"
-                value={discountPin}
-                onChange={(e) => setDiscountPin(e.target.value)}
-                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-center text-sm font-bold text-[var(--ink-primary)]"
-              />
+          ) : null}
+          {discountModalError ? (
+            <div
+              role="alert"
+              className="rounded-[var(--radius-control)] border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs font-semibold text-[var(--tone-danger-ink)]"
+            >
+              {discountModalError}
             </div>
-          </div>
+          ) : null}
           <div>
             <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
-              سبب الخصم
+              {tx('سبب الخصم', 'Discount Reason')}
             </label>
             <input
               type="text"
@@ -1519,12 +2193,15 @@ export function PosPage(props: {
               type="button"
               variant="secondary"
               size="sm"
-              onClick={() => setDiscountModalOpen(false)}
+              onClick={() => {
+                setDiscountModalError(null);
+                setDiscountModalOpen(false);
+              }}
             >
-              إلغاء
+              {tx('إلغاء', 'Cancel')}
             </Button>
             <Button type="submit" variant="primary" size="sm">
-              تطبيق الخصم
+              {tx('تطبيق الخصم', 'Apply Discount')}
             </Button>
           </div>
         </form>
@@ -1583,90 +2260,12 @@ export function PosPage(props: {
         </form>
       </Modal>
 
-      {/* Printable Thermal Receipt Modal */}
-      <Modal
-        open={receipt !== null}
-        title="تم إصدار الفاتورة بنجاح"
-        onClose={() => setReceipt(null)}
-        maxWidth="max-w-sm"
-      >
-        {receipt ? (
-          <div className="space-y-4">
-            <div className="rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-4 font-mono text-xs">
-              <div className="border-b border-dashed border-[var(--outline-strong)] pb-2 text-center">
-                <div className="text-sm font-extrabold text-[var(--ink-primary)]">
-                  {props.bootstrap.organization.name}
-                </div>
-                <div className="text-[var(--ink-secondary)]">{receipt.branchName}</div>
-                <div className="mt-1 font-bold text-[var(--ink-primary)]">
-                  فاتورة: {receipt.orderNumber}
-                </div>
-                <div className="text-[11px] text-[var(--ink-muted)]">
-                  الكاشير: {receipt.cashierName}
-                </div>
-                {receipt.customerName ? (
-                  <div className="text-[11px] text-[var(--ink-secondary)]">
-                    العميل: {receipt.customerName}
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="my-2.5 space-y-1.5 border-b border-dashed border-[var(--outline-strong)] pb-2.5">
-                {receipt.items.map((it, idx) => (
-                  <div key={idx} className="flex justify-between gap-2">
-                    <span className="truncate font-semibold text-[var(--ink-primary)]">
-                      {it.quantity}× {it.name}
-                    </span>
-                    <span className="shrink-0 font-bold text-[var(--ink-primary)] tabular-nums">
-                      {formatEgp(it.total)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="space-y-1 text-[var(--ink-secondary)] tabular-nums">
-                {receipt.discount > 0 ? (
-                  <div className="flex justify-between">
-                    <span>الخصم:</span>
-                    <span>-{formatEgp(receipt.discount)}</span>
-                  </div>
-                ) : null}
-                <div className="flex justify-between text-sm font-extrabold text-[var(--ink-primary)]">
-                  <span>الإجمالي:</span>
-                  <span>{formatEgp(receipt.total)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>
-                    الدفع ({PAYMENT_METHOD_AR[receipt.paymentMethod] ?? receipt.paymentMethod}):
-                  </span>
-                  <span>{formatEgp(receipt.tendered)}</span>
-                </div>
-                {receipt.change > 0 ? (
-                  <div className="flex justify-between font-bold text-[var(--tone-success-ink)]">
-                    <span>الباقي:</span>
-                    <span>{formatEgp(receipt.change)}</span>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-
-            <div className="no-print flex items-center justify-end gap-2">
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => window.print()}
-                icon={<Printer className="h-3.5 w-3.5" aria-hidden="true" />}
-              >
-                طباعة
-              </Button>
-              <Button type="button" variant="primary" size="sm" onClick={() => setReceipt(null)}>
-                فاتورة جديدة
-              </Button>
-            </div>
-          </div>
-        ) : null}
-      </Modal>
+      {/* Isolated Top-Level 80mm / 58mm / A4 Print Portal (Zero Blank PDFs) */}
+      <PrintPortal
+        job={printJob}
+        printConfig={props.bootstrap.print_config}
+        onComplete={() => setPrintJob(null)}
+      />
     </div>
   );
 }

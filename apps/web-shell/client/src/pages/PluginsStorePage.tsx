@@ -23,6 +23,7 @@ import {
   uninstallExternalPluginApi,
 } from '../lib/api';
 import { translateErrorAr } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import type { AuthUser, BootstrapData, NavRoute } from '../lib/types';
 
 export function PluginsStorePage(props: {
@@ -32,6 +33,7 @@ export function PluginsStorePage(props: {
   onRefresh: () => Promise<void>;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
+  const { lang, t, tx } = useI18n();
   const [activeTab, setActiveTab] = useState<'installed' | 'catalog'>('installed');
   const [catalog, setCatalog] = useState<CatalogPluginItem[]>(() => {
     if (props.bootstrap.catalog && props.bootstrap.catalog.length > 0) {
@@ -45,6 +47,7 @@ export function PluginsStorePage(props: {
       version: p.manifest.version,
       vertical: p.manifest.vertical,
       icon: p.manifest.icon,
+      logo_url: p.manifest.logo_url,
       availability: p.manifest.availability ?? 'builtin',
       is_installed: p.manifest.availability !== 'coming_soon',
       is_enabled: p.is_enabled,
@@ -66,9 +69,30 @@ export function PluginsStorePage(props: {
     kind: 'toggle' | 'uninstall' | 'restore';
     plugin: CatalogPluginItem;
     targetEnabled?: boolean;
+    activeDependents?: CatalogPluginItem[];
   } | null>(null);
   const [actionBusy, setActionBusy] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const findActiveDependents = (pluginId: string): CatalogPluginItem[] => {
+    const active = catalog.filter((c) => c.is_installed && !c.is_removed && c.is_enabled);
+    const ordered: CatalogPluginItem[] = [];
+    const visited = new Set<string>();
+    const visit = (targetId: string): void => {
+      if (visited.has(targetId)) return;
+      visited.add(targetId);
+      for (const item of active) {
+        if (item.id !== targetId && item.requires.includes(targetId)) {
+          visit(item.id);
+          if (!ordered.some((o) => o.id === item.id)) {
+            ordered.push(item);
+          }
+        }
+      }
+    };
+    visit(pluginId);
+    return ordered;
+  };
 
   const loadCatalog = async (): Promise<void> => {
     setLoading(true);
@@ -99,16 +123,18 @@ export function PluginsStorePage(props: {
     plugin: CatalogPluginItem,
     targetEnabled?: boolean,
   ): void => {
-    setPinActionTarget({ kind, plugin, targetEnabled });
+    const activeDependents =
+      kind === 'toggle' && targetEnabled === false ? findActiveDependents(plugin.id) : [];
+    setPinActionTarget({ kind, plugin, targetEnabled, activeDependents });
     setDevPin('');
     setActionError(null);
     setPinModalOpen(true);
   };
 
-  const handleExecutePinAction = async (): Promise<void> => {
+  const handleExecutePinAction = async (cascadeDependents = false): Promise<void> => {
     if (!pinActionTarget) return;
     if (!devPin.trim()) {
-      setActionError('يرجى إدخال رقم PIN المطور الخاص بـ NexSolutions');
+      setActionError('أدخل رقم PIN المطور أولاً');
       return;
     }
 
@@ -117,17 +143,21 @@ export function PluginsStorePage(props: {
 
     try {
       if (pinActionTarget.kind === 'toggle') {
+        const nextEnabled = pinActionTarget.targetEnabled ?? !pinActionTarget.plugin.is_enabled;
         await apiPost('/api/plugins/toggle', {
           branch_id: props.bootstrap.active_branch_id,
           plugin_id: pinActionTarget.plugin.id,
-          enabled: pinActionTarget.targetEnabled ?? !pinActionTarget.plugin.is_enabled,
+          enabled: nextEnabled,
+          cascade_dependents: cascadeDependents,
           developer_pin: devPin.trim(),
         });
         props.notify(
           'success',
-          pinActionTarget.targetEnabled
-            ? `تم تفعيل إضافة ${pinActionTarget.plugin.brand_name} بنجاح`
-            : `تم تعطيل إضافة ${pinActionTarget.plugin.brand_name} وإخفائها من الواجهة`,
+          nextEnabled
+            ? `تم تفعيل ${pinActionTarget.plugin.brand_name}`
+            : cascadeDependents
+              ? `تم تعطيل ${pinActionTarget.plugin.brand_name} والتابعين لها`
+              : `تم تعطيل ${pinActionTarget.plugin.brand_name}`,
         );
       } else if (pinActionTarget.kind === 'uninstall') {
         await uninstallExternalPluginApi({
@@ -159,26 +189,35 @@ export function PluginsStorePage(props: {
   };
 
   const renderPluginIcon = (item: CatalogPluginItem): JSX.Element => {
+    if (item.logo_url) {
+      return (
+        <img
+          src={item.logo_url}
+          alt={item.brand_name}
+          className="h-7 w-7 rounded-[6px] object-cover"
+        />
+      );
+    }
     if (item.vertical === 'custody') {
-      return <Wallet className="h-6 w-6 text-amber-600 dark:text-amber-400" />;
+      return <Wallet className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />;
     }
     if (item.vertical === 'contracting') {
-      return <Boxes className="h-6 w-6 text-blue-600 dark:text-blue-400" />;
+      return <Boxes className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />;
     }
     if (item.vertical === 'manufacturing') {
-      return <Hammer className="h-6 w-6 text-orange-600 dark:text-orange-400" />;
+      return <Hammer className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />;
     }
     if (item.id === 'nexcore.plugin.nexcrm') {
-      return <Users className="h-6 w-6 text-rose-600 dark:text-rose-400" />;
+      return <Users className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />;
     }
-    return <Puzzle className="h-6 w-6 text-indigo-600 dark:text-indigo-400" />;
+    return <Puzzle className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />;
   };
 
   return (
-    <div className="space-y-6 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto">
+    <div className="mx-auto max-w-6xl space-y-5">
       <PageHeader
-        title="متجر وكتالوج إضافات NexCore OS"
-        subtitle="إدارة وحدات الأعمال القطاعية، تفعيل وتعطيل الإضافات، وتثبيت التوسعات المعيارية عبر بوابة المطور الآمنة."
+        title={t('storeTitle')}
+        subtitle={t('storeSubtitle')}
         actions={
           <div className="flex items-center gap-2">
             <Button
@@ -190,95 +229,91 @@ export function PluginsStorePage(props: {
               disabled={loading}
               className="flex items-center gap-1.5"
             >
-              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-              <span>تحديث</span>
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.5} />
+              <span>{t('refresh')}</span>
             </Button>
             <Button
               variant="secondary"
               size="sm"
               onClick={() => props.onNavigate('launcher')}
             >
-              العودة للـ Launcher
+              {t('routeLauncher')}
             </Button>
           </div>
         }
       />
 
       {/* Tabs */}
-      <div className="flex items-center gap-3 border-b border-slate-200 dark:border-slate-800 pb-2">
+      <div className="flex items-center gap-2 border-b border-[var(--outline-subtle)] pb-2">
         <button
           type="button"
           onClick={() => setActiveTab('installed')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold transition ${
+          className={`flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] px-3 text-xs font-semibold transition-colors ${
             activeTab === 'installed'
-              ? 'bg-indigo-600 text-white shadow-sm'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+              ? 'bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+              : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)]'
           }`}
         >
-          <CheckCircle2 className="h-4 w-4" />
-          <span>المثبتة والمفعّلة ({installedPlugins.length})</span>
+          <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+          <span>{t('storeTabInstalled')} ({installedPlugins.length})</span>
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('catalog')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold transition ${
+          className={`flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] px-3 text-xs font-semibold transition-colors ${
             activeTab === 'catalog'
-              ? 'bg-indigo-600 text-white shadow-sm'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+              ? 'bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+              : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)]'
           }`}
         >
-          <Sparkles className="h-4 w-4" />
-          <span>كتالوج NexCore الشامل والتوسعات ({catalog.length})</span>
+          <Sparkles className="h-3.5 w-3.5" strokeWidth={1.5} />
+          <span>{t('storeTabAll')} ({catalog.length})</span>
         </button>
       </div>
 
       {/* Installed Tab View */}
       {activeTab === 'installed' ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {installedPlugins.map((plugin) => (
             <Card
               key={plugin.id}
-              className="p-5 flex flex-col justify-between border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+              className="flex flex-col justify-between p-4"
             >
               <div>
-                <div className="flex items-start justify-between gap-3 mb-3">
-                  <div className="p-3 rounded-xl bg-slate-100 dark:bg-slate-800">
+                <div className="mb-3 flex items-start justify-between gap-2">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)]">
                     {renderPluginIcon(plugin)}
                   </div>
-                  <div className="flex flex-col items-end gap-1.5">
+                  <div className="flex flex-col items-end gap-1">
                     <Badge tone={plugin.is_enabled ? 'success' : 'neutral'}>
-                      {plugin.is_enabled ? 'مفعّل ونشط' : 'معطّل'}
+                      {plugin.is_enabled ? t('active') : t('inactive')}
                     </Badge>
-                    {plugin.is_external ? (
-                      <span className="text-[10px] text-purple-600 dark:text-purple-400 font-semibold bg-purple-50 dark:bg-purple-950/50 px-2 py-0.5 rounded-md border border-purple-200 dark:border-purple-800/40">
-                        إضافة خارجية
-                      </span>
-                    ) : (
-                      <span className="text-[10px] text-slate-500 font-medium">مدمج بالنظام</span>
-                    )}
+                    <span className="text-[10px] font-medium text-[var(--ink-muted)]">
+                      {plugin.is_external ? tx('إضافة خارجية', 'External') : tx('وحدة أساسية', 'Built-in')}
+                    </span>
                   </div>
                 </div>
 
-                <div className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 mb-1">
-                  {plugin.brand_name} <span className="text-slate-400 text-[10px]">v{plugin.version}</span>
+                <div className="mb-0.5 text-[11px] font-semibold text-[var(--ink-muted)]">
+                  {plugin.brand_name} <span className="text-[10px]">v{plugin.version}</span>
                 </div>
-                <h4 className="text-base font-bold text-slate-900 dark:text-slate-100 mb-1.5">
-                  {plugin.title_ar}
+                <h4 className="mb-1 text-sm font-bold text-[var(--ink-primary)]">
+                  {lang === 'en' ? plugin.brand_name : plugin.title_ar}
                 </h4>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed mb-4">
+                <p className="mb-4 text-xs leading-relaxed text-[var(--ink-secondary)]">
                   {plugin.description_ar}
                 </p>
               </div>
 
-              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 border-t border-[var(--outline-subtle)] pt-3">
                 <Button
                   variant={plugin.is_enabled ? 'secondary' : 'primary'}
                   size="sm"
                   onClick={() => handleOpenPinModal('toggle', plugin, !plugin.is_enabled)}
                   className="flex items-center gap-1.5 text-xs"
                 >
-                  <Power className="h-3.5 w-3.5" />
-                  <span>{plugin.is_enabled ? 'تعطيل الإضافة' : 'تفعيل الإضافة'}</span>
+                  <Power className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <span>{plugin.is_enabled ? t('disable') : t('enable')}</span>
                 </Button>
 
                 {plugin.is_external ? (
@@ -286,10 +321,10 @@ export function PluginsStorePage(props: {
                     variant="ghost"
                     size="sm"
                     onClick={() => handleOpenPinModal('uninstall', plugin)}
-                    className="text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs flex items-center gap-1"
+                    className="flex items-center gap-1 text-xs text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-bg)]"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>إلغاء التثبيت</span>
+                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                    <span>{t('delete')}</span>
                   </Button>
                 ) : null}
               </div>
@@ -300,15 +335,18 @@ export function PluginsStorePage(props: {
 
       {/* Full Catalog Tab View */}
       {activeTab === 'catalog' ? (
-        <div className="space-y-6">
-          <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-4 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-3">
-            <Lock className="h-4 w-4 text-amber-500 shrink-0" />
+        <div className="space-y-4">
+          <div className="flex items-center gap-2.5 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-secondary)]">
+            <Lock className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" strokeWidth={1.5} />
             <span>
-              جميع عمليات تثبيت أو تعديل الإضافات مقفولة بـ <strong>Developer PIN</strong> الخاص بشركة NexSolutions لحماية الحسابات واستقرار النظام.
+              {tx(
+                'تفعيل أو تعطيل الإضافات محمي برمز المطور لحماية الحسابات.',
+                'Plugin changes require Developer PIN approval.',
+              )}
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
             {catalog.map((plugin) => {
               const isComingSoon = plugin.availability === 'coming_soon';
               const isRemoved = plugin.is_removed;
@@ -316,66 +354,62 @@ export function PluginsStorePage(props: {
               return (
                 <Card
                   key={plugin.id}
-                  className={`p-5 flex flex-col justify-between border ${
-                    isComingSoon
-                      ? 'border-dashed border-amber-300 dark:border-amber-700/60 bg-amber-50/20 dark:bg-amber-950/10'
-                      : isRemoved
-                        ? 'border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 opacity-80'
-                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+                  className={`flex flex-col justify-between p-4 ${
+                    isComingSoon || isRemoved ? 'border-dashed opacity-85' : ''
                   }`}
                 >
                   <div>
-                    <div className="flex items-start justify-between gap-3 mb-3">
-                      <div className="p-3 rounded-xl bg-slate-100 dark:bg-slate-800">
+                    <div className="mb-3 flex items-start justify-between gap-2">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)]">
                         {renderPluginIcon(plugin)}
                       </div>
                       <div>
                         {isComingSoon ? (
-                          <Badge tone="warning">متاح قريباً / للطلب</Badge>
+                          <Badge tone="warning">{t('storeTabComingSoon')}</Badge>
                         ) : isRemoved ? (
-                          <Badge tone="neutral">في سلة التراجع (Undo)</Badge>
+                          <Badge tone="neutral">{tx('محذوفة', 'Removed')}</Badge>
                         ) : plugin.is_enabled ? (
-                          <Badge tone="success">مثبت ومفعّل</Badge>
+                          <Badge tone="success">{t('active')}</Badge>
                         ) : (
-                          <Badge tone="neutral">مثبت (معطّل)</Badge>
+                          <Badge tone="neutral">{t('inactive')}</Badge>
                         )}
                       </div>
                     </div>
 
-                    <div className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 mb-1">
+                    <div className="mb-0.5 text-[11px] font-semibold text-[var(--ink-muted)]">
                       {plugin.brand_name}
                     </div>
-                    <h4 className="text-base font-bold text-slate-900 dark:text-slate-100 mb-1.5">
-                      {plugin.title_ar}
+                    <h4 className="mb-1 text-sm font-bold text-[var(--ink-primary)]">
+                      {lang === 'en' ? plugin.brand_name : plugin.title_ar}
                     </h4>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed mb-4">
+                    <p className="mb-4 text-xs leading-relaxed text-[var(--ink-secondary)]">
                       {plugin.description_ar}
                     </p>
                   </div>
 
-                  <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                  <div className="flex items-center justify-between border-t border-[var(--outline-subtle)] pt-3">
                     {isComingSoon ? (
-                      <span className="text-xs text-amber-700 dark:text-amber-400 font-medium">
-                        تواصل مع المطور للتفعيل القطاعي
+                      <span className="text-xs font-medium text-[var(--ink-muted)]">
+                        {tx('متاحة عند الطلب', 'Available on request')}
                       </span>
                     ) : isRemoved ? (
                       <Button
                         variant="primary"
                         size="sm"
                         onClick={() => handleOpenPinModal('restore', plugin)}
-                        className="flex items-center gap-1.5 text-xs bg-emerald-600 hover:bg-emerald-700"
+                        className="flex items-center gap-1.5 text-xs"
                       >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        <span>استعادة الإضافة (Restore)</span>
+                        <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        <span>{tx('استعادة', 'Restore')}</span>
                       </Button>
                     ) : (
                       <Button
-                        variant="secondary"
+                        variant={plugin.is_enabled ? 'secondary' : 'primary'}
                         size="sm"
                         onClick={() => handleOpenPinModal('toggle', plugin, !plugin.is_enabled)}
                         className="text-xs"
                       >
-                        {plugin.is_enabled ? 'تعطيل' : 'تفعيل'}
+                        {plugin.is_enabled ? t('disable') : t('enable')}
                       </Button>
                     )}
                   </div>
@@ -392,22 +426,27 @@ export function PluginsStorePage(props: {
         onClose={() => {
           if (!actionBusy) setPinModalOpen(false);
         }}
-        title="تأكيد العملية — رقم PIN المطور"
+        title={tx('تأكيد العملية — PIN المطور', 'Confirm — Developer PIN')}
       >
         <div className="space-y-4 p-2">
-          <div className="flex items-start gap-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
-            <ShieldAlert className="h-5 w-5 shrink-0 text-amber-600" />
+          <div className="flex items-start gap-3 rounded-[var(--radius-card)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 text-xs text-[var(--tone-warning-ink)]">
+            <ShieldAlert className="h-5 w-5 shrink-0 text-[var(--tone-warning-ink)]" aria-hidden="true" />
             <div>
-              <div className="font-bold mb-0.5">منطقة المطور المحمية (NexSolutions)</div>
+              <div className="mb-0.5 font-bold">
+                {tx('منطقة المطور المحمية (NexSolutions)', 'Protected Developer Zone (NexSolutions)')}
+              </div>
               <div>
-                تفعيل أو إلغاء تثبيت أو استعادة الإضافات يؤثر على هيكل النظام والواجهة. يرجى إدخال Developer PIN للمتابعة.
+                {tx(
+                  'تفعيل أو إلغاء تثبيت أو استعادة الإضافات يؤثر على هيكل النظام والواجهة. يرجى إدخال Developer PIN للمتابعة.',
+                  'Toggling, uninstalling, or restoring plugins changes system modules. Enter Developer PIN to continue.',
+                )}
               </div>
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              رقم PIN المطور (Developer PIN):
+            <label className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]">
+              {tx('رقم PIN المطور (Developer PIN):', 'Developer PIN:')}
             </label>
             <input
               type="password"
@@ -418,12 +457,31 @@ export function PluginsStorePage(props: {
               onChange={(e) => setDevPin(e.target.value)}
               placeholder="••••"
               disabled={actionBusy}
-              className="w-full text-center text-xl tracking-widest px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-4 py-2.5 text-center text-xl tracking-widest text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
             />
           </div>
 
+          {pinActionTarget?.activeDependents && pinActionTarget.activeDependents.length > 0 ? (
+            <div className="space-y-1 rounded-[var(--radius-control)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 text-xs text-[var(--tone-warning-ink)]">
+              <div className="font-bold">
+                {tx('توجد إضافات تابعة نشطة', 'Active Dependent Plugins')}
+              </div>
+              <div>
+                {tx('هذه الإضافة مطلوبة لتشغيل:', 'Required by:')}{' '}
+                <strong>
+                  {pinActionTarget.activeDependents.map((d) => d.brand_name).join('، ')}
+                </strong>
+                .{' '}
+                {tx(
+                  'يمكنك تعطيلها مع التابعين لها بضغطة واحدة.',
+                  'You can disable it along with its dependents in one click.',
+                )}
+              </div>
+            </div>
+          ) : null}
+
           {actionError ? (
-            <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 font-medium">
+            <div className="rounded-[var(--radius-control)] border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] p-3 text-xs font-medium text-[var(--tone-danger-ink)]">
               {actionError}
             </div>
           ) : null}
@@ -435,19 +493,31 @@ export function PluginsStorePage(props: {
               onClick={() => setPinModalOpen(false)}
               disabled={actionBusy}
             >
-              إلغاء
+              {tx('إلغاء', 'Cancel')}
             </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                void handleExecutePinAction();
-              }}
-              disabled={actionBusy || !devPin.trim()}
-              className="bg-indigo-600 hover:bg-indigo-700 text-white"
-            >
-              {actionBusy ? 'جاري التحقق...' : 'تأكيد العملية'}
-            </Button>
+            {pinActionTarget?.activeDependents && pinActionTarget.activeDependents.length > 0 ? (
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={() => {
+                  void handleExecutePinAction(true);
+                }}
+                disabled={actionBusy || !devPin.trim()}
+              >
+                {actionBusy ? 'جاري التنفيذ...' : 'تعطيل مع التابعين'}
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  void handleExecutePinAction(false);
+                }}
+                disabled={actionBusy || !devPin.trim()}
+              >
+                {actionBusy ? 'جاري التحقق...' : 'تأكيد'}
+              </Button>
+            )}
           </div>
         </div>
       </Modal>

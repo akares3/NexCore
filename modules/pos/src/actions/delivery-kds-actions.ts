@@ -12,6 +12,7 @@ import {
   requireManagerOrOwner,
   requireString,
   todayIsoDate,
+  verifyUserPin,
 } from '../helpers.js';
 
 // ============================================================
@@ -167,6 +168,7 @@ export interface CourierSettlementLineInput {
   collected_amount_piasters: number;
   tender_method: string;
   approved_by_user_id?: string;
+  approver_pin?: string;
 }
 
 export interface DeliverySettleCourierInput {
@@ -219,6 +221,7 @@ export const posDeliverySettleCourierAction = defineAction<
         collected_amount_piasters: collected,
         tender_method: requireString(rec, 'tender_method', `settlements[${idx}]`),
         approved_by_user_id: optionalString(rec, 'approved_by_user_id'),
+        approver_pin: optionalString(rec, 'approver_pin'),
       };
     });
     return {
@@ -373,7 +376,11 @@ export const posDeliverySettleCourierAction = defineAction<
       if (shortageAmount > 0) {
         const shortageId = newId('cshort');
         const approverId =
-          line.approved_by_user_id ?? ctx.overrideByUserId ?? settledBy;
+          line.approved_by_user_id ?? ctx.overrideByUserId ?? (ctx.actorId ?? settledBy);
+        requireManagerOrOwner(ctx.db, approverId, 'pos.delivery.settleCourier');
+        if (line.approver_pin) {
+          verifyUserPin(ctx.db, approverId, line.approver_pin);
+        }
         const shortJe = postBalancedJournalEntry(ctx.db, {
           branchId: shift.branch_id,
           entryDate: todayIsoDate(),
@@ -1031,15 +1038,19 @@ export const posItemOpenOrdersImpactAction = defineAction<
 // ============================================================
 // #71 pos.print.reprint
 // ============================================================
+export type ReprintDocType = 'receipt' | 'z_report' | 'kitchen_ticket';
+
 export interface PrintReprintInput {
-  print_job_id: string;
-  document_type: 'receipt' | 'z_report';
+  print_job_id?: string;
+  order_id?: string;
+  document_type?: ReprintDocType;
+  job_type?: ReprintDocType | 'customer_receipt';
   reason: string;
 }
 
 export interface PrintReprintOutput {
   print_job_id: string;
-  source_print_job_id: string;
+  source_print_job_id: string | null;
   order_id: string | null;
   document_type: 'reprint';
   round_number: number;
@@ -1049,19 +1060,30 @@ export const posPrintReprintAction = defineAction<PrintReprintInput, PrintReprin
   name: 'pos.print.reprint',
   module: 'pos',
   permissionCode: 'pos.print.reprint',
-  description: 'Queue a tracked reprint job referencing the source print job',
+  description: 'Queue a tracked reprint job referencing a source print job or order',
   supportsIdempotency: true,
   supportsDryRun: true,
   isWrite: true,
   entityType: 'print_job',
   validate(raw) {
     const obj = asRecord(raw, 'pos.print.reprint');
-    const docType = requireString(obj, 'document_type', 'pos.print.reprint');
-    if (docType !== 'receipt' && docType !== 'z_report') {
-      throw new Error("pos.print.reprint.document_type must be 'receipt' or 'z_report'");
+    const printJobId = optionalString(obj, 'print_job_id');
+    const orderId = optionalString(obj, 'order_id');
+    if (!printJobId && !orderId) {
+      throw new Error('pos.print.reprint requires print_job_id or order_id');
+    }
+    const rawDocType =
+      optionalString(obj, 'document_type') ?? optionalString(obj, 'job_type') ?? 'receipt';
+    const docType: ReprintDocType =
+      rawDocType === 'customer_receipt' ? 'receipt' : (rawDocType as ReprintDocType);
+    if (docType !== 'receipt' && docType !== 'z_report' && docType !== 'kitchen_ticket') {
+      throw new Error(
+        "pos.print.reprint.document_type must be 'receipt', 'z_report', or 'kitchen_ticket'",
+      );
     }
     return {
-      print_job_id: requireString(obj, 'print_job_id', 'pos.print.reprint'),
+      print_job_id: printJobId,
+      order_id: orderId,
       document_type: docType,
       reason: requireString(obj, 'reason', 'pos.print.reprint'),
     };
@@ -1070,9 +1092,7 @@ export const posPrintReprintAction = defineAction<PrintReprintInput, PrintReprin
     return output.print_job_id;
   },
   handler(ctx, input) {
-    const src = ctx.db
-      .prepare('SELECT id, order_id, ticket_id, printer_name, payload_json FROM print_jobs WHERE id = ?')
-      .get(input.print_job_id) as
+    let src:
       | {
           id: string;
           order_id: string | null;
@@ -1082,11 +1102,38 @@ export const posPrintReprintAction = defineAction<PrintReprintInput, PrintReprin
         }
       | undefined;
 
-    if (!src) {
-      throw new Error(`PRINT_JOB_NOT_FOUND: '${input.print_job_id}'`);
+    if (input.print_job_id) {
+      src = ctx.db
+        .prepare('SELECT id, order_id, ticket_id, printer_name, payload_json FROM print_jobs WHERE id = ?')
+        .get(input.print_job_id) as typeof src;
+      if (!src) {
+        throw new Error(`PRINT_JOB_NOT_FOUND: '${input.print_job_id}'`);
+      }
+    } else if (input.order_id) {
+      const orderRow = ctx.db
+        .prepare('SELECT id, order_number FROM orders WHERE id = ?')
+        .get(input.order_id) as { id: string; order_number: string } | undefined;
+      if (!orderRow) {
+        throw new Error(`ORDER_NOT_FOUND: '${input.order_id}'`);
+      }
+      src = ctx.db
+        .prepare(
+          `SELECT id, order_id, ticket_id, printer_name, payload_json
+           FROM print_jobs
+           WHERE order_id = ?
+           ORDER BY created_at DESC, rowid DESC
+           LIMIT 1`,
+        )
+        .get(input.order_id) as typeof src;
     }
 
-    const nextRound = src.order_id
+    const effectiveOrderId = src?.order_id ?? input.order_id ?? null;
+    const effectiveTicketId = src?.ticket_id ?? null;
+    const defaultPrinter =
+      input.document_type === 'kitchen_ticket' ? 'prep_printer_1' : 'receipt_printer_1';
+    const effectivePrinter = src?.printer_name ?? defaultPrinter;
+
+    const nextRound = effectiveOrderId
       ? Number(
           (
             ctx.db
@@ -1095,7 +1142,7 @@ export const posPrintReprintAction = defineAction<PrintReprintInput, PrintReprin
                  FROM print_jobs
                  WHERE order_id = ? AND document_type = 'reprint'`,
               )
-              .get(src.order_id) as { r: number } | undefined
+              .get(effectiveOrderId) as { r: number } | undefined
           )?.r ?? 0,
         ) + 1
       : 1;
@@ -1112,17 +1159,17 @@ export const posPrintReprintAction = defineAction<PrintReprintInput, PrintReprin
       )
       .run(
         newJobId,
-        src.order_id,
-        src.ticket_id,
+        effectiveOrderId,
+        effectiveTicketId,
         nextRound,
-        src.printer_name,
+        effectivePrinter,
         JSON.stringify({
-          reprint_of: src.id,
-          requested_document_type: input.document_type,
+          reprint_of: src?.id ?? null,
+          requested_document_type: input.document_type ?? 'receipt',
           reason: input.reason,
-          original_payload: src.payload_json,
+          original_payload: src?.payload_json ?? null,
         }),
-        src.id,
+        src?.id ?? null,
         ctx.dryRun ? `dry_${ctx.idempotencyKey}` : ctx.idempotencyKey,
         ctx.actorId ?? 'user_owner_default',
         nowIso,
@@ -1130,8 +1177,8 @@ export const posPrintReprintAction = defineAction<PrintReprintInput, PrintReprin
 
     return {
       print_job_id: newJobId,
-      source_print_job_id: src.id,
-      order_id: src.order_id,
+      source_print_job_id: src?.id ?? null,
+      order_id: effectiveOrderId,
       document_type: 'reprint',
       round_number: nextRound,
     };
@@ -1158,6 +1205,10 @@ export interface KdsTicketView {
   items: Array<{
     ticket_item_id: string;
     order_item_id: string;
+    item_id: string;
+    item_name: string;
+    quantity: number;
+    notes: string | null;
     status: string;
     fired_at: string;
     ready_at: string | null;
@@ -1228,10 +1279,13 @@ export const kdsTicketListAction = defineAction<KdsTicketListInput, KdsTicketLis
     }>;
 
     const itemStmt = ctx.db.prepare(
-      `SELECT id AS ticket_item_id, order_item_id, status, fired_at, ready_at
-       FROM kds_ticket_items
-       WHERE ticket_id = ?
-       ORDER BY rowid ASC`,
+      `SELECT kti.id AS ticket_item_id, kti.order_item_id, oi.item_id, i.name AS item_name,
+              oi.quantity, oi.notes, kti.status, kti.fired_at, kti.ready_at
+       FROM kds_ticket_items kti
+       JOIN order_items oi ON oi.id = kti.order_item_id
+       JOIN items i ON i.id = oi.item_id
+       WHERE kti.ticket_id = ?
+       ORDER BY kti.rowid ASC`,
     );
 
     const tickets: KdsTicketView[] = ticketRows.map((t) => ({

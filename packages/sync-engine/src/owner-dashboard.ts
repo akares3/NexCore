@@ -29,6 +29,7 @@ interface LocalOrderRow {
 }
 
 interface LocalPaymentKindSumRow {
+  payment_method: string;
   payment_kind: string;
   total: number;
 }
@@ -75,10 +76,41 @@ const NUMERIC_PARITY_FIELDS: readonly NumericSummaryField[] = [
   'expected_card_total_piasters',
   'expected_wallet_total_piasters',
   'expected_instapay_total_piasters',
+  'open_shift_expected_cash_piasters',
+  'total_sales_piasters',
+  'cash_sales_piasters',
+  'card_sales_piasters',
+  'wallet_sales_piasters',
+  'instapay_sales_piasters',
+  'total_tax_piasters',
+  'total_discount_piasters',
   'gl_vat_output_net_piasters',
   'gl_vat_input_net_piasters',
   'gl_net_vat_payable_piasters',
 ];
+
+function accumulatePaymentBreakdown(
+  summary: OwnerBranchSummary,
+  method: string,
+  kind: string,
+  amount: number,
+): void {
+  if (kind === 'sale') {
+    summary.sales_payments_total_piasters += amount;
+  } else if (kind === 'tip') {
+    summary.tip_payments_total_piasters += amount;
+  } else if (kind === 'refund') {
+    summary.refund_payments_total_piasters += amount;
+  }
+
+  const delta = kind === 'sale' ? amount : kind === 'refund' ? -amount : 0;
+  if (delta !== 0) {
+    if (method === 'cash') summary.cash_sales_piasters += delta;
+    else if (method === 'card') summary.card_sales_piasters += delta;
+    else if (method === 'wallet') summary.wallet_sales_piasters += delta;
+    else if (method === 'instapay') summary.instapay_sales_piasters += delta;
+  }
+}
 
 function createEmptySummary(branchId: string): OwnerBranchSummary {
   return {
@@ -107,6 +139,14 @@ function createEmptySummary(branchId: string): OwnerBranchSummary {
     expected_card_total_piasters: 0,
     expected_wallet_total_piasters: 0,
     expected_instapay_total_piasters: 0,
+    open_shift_expected_cash_piasters: 0,
+    total_sales_piasters: 0,
+    cash_sales_piasters: 0,
+    card_sales_piasters: 0,
+    wallet_sales_piasters: 0,
+    instapay_sales_piasters: 0,
+    total_tax_piasters: 0,
+    total_discount_piasters: 0,
     gl_vat_output_net_piasters: 0,
     gl_vat_input_net_piasters: 0,
     gl_net_vat_payable_piasters: 0,
@@ -161,25 +201,22 @@ export function computeLocalOwnerBranchSummary(
     }
   }
 
+  summary.total_sales_piasters = summary.completed_orders_total_piasters;
+  summary.total_tax_piasters = summary.order_vat_piasters;
+  summary.total_discount_piasters = summary.discounts_piasters;
+
   const paymentSums = db
     .prepare(
-      `SELECT p.payment_kind, COALESCE(SUM(p.amount_piasters), 0) AS total
+      `SELECT p.payment_method, p.payment_kind, COALESCE(SUM(p.amount_piasters), 0) AS total
        FROM order_payments p
        JOIN orders o ON o.id = p.order_id
        WHERE o.branch_id = ?
-       GROUP BY p.payment_kind`,
+       GROUP BY p.payment_method, p.payment_kind`,
     )
     .all(branchId) as unknown as LocalPaymentKindSumRow[];
 
   for (const row of paymentSums) {
-    const amount = Number(row.total);
-    if (row.payment_kind === 'sale') {
-      summary.sales_payments_total_piasters = amount;
-    } else if (row.payment_kind === 'tip') {
-      summary.tip_payments_total_piasters = amount;
-    } else if (row.payment_kind === 'refund') {
-      summary.refund_payments_total_piasters = amount;
-    }
+    accumulatePaymentBreakdown(summary, row.payment_method, row.payment_kind, Number(row.total));
   }
   summary.net_collected_piasters =
     summary.sales_payments_total_piasters +
@@ -205,12 +242,13 @@ export function computeLocalOwnerBranchSummary(
 
   summary.shifts_total_count = shifts.length;
   for (const sh of shifts) {
+    const shiftExpected = computeShiftExpectedTotals(db, sh.id);
     if (sh.status === 'closed') {
       summary.closed_shifts_count += 1;
     } else {
       summary.open_shifts_count += 1;
+      summary.open_shift_expected_cash_piasters += shiftExpected.expected_cash_piasters;
     }
-    const shiftExpected = computeShiftExpectedTotals(db, sh.id);
     summary.expected_cash_total_piasters += shiftExpected.expected_cash_piasters;
     summary.expected_card_total_piasters += shiftExpected.expected_card_piasters;
     summary.expected_wallet_total_piasters += shiftExpected.expected_wallet_piasters;
@@ -328,14 +366,12 @@ export function computeCloudOwnerBranchSummary(
     }
   }
 
+  summary.total_sales_piasters = summary.completed_orders_total_piasters;
+  summary.total_tax_piasters = summary.order_vat_piasters;
+  summary.total_discount_piasters = summary.discounts_piasters;
+
   for (const pay of paymentsById.values()) {
-    if (pay.payment_kind === 'sale') {
-      summary.sales_payments_total_piasters += pay.amount_piasters;
-    } else if (pay.payment_kind === 'tip') {
-      summary.tip_payments_total_piasters += pay.amount_piasters;
-    } else if (pay.payment_kind === 'refund') {
-      summary.refund_payments_total_piasters += pay.amount_piasters;
-    }
+    accumulatePaymentBreakdown(summary, pay.payment_method, pay.payment_kind, pay.amount_piasters);
   }
   summary.net_collected_piasters =
     summary.sales_payments_total_piasters +
@@ -421,6 +457,9 @@ export function computeCloudOwnerBranchSummary(
       }
     }
 
+    if (sh.status !== 'closed') {
+      summary.open_shift_expected_cash_piasters += expectedCash;
+    }
     summary.expected_cash_total_piasters += expectedCash;
     summary.expected_card_total_piasters += expectedCard;
     summary.expected_wallet_total_piasters += expectedWallet;

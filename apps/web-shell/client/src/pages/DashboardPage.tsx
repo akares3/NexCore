@@ -18,6 +18,7 @@ import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerP
 import { Badge, Button, Card, Modal, PageHeader, StatCard } from '../components/UiPrimitives';
 import { apiGet, apiPost, resetSystemDatabase } from '../lib/api';
 import { formatEgp, formatNumber, translateErrorAr } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import type {
   AuthUser,
   BootstrapData,
@@ -34,6 +35,7 @@ export function DashboardPage(props: {
   onResetComplete: (nextBootstrap: BootstrapData | null, message: string) => void;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
+  const { t, tx } = useI18n();
   const [ownerData, setOwnerData] = useState<OwnerSummaryData | null>(null);
   const [loadingOwner, setLoadingOwner] = useState<boolean>(false);
   const [resetModalMode, setResetModalMode] = useState<'empty' | 'demo' | null>(null);
@@ -216,8 +218,8 @@ export function DashboardPage(props: {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="نظرة عامة على النشاط ومصدر البيانات"
-        subtitle={`الفرع النشط: ${props.bootstrap.branches.find((b) => b.id === props.bootstrap.active_branch_id)?.name ?? 'الرئيسي'}`}
+        title={t('dashboardTitle')}
+        subtitle={`${tx('الفرع النشط', 'Active branch')}: ${props.bootstrap.branches.find((b) => b.id === props.bootstrap.active_branch_id)?.name ?? tx('الرئيسي', 'Main')}`}
         actions={
           <>
             <Button
@@ -228,7 +230,7 @@ export function DashboardPage(props: {
               disabled={loadingOwner}
               icon={<RefreshCw className={`h-3.5 w-3.5 ${loadingOwner ? 'animate-spin' : ''}`} />}
             >
-              تحديث الأرصدة
+              {t('refresh')}
             </Button>
             <Button
               type="button"
@@ -237,7 +239,7 @@ export function DashboardPage(props: {
               onClick={() => props.onNavigate('pos')}
               icon={<ShoppingBag className="h-4 w-4" />}
             >
-              فتح الكاشير
+              {t('routePos')}
             </Button>
           </>
         }
@@ -336,33 +338,49 @@ export function DashboardPage(props: {
       {/* Top KPI Cards */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
-          label="إجمالي مبيعات الفرع"
+          label={tx('إجمالي مبيعات الفرع', 'Branch Sales')}
           value={formatEgp(ownerData?.summary.total_sales_piasters ?? 0)}
-          hint={`${formatNumber(ownerData?.summary.completed_orders_count ?? 0)} فاتورة مكتملة`}
+          hint={tx(
+            `${formatNumber(ownerData?.summary.completed_orders_count ?? 0)} فاتورة مكتملة`,
+            `${formatNumber(ownerData?.summary.completed_orders_count ?? 0)} completed invoices`,
+          )}
           icon={<TrendingUp className="h-5 w-5" />}
           tone="info"
         />
         <StatCard
-          label="صافي نقدية الدرج المتوقعة"
-          value={formatEgp(ownerData?.summary.expected_cash_total_piasters ?? 0)}
-          hint="رصيد بداية الوردية + المبيعات النقدية"
+          label={tx('نقدية الدرج المتوقعة', 'Expected Drawer Cash')}
+          value={formatEgp(
+            props.bootstrap.open_shift
+              ? (ownerData?.summary.open_shift_expected_cash_piasters ??
+                  ownerData?.summary.expected_cash_total_piasters ??
+                  0)
+              : (ownerData?.summary.expected_cash_total_piasters ?? 0),
+          )}
+          hint={
+            props.bootstrap.open_shift
+              ? tx('الوردية المفتوحة + المبيعات النقدية', 'Open shift + cash sales')
+              : tx('إجمالي نقدية الورديات المتوقعة', 'All shifts expected cash')
+          }
           icon={<FileCheck2 className="h-5 w-5" />}
           tone="success"
         />
         <StatCard
-          label="إجمالي المخزون بكل المخازن"
-          value={`${formatNumber(totalPieces)} قطعة`}
-          hint={`${props.bootstrap.stock_matrix.items.length} صنف مسجّل`}
+          label={tx('إجمالي المخزون بكل المخازن', 'Total Stock Units')}
+          value={tx(`${formatNumber(totalPieces)} قطعة`, `${formatNumber(totalPieces)} pcs`)}
+          hint={tx(
+            `${props.bootstrap.stock_matrix.items.length} صنف مسجّل`,
+            `${props.bootstrap.stock_matrix.items.length} active items`,
+          )}
           icon={<Boxes className="h-5 w-5" />}
           tone="neutral"
         />
         <StatCard
-          label="نواقص تحتاج تغذية"
+          label={tx('نواقص تحتاج تغذية', 'Low Stock Items')}
           value={formatNumber(lowStockItems.length)}
           hint={
             ownerData?.parity.ok && ownerData?.stock_parity.ok
-              ? 'تطابق المحاسبة والمخزون: 0 قرش فرق'
-              : 'مراجعة حالة التطابق'
+              ? tx('تطابق المحاسبة والمخزون: 0 قرش فرق', 'GL & Stock parity: 0 diff')
+              : tx('مراجعة حالة التطابق', 'Check parity status')
           }
           icon={<AlertTriangle className="h-5 w-5" />}
           tone={lowStockItems.length > 0 ? 'warning' : 'success'}
@@ -382,11 +400,16 @@ export function DashboardPage(props: {
               aria-hidden="true"
             />
             <span>
-              حالة المزامنة وتطابق السجلات: كل المبيعات وحركات المخزن متطابقة بالقرش بين الكاشير والمحاسبة ونسخة المالك (الفرق = 0)
+              {tx(
+                'حالة المزامنة وتطابق السجلات: كل المبيعات وحركات المخزن متطابقة بالقرش بين الكاشير والمحاسبة ونسخة المالك (الفرق = 0)',
+                'Sync & Ledger Parity: all sales and stock movements match to the exact piaster across POS, Ledger, and Owner view (diff = 0)',
+              )}
             </span>
           </div>
           <Badge tone={ownerData.parity.ok && ownerData.stock_parity.ok ? 'success' : 'warning'}>
-            {ownerData.parity.ok && ownerData.stock_parity.ok ? 'متطابق 100%' : 'قيد المزامنة'}
+            {ownerData.parity.ok && ownerData.stock_parity.ok
+              ? tx('متطابق 100%', '100% Matched')
+              : tx('قيد المزامنة', 'Syncing')}
           </Badge>
         </div>
       ) : null}

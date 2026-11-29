@@ -23,6 +23,14 @@ const CATEGORY_LABELS_AR: Record<AwesomeBarCategory, string> = {
   order: 'فاتورة',
 };
 
+const CATEGORY_LABELS_EN: Record<AwesomeBarCategory, string> = {
+  route: 'Screen',
+  action: 'Quick Action',
+  item: 'Item',
+  customer: 'Customer',
+  order: 'Invoice',
+};
+
 function normalizeQueryText(value: string): string {
   return value
     .toLowerCase()
@@ -118,6 +126,7 @@ export interface AwesomeBarProps {
   onClose: () => void;
   items: readonly AwesomeBarItem[];
   onSelect: (item: AwesomeBarItem) => void;
+  lang?: 'ar' | 'en';
   placeholder?: string;
   emptyText?: string;
 }
@@ -196,7 +205,7 @@ export function AwesomeBar(props: AwesomeBarProps): ReactElement | null {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="شريط الأوامر السريع"
+        aria-label={props.lang === 'en' ? 'Quick Command Bar' : 'شريط الأوامر السريع'}
         className="relative z-10 w-full max-w-xl overflow-hidden rounded-[var(--radius-dialog)] border border-[var(--outline-strong)] bg-[var(--surface-base)] shadow-[var(--elevation-xl)]"
       >
         <div className="flex items-center gap-2 border-b border-[var(--outline-subtle)] px-4 py-3">
@@ -207,29 +216,37 @@ export function AwesomeBar(props: AwesomeBarProps): ReactElement | null {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
-              props.placeholder ?? 'ابحث عن شاشة، صنف، باركود، عميل (آخر 4 أرقام)، أو إجراء...'
+              props.placeholder ??
+              (props.lang === 'en'
+                ? 'Search screen, item, barcode, customer (last 4 digits), or action...'
+                : 'ابحث عن شاشة، صنف، باركود، عميل (آخر 4 أرقام)، أو إجراء...')
             }
-            aria-label="بحث في شريط الأوامر السريع"
+            aria-label={props.lang === 'en' ? 'Search command palette' : 'بحث في شريط الأوامر السريع'}
             className="w-full bg-transparent text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
           <button
             type="button"
             onClick={props.onClose}
-            aria-label="إغلاق شريط الأوامر"
+            aria-label={props.lang === 'en' ? 'Close' : 'إغلاق شريط الأوامر'}
             className="rounded-[var(--radius-control)] p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="max-h-80 overflow-y-auto p-2" role="listbox" aria-label="نتائج البحث">
+        <div
+          className="max-h-80 overflow-y-auto p-2"
+          role="listbox"
+          aria-label={props.lang === 'en' ? 'Search results' : 'نتائج البحث'}
+        >
           {rankedItems.length === 0 ? (
             <div className="px-4 py-8 text-center text-sm text-[var(--ink-muted)]">
-              {props.emptyText ?? 'لا توجد نتائج مطابقة'}
+              {props.emptyText ?? (props.lang === 'en' ? 'No matching results' : 'لا توجد نتائج مطابقة')}
             </div>
           ) : (
             rankedItems.map((item, idx) => {
               const isSelected = idx === activeIndex;
+              const catLabels = props.lang === 'en' ? CATEGORY_LABELS_EN : CATEGORY_LABELS_AR;
               return (
                 <button
                   key={item.id}
@@ -247,7 +264,7 @@ export function AwesomeBar(props: AwesomeBarProps): ReactElement | null {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="truncate text-sm font-semibold">{item.title}</span>
-                      <Badge tone="neutral">{item.badge ?? CATEGORY_LABELS_AR[item.category]}</Badge>
+                      <Badge tone="neutral">{item.badge ?? catLabels[item.category]}</Badge>
                     </div>
                     {item.subtitle ? (
                       <p className="mt-0.5 truncate text-xs text-[var(--ink-secondary)]">
@@ -272,9 +289,13 @@ export function AwesomeBar(props: AwesomeBarProps): ReactElement | null {
         <div className="flex items-center justify-between border-t border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-4 py-2 text-[11px] text-[var(--ink-muted)]">
           <span className="inline-flex items-center gap-1">
             <Command className="h-3 w-3" aria-hidden="true" />
-            <span>تنقّل بالأسهم واضغط Enter للاختيار</span>
+            <span>
+              {props.lang === 'en'
+                ? 'Arrow keys to navigate, Enter to select'
+                : 'تنقّل بالأسهم واضغط Enter للاختيار'}
+            </span>
           </span>
-          <span>Esc للإغلاق</span>
+          <span>{props.lang === 'en' ? 'Esc to close' : 'Esc للإغلاق'}</span>
         </div>
       </div>
     </div>

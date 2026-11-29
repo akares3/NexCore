@@ -32,6 +32,7 @@ import {
   formatNumber,
   translateErrorAr,
 } from '../lib/format';
+import { useI18n } from '../lib/i18n';
 import {
   buildCustomerTimelineEntries,
   filterCustomersBySegment,
@@ -64,6 +65,7 @@ export function CustomersPage(props: {
   onRefresh: () => Promise<void>;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
+  const { t, tx } = useI18n();
   const [customers, setCustomers] = useState<CustomerDirectoryRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [search, setSearch] = useState<string>('');
@@ -304,8 +306,8 @@ export function CustomersPage(props: {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="إدارة العملاء ونقاط الولاء (NexCRM)"
-        subtitle="بحث فوري بآخر 4 أرقام، فلاتر ذكية (VIP / غائبين / آجل)، وسجل تفاعلي للعميل"
+        title={t('customersTitle')}
+        subtitle={tx('NexCRM · دليل العملاء والولاء وأرصدة الآجل', 'NexCRM · Customer directory, loyalty, and credit')}
         actions={
           <>
             <Button
@@ -315,7 +317,7 @@ export function CustomersPage(props: {
               onClick={() => void loadCustomers(search)}
               icon={<RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />}
             >
-              تحديث
+              {t('refresh')}
             </Button>
             <Button
               type="button"
@@ -324,7 +326,7 @@ export function CustomersPage(props: {
               onClick={() => setDrawerOpen(true)}
               icon={<Plus className="h-4 w-4" aria-hidden="true" />}
             >
-              عميل جديد
+              {tx('عميل جديد', 'New Customer')}
             </Button>
           </>
         }

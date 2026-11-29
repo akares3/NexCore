@@ -1,9 +1,12 @@
-export function formatEgp(piasters: number | null | undefined): string {
+import type { LanguageCode } from '@nexcore/ui';
+
+export function formatEgp(piasters: number | null | undefined, lang: LanguageCode = 'ar'): string {
   const val = typeof piasters === 'number' && Number.isFinite(piasters) ? piasters / 100 : 0;
+  const suffix = lang === 'en' ? 'EGP' : 'ج.م';
   return `${val.toLocaleString('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  })} ج.م`;
+  })} ${suffix}`;
 }
 
 export function formatCostMilli(milliPiasters: number | null | undefined): string {
@@ -20,10 +23,31 @@ export function formatNumber(val: number | null | undefined): string {
   return n.toLocaleString('en-US');
 }
 
+/**
+ * Converts decimal EGP string into integer piasters without IEEE-754 floating-point drift.
+ */
 export function parseEgpToPiasters(egpStr: string): number {
-  const n = Number.parseFloat(egpStr);
-  if (!Number.isFinite(n) || n < 0) return 0;
-  return Math.round(n * 100);
+  const cleaned = egpStr.trim().replaceAll(',', '');
+  if (!cleaned || cleaned.startsWith('-')) return 0;
+  const match = /^(\d+)(?:\.(\d*))?$/.exec(cleaned);
+  if (!match) return 0;
+  const whole = Number.parseInt(match[1] ?? '0', 10);
+  const fracRaw = match[2] ?? '';
+  if (!Number.isFinite(whole)) return 0;
+  const padded = fracRaw.padEnd(3, '0');
+  const twoDigits = Number.parseInt(padded.slice(0, 2), 10);
+  const roundUp = (padded.codePointAt(2) ?? 48) >= 53 ? 1 : 0;
+  return whole * 100 + twoDigits + roundUp;
+}
+
+/**
+ * Formats integer piasters as exact 2-decimal string for controlled numeric inputs.
+ */
+export function formatPiastersInput(piasters: number): string {
+  const safe = Math.max(0, Math.trunc(Number.isFinite(piasters) ? piasters : 0));
+  const whole = Math.trunc(safe / 100);
+  const rem = safe % 100;
+  return `${whole}.${String(rem).padStart(2, '0')}`;
 }
 
 export function formatDateTime(iso: string | null | undefined): string {
@@ -171,28 +195,53 @@ export const SWATCH_PRESETS: readonly { name: string; hex: string }[] = [
   { name: 'رمادي معدني', hex: '#64748B' },
 ];
 
-export function translateErrorAr(raw: string): string {
+export function translateError(raw: string, lang: LanguageCode = 'ar'): string {
+  if (lang === 'en') {
+    if (!raw) return 'Unexpected error';
+    if (raw.includes('INVALID_PIN')) return 'Invalid PIN code';
+    if (raw.includes('MANAGER_PIN_INVALID')) return 'Invalid manager PIN';
+    if (raw.includes('ACCOUNT_LOCKED')) return 'Account temporarily locked due to failed attempts';
+    if (raw.includes('PRICE_LOCK_VIOLATION')) return 'Price lock active: manager PIN required';
+    if (raw.includes('BELOW_COST_PRICE_BLOCKED') || raw.includes('BELOW_COST_SALE_BLOCKED')) {
+      return 'Below-cost sale blocked: manager PIN required';
+    }
+    if (raw.includes('DISCOUNT_CAP_EXCEEDED') || raw.includes('SHIFT_DISCOUNT_CAP_EXCEEDED')) {
+      return 'Discount cap exceeded: manager PIN required';
+    }
+    if (raw.includes('DRAWER_EXPENSE_CAP_EXCEEDED')) {
+      return 'Drawer expense limit exceeded: manager PIN required';
+    }
+    if (raw.includes('INSUFFICIENT_STOCK_FOR_TRANSFER')) {
+      return 'Insufficient stock in source warehouse';
+    }
+    if (raw.includes('duplicate_invoice')) return 'Duplicate supplier invoice number';
+    if (raw.includes('PERIOD_ALREADY_CLOSED')) return 'Accounting period is closed';
+    if (raw.includes('DEVICE_SHIFT_ALREADY_OPEN')) return 'A shift is already open on this device';
+    if (raw.includes('LAST_ACTIVE_OWNER_PROTECTED')) return 'Cannot deactivate or demote the last active owner';
+    if (raw.includes('LAST_ACTIVE_BRANCH_PROTECTED')) return 'Cannot deactivate the last active branch';
+    return raw;
+  }
   if (!raw) return 'حدث خطأ غير متوقع';
-  if (raw.includes('INVALID_PIN')) return 'رقم الـ PIN غير صحيح';
-  if (raw.includes('MANAGER_PIN_INVALID')) return 'رقم PIN المدير غير صحيح';
+  if (raw.includes('INVALID_PIN')) return 'رمز PIN غير صحيح';
+  if (raw.includes('MANAGER_PIN_INVALID')) return 'رمز PIN المدير غير صحيح';
   if (raw.includes('ACCOUNT_LOCKED')) return 'تم قفل الحساب مؤقتاً بسبب محاولات متكررة خطأ';
   if (raw.includes('PRICE_LOCK_VIOLATION')) {
-    return 'قفل الأسعار مفعّل: الكاشير لا يملك صلاحية تعديل سعر المنتج بدون موافقة + PIN المدير.';
+    return 'قفل الأسعار مفعّل: يلزم موافقة المدير لتعديل السعر.';
   }
   if (raw.includes('BELOW_COST_PRICE_BLOCKED') || raw.includes('BELOW_COST_SALE_BLOCKED')) {
-    return 'حماية التكلفة: لا يمكن البيع بسعر أقل من متوسط التكلفة بدون موافقة صريحة + PIN المدير.';
+    return 'حماية التكلفة: لا يمكن البيع بأقل من التكلفة بدون موافقة المدير.';
   }
   if (raw.includes('DISCOUNT_CAP_EXCEEDED') || raw.includes('SHIFT_DISCOUNT_CAP_EXCEEDED')) {
-    return 'تجاوزت الحد المسموح للخصم؛ يلزم موافقة + PIN المدير أو المالك.';
+    return 'تجاوزت الحد المسموح للخصم؛ يلزم موافقة المدير.';
   }
   if (raw.includes('DRAWER_EXPENSE_CAP_EXCEEDED')) {
-    return 'المصروف يتجاوز حد درج الكاشير للفرع؛ يلزم موافقة + PIN المدير.';
+    return 'المصروف يتجاوز حد درج الكاشير؛ يلزم موافقة المدير.';
   }
   if (raw.includes('INSUFFICIENT_STOCK_FOR_TRANSFER')) {
     return 'الرصيد المتاح في المخزن المرسل لا يكفي لإتمام التحويل.';
   }
   if (raw.includes('duplicate_invoice')) {
-    return 'رقم فاتورة الشراء مسجّل بالفعل لهذا المورد ولا يمكن تكراره.';
+    return 'رقم فاتورة الشراء مسجّل بالفعل لهذا المورد.';
   }
   if (raw.includes('PERIOD_ALREADY_CLOSED')) {
     return 'الفترة المحاسبية لهذا الشهر مقفلة بالفعل.';
@@ -200,5 +249,15 @@ export function translateErrorAr(raw: string): string {
   if (raw.includes('DEVICE_SHIFT_ALREADY_OPEN')) {
     return 'توجد وردية مفتوحة بالفعل على هذا الجهاز.';
   }
+  if (raw.includes('LAST_ACTIVE_OWNER_PROTECTED')) {
+    return 'لا يمكن إيقاف أو تغيير دور آخر مالك نشط في النظام.';
+  }
+  if (raw.includes('LAST_ACTIVE_BRANCH_PROTECTED')) {
+    return 'لا يمكن إيقاف آخر فرع نشط في النظام.';
+  }
   return raw;
+}
+
+export function translateErrorAr(raw: string): string {
+  return translateError(raw, 'ar');
 }
