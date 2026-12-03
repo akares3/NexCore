@@ -13,7 +13,7 @@
   2. **قدرات وتبويبات `ERPNext Layer A` بدون لمس الـ 61 جدول:** معاينة القيد قبل الحفظ (`accounting.ledgerPreview` عبر `Dry-Run` متراجع)، القيود اليدوية وتحويل الخزنة (`owner`/`accountant`) والأرصدة الافتتاحية (`owner` + `Owner PIN`)، سجل الرقابة المعزول للفروع (`core.audit.list`)، الوصفات والـ Modifiers بالملي-قرش، خريطة الطاولات + Split/Merge وعهدة الطيارين وتسوية الـ Aggregators (`NexKitchen`)، `تقرير Z` مع حفظ التقفيل الأعمى + تسليم الوردية + الإكراميات، `Hold Cart (F4)` (بحد 10 سلات ومسح عند إغلاق الوردية) + تنبيه 18 ساعة + Auto-Fill الباقي + Barcode Scan Mode + تحذير تكرار الفواتير/التحويلات.
   3. **تطبيق الموبايل الحي للمالك (`NexPulse /pulse`) + فحص واسترجاع النسخ الاحتياطية:** استضافة `/pulse` للمالك فقط بتحويل `AR/EN` وعرض كل الفروع واعتماد مقترحات `NexPilot` بـ `Owner PIN` + فحص سلامة وتشفير النسخ (`core.backup.verify`) واسترجاع ذرّي (`409` عند وردية مفتوحة، `Owner PIN`، نسخة أمان `pre_migration`، استبدال ذرّي، ومسح كل الجلسات فوراً).
 - **جولات التثبيت المكتملة قبل `Phase 10`:** (`9a1fcf4` → `d552bf8`) تشمل الجرد المستمر الحقيقي (`0 قرش فرق`)، معمارية `Everything-is-a-Plugin` (`NexCorePluginRuntime` + `ClientPluginRegistry`)، وحزمة الـ UAT (`46` ملف اختبار / `95` اختبار ناجح / `129` Action موحّد).
-- **المرحلة النشطة القادمة (`Phase 11`):** تغليف الإنتاج لـ Windows بدبل كليك (`Electron`) + الطابعة الحرارية (`TCP 9100` / `USB Spooler`) + حزمة `Supabase` ([`ADR-014`](./docs/architecture/adr/ADR-014-desktop-electron-and-thermal-printer.md))، تليها `Phase 12`.
+- **المرحلة النشطة القادمة (`Phase 11` — جاهزية الـ V1.0 الكاملة قبل التغليف):** تنظيف آمن وفك الـ 5 مناطق الثابتة للإضافات + `UI Slots` + ترخيص أوفلاين ببصمة الجهاز (`Ed25519 + Machine ID`) + واجهة شات `NexPilot` المدمجة (`ACP: OpenCode + Antigravity` + `Ollama` + تبويب `Config` + كروت اعتماد `Owner PIN`) + الطابعة الحرارية (`TCP 9100` / `USB Spooler`) + المزامنة السحابية `Supabase` + بوابة الجودة (`DESIGN.md` / `Zero AI-Slop` / فحص الوزن / `Mutation Checks`) — وتليها **`Phase 12`** (تغليف برنامج Windows `Electron .exe` النهائي كآخر مرحلة في `V1.0`).
 
 ---
 
@@ -33,10 +33,17 @@
 
 ---
 
-## 3. خريطة التطوير القادمة (`Phase 11 → Phase 12`)
+## 3. خريطة التطوير القادمة (`Phase 11 → Phase 12 → V2`)
 
-1. **`Phase 11` *(المرحلة التالية الآن)*:** تطبيق Windows دبل كليك (`Electron`) + الطابعة الحرارية (`TCP 9100` / `USB Spooler`) + حزمة `Supabase` الإنتاجية ([`ADR-014`](./docs/architecture/adr/ADR-014-desktop-electron-and-thermal-printer.md)).
-2. **`Phase 12`:** الإضافات القطاعية (`NexCustody` بمرجعية `TheBridgeACC`، `NexContracting`، `NexFurniture`) + ترقية ترخيص المطور (`Ed25519 + Machine ID` / Remote) + `v2.6 Layer B` + `minimind`.
+1. **`Phase 11` *(المرحلة النشطة التالية — جاهزية `V1.0` الكاملة بدون لمس الـ 61 جدول)*:**
+   - **تنظيف وفك ربط الإضافات:** توحيد `resolveBranch`، حذف `PluginErrorBoundary.tsx` المهجور، إغلاق ملاحظات `P2` من المرحلة 10، `--list` في الـ CLI، وفك الـ 5 مناطق الثابتة للإضافات + فتحات `UI Slots`.
+   - **الترخيص التجاري أوفلاين (`Ed25519 + Machine ID`):** عبر مقبس `pluginEntitlement` بجانب `Developer PIN` (أوفلاين 100%).
+   - **واجهة شات `NexPilot` المدمجة (نمط `OpenMausBot` Apache-2.0 النظيف):** 4 تبويبات (`المساعد الذكي` + `المقترحات` + `الإعدادات Config` + `إنشاء إضافة`)، محرك **`ACP` الموحد (`OpenCode` + `Antigravity`) + `Ollama`**، بث مباشر، محادثات محلية لكل فرع، وكارت اعتماد `Owner PIN` مدمج داخل الشات بنفس أمان `role_ai_agent`.
+   - **العتاد والسحابة وبوابة الجودة:** الطابعة الحرارية (`TCP 9100` / `USB Spooler`) + `Supabase` ([`ADR-014`](./docs/architecture/adr/ADR-014-desktop-electron-and-thermal-printer.md)) + `docs/architecture/DESIGN.md` + فحص `Zero AI-Slop` + فحص الوزن (`scan/weigh`) + `Mutation Checks`.
+2. **`Phase 12` *(آخر مرحلة في `V1.0` — تغليف برنامج Windows `.exe`)*:** غلاف `Electron` إنتاجي بدبل كليك، استبدال واجهة `apps/desktop` التجريبية بالـ `Web Shell` الحقيقي، وتحسين انتقالات `Navigation API` داخل `Electron` فقط ([`ADR-014`](./docs/architecture/adr/ADR-014-desktop-electron-and-thermal-printer.md)).
+3. **ما بعد الإطلاق (`V2`):**
+   - **الأولوية الأولى (`Phase 13 / V2.1` — `v2.6 Layer B`):** توسعة النواة بـ Additive Forward-Only Migrations (`FEFO`، الكوبونات، `PO/GRN`، مراكز التكلفة، `Light HR`، و`ETA`).
+   - **بعدها:** الإضافات القطاعية الكاملة (`NexCustody` بمرجعية `TheBridgeACC`، `NexContracting`، `NexFurniture`)، ثم دمج شات `Claude`/`Codex` والموديلات المحلية الأوفلاين (`OpenVINO`/`Cactus`/`minimind`).
 
 ---
 

@@ -5,7 +5,7 @@
   "verified_baseline": {
     "signed_phase": 10,
     "signed_tag": "phase-10-accepted",
-    "signed_commit": "88c6dfa",
+    "signed_commit": "d8768ba",
     "next_phase": 11
   },
   "core_numbers": {
@@ -133,8 +133,8 @@
       "name_ar": "مساعد الذكاء الاصطناعي واستوديو الإضافات (NexPilot & MCP)",
       "name_en": "NexPilot Agent Harness, Auto-Connect & Creator",
       "layer": "AI Layer",
-      "status": "implemented_pending_review",
-      "phase": "7 Gate + Phase 9 Implemented (Pending Review)",
+      "status": "signed",
+      "phase": "7 Gate + Phase 9-10 Signed (Embedded Chat P11)",
       "summary_ar": "يمسح أدوات CLI على الجهاز، يوفر سيرفر MCP JSON-RPC 2.0، يربط ويفصل المهارات بضغطة زر مع .bak، ويوفر استوديو توليد إضافات مقفول بـ Developer PIN.",
       "guardrails_ar": [
         "الذكاء الاصطناعي للقراءة والتحليل فقط (role_ai_agent ممنوع من أي كتابة مباشرة بـ 403)",
@@ -253,9 +253,10 @@
     { "id": 6, "title": "المزامنة السحابية وتطبيق الموبايل NexPulse", "status": "signed", "tag": "phase-6-accepted" },
     { "id": 7, "title": "حوكمة Antigravity Swarm + تأمين الجلسات + التطابق المالي + Runtime الإضافات", "status": "signed", "tag": "phase-7-accepted" },
     { "id": 8, "title": "واجهة Espresso-Fiori الموحدة + NexCRM الخفيف (Twenty UI)", "status": "signed", "tag": "phase-8-accepted" },
-    { "id": 9, "title": "NexCore Business OS (Launcher + متجر إضافات + Developer PIN) + NexPilot", "status": "signed", "tag": "Next" },
-    { "id": 10, "title": "قدرات وتقارير ERPNext Layer A + /pulse + Verify & Restore", "status": "signed", "tag": "Planned" },
-    { "id": 11, "title": "برنامج Windows دبل كليك (Electron) + الطابعة الحرارية + Supabase", "status": "next", "tag": "Planned" },
-    { "id": 12, "title": "ما بعد الإطلاق: إضافات العهد/المقاولات/الموبيليا + ترقية الترخيص + v2.6 + النموذج الأوفلاين", "status": "planned", "tag": "Planned" }
+    { "id": 9, "title": "NexCore Business OS (Launcher + متجر إضافات + Developer PIN) + NexPilot", "status": "signed", "tag": "phase-9-accepted" },
+    { "id": 10, "title": "إضافة NexReports + قدرات وتقارير ERPNext Layer A + /pulse + Verify & Restore", "status": "signed", "tag": "phase-10-accepted" },
+    { "id": 11, "title": "جاهزية V1.0 الكاملة: فك ربط الإضافات + ترخيص Ed25519 + شات NexPilot (ACP+Ollama) + طابعة حرارية + Supabase + بوابة الجودة", "status": "next", "tag": "Next" },
+    { "id": 12, "title": "تغليف برنامج Windows دبل كليك (Electron .exe) — آخر مرحلة في V1.0", "status": "planned", "tag": "Planned" },
+    { "id": 13, "title": "ما بعد الإطلاق (V2.1): توسعة v2.6 Layer B ثم الإضافات القطاعية (العهد/المقاولات/الموبيليا) والذكاء المحلي", "status": "planned", "tag": "Planned" }
   ]
 }

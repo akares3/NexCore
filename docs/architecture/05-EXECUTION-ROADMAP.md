@@ -1,4 +1,4 @@
-# خريطة التنفيذ المرجعية — المسار المرقّم الموحد (`Phase 0 → Phase 12`)
+# خريطة التنفيذ المرجعية — المسار المرقّم الموحد (`Phase 0 → Phase 12 (V1.0) → V2`)
 
 > **المبدأ المرجعي:** كل قرار فني ومالي وتصميمي يُقارن بـ **`D:\Brave Downloads\Gits\erpnext`** ويُنفّذ بمسار **«صفر إعادة شغل»** عبر **OpenSpec + Clarify + Goldfish Pre-Code Review + Antigravity Swarm** ([PROCESS.md](./PROCESS.md)).  
 > **البوصلة الحاكمة:** [`OWNER_VISION.md`](../../OWNER_VISION.md) (`NexCore Business OS` — `Everything-is-a-Plugin`).
@@ -26,16 +26,31 @@
 
 ---
 
-## 🖥️ Phase 11 *(المرحلة النشطة التالية)* — تطبيق Windows بدبل كليك + الطابعة الحرارية + `Supabase` ([ADR-014](./adr/ADR-014-desktop-electron-and-thermal-printer.md))
+## 🚀 Phase 11 *(المرحلة النشطة التالية — جاهزية `V1.0` الكاملة قبل تغليف الويندوز، بدون لمس الـ 61 جدول)*
 
-- غلاف `Electron` إنتاجي لـ Windows (`apps/desktop`) بدبل كليك.
-- توصيل مقبس `printTransport` الإنتاجي (`TCP 9100` و`USB Windows Print Spooler` `80mm / 58mm`).
-- توصيل مقبس `cloudSyncTransport` الإنتاجي لـ `Supabase` (`fail-fast` + `supabase/schema.sql`) ← بوابة **`phase-11-accepted`**.
+- **تنظيف آمن وفك الـ 5 مناطق الثابتة للإضافات:**
+  - توحيد `resolveBranch` في `@nexcore/core`، حذف الملف المهجور `PluginErrorBoundary.tsx`، إغلاق ملاحظات `P2` المتبقية من `Phase 10`، وإضافة `--list` إلى `cli.ts`.
+  - فك الارتباط اليدوي في الـ 5 مناطق (`server.ts`، `action-entitlement-guard.ts`، الباقات الجاهزة، شاشات الواجهة `Launcher/Layout/App/uxHelpers/descriptors`، وفتحات الامتداد بين الإضافات `UI Slots`) بدون تكسير الملفات المستقرة.
+- **الترخيص التجاري أوفلاين (`Ed25519 + Machine ID`):** ترقية مقبس `pluginEntitlement` لدعم أكواد تفعيل مشفرة أوفلاين مرتبطة ببصمة جهاز العميل بجانب `Developer PIN` (بدون سيرفر تراخيص).
+- **واجهة شات `NexPilot` المدمجة (نمط `OpenMausBot` Apache-2.0 النظيف Clean-Room):**
+  - 4 تبويبات في `PilotPage.tsx`: `المساعد الذكي` (شات `RTL` بالبث المباشر + محادثات محفوظة محلياً لكل فرع بدون لمس الـ 61 جدول + قائمة اختيار المحرك والموديل + 4 أزرار بداية سريعة + **كارت اعتماد `Owner PIN` مدمج داخل الشات**) + `المقترحات` + `الإعدادات (Config)` (نقل كروت الفحص والربط وتنبيه تنظيف مؤقتات `Antigravity`) + `إنشاء إضافة` (`Developer PIN`).
+  - المحركات المدمجة في `Phase 11`: محرك **`ACP` الموحد (`OpenCode` + `Antigravity`)** + **`Ollama`** محلياً — مع الحفاظ الصارم على توكن `role_ai_agent` القرائي المعزول بالفرع + `Dry-Run + Owner PIN`.
+- **الطباعة الحرارية والمزامنة السحابية ([ADR-014](./adr/ADR-014-desktop-electron-and-thermal-printer.md)):**
+  - توصيل مقبس `printTransport` الإنتاجي (`TCP 9100` و`USB Windows Print Spooler` `80mm / 58mm`).
+  - توصيل مقبس `cloudSyncTransport` الإنتاجي لـ `Supabase` (`fail-fast` + `supabase/schema.sql`).
+- **بوابة الجودة وتجربة الاستخدام:** كتابة `docs/architecture/DESIGN.md`، مراجعة `Zero AI-Slop` لكل الشاشات و`/pulse`، فحص الوزن والكود الميت (`scan` و`weigh dist` بدون حذف تلقائي)، واختبارات `Mutation Checks` على الاختبارات المالية والأمنية الحرجة ← بوابة **`phase-11-accepted`**.
 
 ---
 
-## 🔧 Phase 12 — ما بعد الإطلاق (الإضافات القطاعية + ترقية الترخيص + `v2.6 Layer B` + `minimind`)
+## 🖥️ Phase 12 *(آخر مرحلة في `V1.0`)* — تطبيق Windows دبل كليك (`Electron .exe`) ([ADR-014](./adr/ADR-014-desktop-electron-and-thermal-printer.md))
 
-- بناء الإضافات القطاعية الكاملة: `NexCustody` (بمرجعية `D:\Brave Downloads\TheBridgeACC`)، `NexContracting`، `NexFurniture` — تصب جميعها في الدفتر الموحد عبر `accounting.journal.postFromPlugin`.
-- ترقية مقبس `pluginEntitlement` إلى بصمة الجهاز المشفرة (`Ed25519 + Machine ID`) / التفعيل عن بُعد، وتحميل شاشات React مخصصة عبر `client_entry`.
-- ترقية النواة الإضافية (`v2.6 Layer B` — Additive Forward-Only Migrations) + ربط النموذج الأوفلاين المخصص عبر مقبس `nexpilotProvider` بمرجع `minimind` ← بوابة **`phase-12-accepted`**.
+- غلاف `Electron` إنتاجي لـ Windows (`apps/desktop`) يعمل بـ Double-Click مباشر بدون شاشة طرفية.
+- استبدال واجهة `apps/desktop/src/ui` التجريبية القديمة (`cashier-app.ts` / `index.html`) بواجهة `apps/web-shell` الحقيقية، مع لمسة انتقالات `Navigation API` داخل `Electron` فقط ← بوابة **`phase-12-accepted`** وإطلاق **`V1.0`**.
+
+---
+
+## 🔧 ما بعد الإطلاق (`V2`) — بالترتيب المعتمد
+
+1. **الأولوية الأولى (`Phase 13 / V2.1` — `v2.6 Layer B`):** توسعات النواة الإضافية (`Additive Forward-Only Migrations` بدون المساس بالـ 16 Trigger): `FEFO`، الكوبونات والخصومات، أوامر الشراء والاستلام (`PO/GRN`)، مراكز التكلفة، شؤون العاملين الخفيفة (`Light HR`)، وتجهيز الفاتورة الإلكترونية المصرية (`ETA`).
+2. **الإضافات القطاعية الكاملة:** `NexCustody` (بمرجعية `D:\Brave Downloads\TheBridgeACC`)، `NexContracting`، `NexFurniture` — تصب جميعها في الدفتر الموحد عبر `accounting.journal.postFromPlugin` مع تحميل شاشات React مخصصة عبر `client_entry` و`UI Slots` + التفعيل عن بُعد (`Remote Provisioning`).
+3. **توسعات الذكاء الاصطناعي المحلية:** دمج شات `Claude` و`Codex` داخل `NexPilot` + تشغيل النماذج المحلية الأوفلاين بالكامل (`OpenVINO` / `Cactus` / `minimind` عبر مقبس `nexpilotProvider`).

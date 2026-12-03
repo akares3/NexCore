@@ -15,7 +15,7 @@ You are building **NexCore**, an Agent-Native, CLI-First, Offline-First Modular 
 ## 2. Non-Negotiable Architecture, Schema & Financial Rules
 - **100% TypeScript Monorepo & 61-Table DDL Fidelity:**
   - Implement and preserve all **61 tables**, **16 SQLite triggers**, and **all seed rows** (35 accounts, 7 roles, 66 permissions) strictly as written in **Appendix E** of `nexcore_master_plan_v2.5.md`.
-  - Future additive schema expansions (`v2.6+` in Phase 12) MUST use forward-only additive migrations without altering the 16 financial/stock triggers or signed tags `phase-0-accepted` through `phase-10-accepted`.
+  - Future additive schema expansions (`v2.6+` in `Phase 13 / V2.1`, post-V1.0 launch) MUST use forward-only additive migrations without altering the 16 financial/stock triggers or signed tags `phase-0-accepted` through `phase-10-accepted` (keeping all 61 tables + 16 triggers immutable through V1.0 `Phase 11` and `Phase 12`).
 - **Perpetual Inventory (`Stock-vs-GL Parity`) & Closed-Period Protection:**
   - Every stock-value-changing operation (`inventory.stock.opening`, `recordWaste`, `reconcile`, purchases, transfers shortage, POS sales/refunds) MUST post balanced atomic double-entry GL lines in integer `piasters` and reject writes into closed accounting periods.
 - **Zero Linter / Type Bypass (`noInlineConfig: true`):**
@@ -30,7 +30,7 @@ You are building **NexCore**, an Agent-Native, CLI-First, Offline-First Modular 
   - Every UI screen and error translation MUST support both `AR` and `EN` via the offline i18n dictionary while keeping spatial layout geometry (including the `52px` Slim Left Icon Rail on the LEFT) 100% fixed across language switches.
 - **Clean-Room & Open-Source Attribution (`THIRD_PARTY_NOTICES.md`):**
   - **`D:\Brave Downloads\Gits\erpnext` (GPLv3) & `D:\Brave Downloads\Gits\twenty` Core Server/Front (AGPLv3):** Reference for domain algorithms, accounting/stock invariants, UI design (`Espresso`), lightweight CRM ergonomics (`Twenty`), and parity verification **ONLY** — NEVER copy GPLv3 or AGPLv3 source code directly (100% clean-room TypeScript implementation).
-  - **MIT / Apache-2.0 Reference Repositories (`t3code`, `codegraph`, `deepseek-harness`, `ponytail`, `archify`, `OpenSpec`, `Understand-Anything`, `twenty-ui` / `twenty-agent-skills` MIT packages):** Any adapted code MUST be rewritten/integrated cleanly in Pure TypeScript (without `effect-ts`) and documented in `THIRD_PARTY_NOTICES.md`.
+  - **MIT / Apache-2.0 Reference Repositories (`t3code`, `OpenMausBot` Apache-2.0 core outside `enterprise/`, `codegraph`, `deepseek-harness`, `ponytail`, `archify`, `OpenSpec`, `Understand-Anything`, `twenty-ui` / `twenty-agent-skills` MIT packages):** Any adapted code MUST be rewritten/integrated cleanly in Pure TypeScript (without `effect-ts`, never copying `OpenMausBot/enterprise/` or trademarks) and documented in `THIRD_PARTY_NOTICES.md`.
 
 ## 3. Antigravity Swarm & OpenSpec Governance (Phase 8+)
 - Engineering runs through **`openspec/` (`openspec/changes/phase-N-...`) + Antigravity Swarm** (`Neon` & `Hydrogen` models only — OpenCode and external models are retired; no more duplicate `docs/phases/phase-N-plan.md` files from Phase 10 onward):

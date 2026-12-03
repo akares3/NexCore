@@ -55,16 +55,17 @@
 
 | المستودع | الترخيص | نوع الاستفادة المعتمدة في NexCore | أين يظهر أثره؟ |
 | :--- | :--- | :--- | :--- |
-| **`erpnext`** | GPLv3 | **مرجع دومين وألجوريزم وتصميم Clean-Room فقط** (صفر نسخ كود) | الجرد المستمر `Stock-vs-GL` + إقفال `3030` + `Espresso` UI (`Phase 8`) + تقارير `Layer A` (`Phase 10`) + `v2.6` (`Phase 12`). |
+| **`erpnext`** | GPLv3 | **مرجع دومين وألجوريزم وتصميم Clean-Room فقط** (صفر نسخ كود) | الجرد المستمر `Stock-vs-GL` + إقفال `3030` + `Espresso` UI (`Phase 8`) + تقارير `Layer A` (`Phase 10`) + `v2.6` (`Phase 13 / V2.1`). |
 | **`twenty`** | AGPLv3 *(النواة)* / MIT *(UI & Skills)* | **مرجع UX Clean-Room للعملاء فقط** (`AGPLv3` محظور نسخه) | فلاتر العملاء وكارت `Timeline` (`Phase 8`) + `Skills` (`Phase 9`). |
 | **`OpenSpec`** | MIT | هيكل المواصفات الحية ومقترحات التغيير والأرشفة (`openspec/`) | المصدر الحي الوحيد للمواصفات وخطط المراحل (مع بوابتَي `Clarify` و`Goldfish`). |
 | **`Understand-Anything`** | MIT | خريطة الفهم التفاعلية الأوفلاين للمؤسس غير المبرمج | [nexcore-map.html](../business/nexcore-map.html) + [knowledge-graph.json](../business/understand/knowledge-graph.json). |
-| **`deepseek-harness`** | MIT | معمارية `Everything-is-a-Plugin` (`NexCorePluginRuntime`, `inject`, `effect()`, Hooks, `CapabilitySeams`) | `packages/plugin-harness` + تفكيك سيرفر الويب لـ 7 إضافات و`ClientPluginRegistry`. |
-| **`t3code`** | MIT | Pure TS لتشغيل CLI Agents وحل Windows shims + نمط `Electron` | `Phase 9` (`NexPilot`) و`Phase 11` (`apps/desktop`). |
+| **`deepseek-harness`** | MIT | معمارية `Everything-is-a-Plugin` (`NexCorePluginRuntime`, `inject`, `effect()`, Hooks, `CapabilitySeams`) | `packages/plugin-harness` + تفكيك سيرفر الويب لـ 8 إضافات و`ClientPluginRegistry` وفك ربط الـ 5 مناطق (`Phase 11`). |
+| **`OpenMausBot`** | Apache-2.0 *(النواة خارج `enterprise/` فقط)* | نمط محرك **`ACP`** الموحد (`OpenCode` + `Antigravity`) + `Ollama` وواجهة الشات المدمجة وتبويب `Config` وكروت الاعتماد (Clean-Room بدون أي كود من `enterprise/` أو تضخم سحابي) | `Phase 11` (`NexPilot` Embedded Chat + `Config` Tab). |
+| **`t3code`** | MIT | Pure TS لتشغيل CLI Agents وحل Windows shims + بروتوكول ACP + نمط `Electron` | `Phase 9` & `Phase 11` (`NexPilot`) و`Phase 12` (`apps/desktop` Electron). |
 | **`codegraph`** | MIT | `StdioTransport` JSON-RPC 2.0 + `Auto-Connector` بضغطة زر | `Phase 9` (`NexPilot MCP & Auto-Connect`). |
 | **`ponytail`** | MIT | هياكل توزيع حزمة `nexcore-erp` Skills | `Phase 9` (`NexPilot Skills`). |
 | **`archify`** | Apache-2.0 / MIT | صفحات الرسومات المعمارية الأوفلاين التفاعلية + Print PDF | `docs/history/diagrams/*.html` و[pitch-deck.html](../business/pitch-deck.html). |
 | **`Claude-BugHunter`** | MIT / CC-BY-4.0 | قائمة فحص ثغرات الأمان والـ IDOR والـ Auth للمراجع المستقل | قائمة الفحص الأمني في هذا المستند. |
 | **`CLI-Anything`** | Apache-2.0 | خرج CLI موحّد للـ Agents | `packages/core/src/cli.ts`. |
 | **`e2e`** | Apache-2.0 | اختبارات E2E المسجّلة بعد استقرار الواجهة | `Phase 12+`. |
-| **`minimind`** | Apache-2.0 | مرجع تدريب نموذج لغوي أوفلاين صغير | فتحة `nexpilotProvider` في `Phase 12`. |
+| **`minimind`** | Apache-2.0 | مرجع تدريب نموذج لغوي أوفلاين صغير | فتحة `nexpilotProvider` في `V2`. |

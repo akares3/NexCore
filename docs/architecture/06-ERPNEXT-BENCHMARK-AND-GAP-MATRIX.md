@@ -34,8 +34,9 @@
 | **الجرد المستمر الحقيقي (`opening`, `recordWaste`, `reconcile`, `purchases`, `transfers`) + منع الحركات في فترة مغلقة** | `stock_entry.py` + `stock_controller.py` | ✅ **مُنجزة ومختبرة آلياً بـ `0` فرق (`Phase 7` + `Pre-Phase 10`)** |
 | **قفل الفترة + خيار سند إقفال الأرباح والخسائر للأرباح المبقاة (`3030`) دون تصفير تقارير الشهر** | `period_closing_voucher.py` | ✅ **مُنجزة (`accounting.period.close` مع `close_to_retained_earnings: true`)** |
 | **واجهات القدرات الجاهزة في الباك-إند + `Ledger Preview` + تقارير `NexReports Layer A` (`Balance Sheet`, `GL Detail`, `AR/AP Aging`, `Gross Profit`, `Stock-vs-GL Parity`, `POS Register` + منشئ التقارير بالـ `Developer PIN`)** | ERPNext Reports + `ledger_preview.js` | ✅ **مُنجزة وموقّعة (`phase-10-accepted` — `ADR-021`)** |
-| **تطبيق Windows `Electron` + طابعة حرارية `TCP 9100 / USB Spooler` + `Supabase`** | `t3code` desktop + ESC/POS | 🔜 **`Phase 11` *(المرحلة النشطة التالية)*** |
-| **دورة `Draft → Submitted → Amend` + `PO/GRN` + `FEFO` + `Sub-Recipes` + `Coupons` + `Cost Centers` + `Light HR` + `ETA` + الإضافات القطاعية (`NexCustody`, `NexContracting`, `NexFurniture`)** | ERPNext Buying / Stock / Accounts | 🔜 **`Phase 12 (v2.6)` — Additive Migrations** |
+| **جاهزية `V1.0` الكاملة: فك ربط الـ 5 مناطق + `UI Slots` + ترخيص `Ed25519 + Machine ID` + شات `NexPilot` المدمج (`ACP` + `Ollama`) + طابعة حرارية `TCP 9100 / USB Spooler` + `Supabase` + `DESIGN.md` وبوابة الجودة** | `OpenMausBot` (Apache-2.0) + `t3code` + ESC/POS | 🔜 **`Phase 11` *(المرحلة النشطة التالية)*** |
+| **تغليف برنامج Windows دبل كليك (`Electron .exe`) واستبدال `apps/desktop` التجريبية** | `t3code` desktop + Electron | 🔜 **`Phase 12` *(آخر مرحلة في V1.0)*** |
+| **دورة `Draft → Submitted → Amend` + `PO/GRN` + `FEFO` + `Sub-Recipes` + `Coupons` + `Cost Centers` + `Light HR` + `ETA` (الأولوية #1 بعد الإطلاق) تليها الإضافات القطاعية (`NexCustody`, `NexContracting`, `NexFurniture`)** | ERPNext Buying / Stock / Accounts | 🔜 **`Phase 13 / V2.1 (v2.6)` — Additive Migrations** |
 
 ---
 

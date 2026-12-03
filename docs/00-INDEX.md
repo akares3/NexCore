@@ -9,7 +9,7 @@
 ## 1. مجلد البيزنس والعرض (`docs/business/`)
 | الملف | الوظيفة والجمهور المستهدف |
 | :--- | :--- |
-| [خريطة الفهم التفاعلية (`nexcore-map.html`)](./business/nexcore-map.html) | لوحة تفاعلية أوفلاين 100% للمؤسس غير المبرمج تشرح مسارات الفلوس والأمان والمراحل (`0 → 12`) فوق [knowledge-graph.json](./business/understand/knowledge-graph.json). |
+| [خريطة الفهم التفاعلية (`nexcore-map.html`)](./business/nexcore-map.html) | لوحة تفاعلية أوفلاين 100% للمؤسس غير المبرمج تشرح مسارات الفلوس والأمان والمراحل (`0 → V2`) فوق [knowledge-graph.json](./business/understand/knowledge-graph.json). |
 | [العرض التجاري (`01-EXECUTIVE-PITCH.md`)](./business/01-EXECUTIVE-PITCH.md) | العرض التجاري للشركاء والتجار، الفرق بين `POS / ERP / CRM`، ميزة `NexPilot`، الباقات، وإجابات أصعب أسئلة السوق. |
 | [كتالوج القدرات والرقابة (`02-PRODUCT-CATALOG-AND-CONTROLS.md`)](./business/02-PRODUCT-CATALOG-AND-CONTROLS.md) | التكامل الآلي بين الوحدات (`Stock-vs-GL Parity` بـ 0 قرش فرق) ومصفوفة منع السرقة وحوكمة الـ AI. |
 | [العرض التقديمي القابل للطباعة (`pitch-deck.html`)](./business/pitch-deck.html) | عرض تقديمي HTML أوفلاين 100% جاهز للطباعة `PDF` فوراً. |
@@ -22,8 +22,8 @@
 | [دستور العمل والتطوير (`PROCESS.md`)](./architecture/PROCESS.md) | دورة **OpenSpec + Antigravity Swarm** متضمنة بوابتَي **`Clarify`** و**`Goldfish Pre-Code Review`** وقائمة الفحص الأمني ومصفوفة المستودعات المرجعية. |
 | [معمارية النواة وEverything-is-a-Plugin وNexPilot (`03-HARNESS-AND-PLUGIN-ARCHITECTURE.md`)](./architecture/03-HARNESS-AND-PLUGIN-ARCHITECTURE.md) | النواة المحمية vs محرك `NexCorePluginRuntime`، الـ 8 إضافات (بما فيها `NexReports`)، قفل `403 PLUGIN_DISABLED`، المقابس الخمسة (`Capability Seams`)، الأحداث (`Hooks`)، سجل الواجهة `ClientPluginRegistry`، والباقات المرنة. |
 | [دليل التشغيل والتركيب (`04-OPERATIONS-AND-DEPLOYMENT-GUIDE.md`)](./architecture/04-OPERATIONS-AND-DEPLOYMENT-GUIDE.md) | التشغيل الأوفلاين على Windows، الشبكة المحلية، الطابعة الحرارية، السحابة المعزولة `Supabase`، والنسخ الاحتياطي `AES-256-GCM` واسترجاعه الآمن. |
-| [خارطة التنفيذ (`05-EXECUTION-ROADMAP.md`)](./architecture/05-EXECUTION-ROADMAP.md) | المسار المرقّم `Phase 0 → Phase 12` (صفر إعادة شغل) المختوم حتى `phase-10-accepted` ← المتجه إلى `Phase 11` (`Electron` + طابعة + `Supabase`). |
-| [مصفوفة المقارنة مع ERPNext وTwenty (`06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md`)](./architecture/06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md) | مقارنة Clean-Room مع `ERPNext` و`Twenty` و`SAP Fiori` وتغطية `Layer A` المختومة في `Phase 10` مقابل `v2.6` (`Phase 12`). |
+| [خارطة التنفيذ (`05-EXECUTION-ROADMAP.md`)](./architecture/05-EXECUTION-ROADMAP.md) | المسار المرقّم `Phase 0 → Phase 12 (V1.0) → V2` (صفر إعادة شغل) المختوم حتى `phase-10-accepted` ← المتجه إلى `Phase 11` (جاهزية `V1.0` الكاملة) ثم `Phase 12` (`Electron .exe`). |
+| [مصفوفة المقارنة مع ERPNext وTwenty (`06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md`)](./architecture/06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md) | مقارنة Clean-Room مع `ERPNext` و`Twenty` و`SAP Fiori` وتغطية `Layer A` المختومة في `Phase 10` مقابل `Phase 11–12 (V1.0)` و`v2.6` (`Phase 13 / V2.1`). |
 | [سجل القرارات المعمارية (`adr/`)](./architecture/adr/ADR-021-nexreports-erpnext-layer-a-and-pulse.md) | `ADR-001` حتى `ADR-021` (القرارات المعمارية الموثقة والمختومة). |
 
 ---

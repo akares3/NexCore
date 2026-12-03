@@ -5,12 +5,12 @@ context: |
   Verified Signed Baseline: phase-0-accepted through phase-10-accepted (+ 8 official Business OS plugins including NexReports, ERPNext Layer A, Owner-only /pulse PWA, and Safe Encrypted Backup Verify & Restore).
   Tech stack: 100% TypeScript Monorepo, Node.js (>=22), built-in node:sqlite, React + Vite + Tailwind, Vitest, pnpm + Turborepo.
   Non-Negotiable Constraints:
-  - Protected Kernel: 61 SQLite tables, 16 Triggers, 35 GL accounts, 7 roles, 66 permissions (Appendix E of nexcore_master_plan_v2.5.md). Future v2.6 expansions (Phase 12) must be forward-only additive migrations without altering the 16 triggers or signed phase-0..9 tags.
+  - Protected Kernel: 61 SQLite tables, 16 Triggers, 35 GL accounts, 7 roles, 66 permissions (Appendix E of nexcore_master_plan_v2.5.md). Keep all 61 tables + 16 triggers immutable through V1.0 (Phase 11 & Phase 12). Future v2.6 expansions (Phase 13 / V2.1, post-launch) must be forward-only additive migrations without altering the 16 triggers or signed phase-0..10 tags.
   - Perpetual Inventory (Stock-vs-GL Parity): Every stock value change (opening 1210/3010, recordWaste 5020/1210, reconcile 5030/1210, purchases, transfer shortages, POS sales/refunds) MUST post balanced integer-piaster GL entries atomically and block closed accounting periods.
   - Zero type/lint bypasses (`any`, `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, `vi.mock`, `jest.mock`).
   - Unbreakable Agent-Native / Everything-CLI Parity (`scripts/lint-agent-parity.mjs`) & Plugin Boundaries (`scripts/lint-plugin-boundaries.mjs`): every Web UI read/write capability MUST execute through registered `defineAction` endpoints loaded by CLI & MCP, and disabled plugins MUST fail with `403 PLUGIN_DISABLED` on Server and MCP.
   - Strict UX Microcopy & Full AR/EN Bilingual UI: concise action-oriented buttons (1-3 words max), zero code jargon in UI copy, full AR/EN offline dictionary coverage with fixed 52px left-rail layout geometry across language toggles.
-  - Clean-room policy: `erpnext` (GPLv3) and `twenty` server/front core (AGPLv3) are reference-only (ZERO source code copied). Permitted adaptations use MIT/Apache-2.0 libraries cleanly rewritten in pure TypeScript and logged in THIRD_PARTY_NOTICES.md.
+  - Clean-room policy: `erpnext` (GPLv3), `twenty` server/front core (AGPLv3), and `OpenMausBot/enterprise/` are strictly off-limits for code copying (reference-only for domain logic/UX where permitted). Permitted adaptations use MIT/Apache-2.0 libraries (`t3code`, `OpenMausBot` Apache-2.0 core outside `enterprise/`, `deepseek-harness`, etc.) cleanly rewritten in pure TypeScript and logged in THIRD_PARTY_NOTICES.md.
   - Governance: All Phase 10+ changes live exclusively in `openspec/changes/<change>/` (no duplicate `docs/phases/phase-N-plan.md`), follow mandatory `Clarify` + `Goldfish Pre-Code Review` gates before build, execute via Antigravity Swarm (Neon Coordinator + Hydrogen isolated `workspace: "share"` Builders), and require a Fresh Neon XHigh Reviewer (NO `fork`) signing `phase-N-accepted`.
 
   Founder Communication Language:
@@ -31,7 +31,7 @@ rules:
     - Explicitly call out Windows offline path and LAN multi-terminal constraints when applicable.
   proposal:
     - Reference `OWNER_VISION.md` and confirm alignment with the Business OS & Everything-is-a-Plugin North Star.
-    - Reference the exact target Phase (`Phase 10..12`), `ERPNext`/`Twenty`/`deepseek-harness` benchmark alignment, and confirmation of zero regression on `phase-0..9`.
+    - Reference the exact target Phase (`Phase 10..13+`), `ERPNext`/`Twenty`/`deepseek-harness`/`OpenMausBot` benchmark alignment, and confirmation of zero regression on signed phases.
   design:
     - Document module boundaries (`Kernel -> Harness/Runtime -> Server & Client Plugins`), ensuring zero direct plugin SQL writes against protected tables (`scripts/lint-plugin-boundaries.mjs`) and zero circular workspace dependencies.
   tasks:
