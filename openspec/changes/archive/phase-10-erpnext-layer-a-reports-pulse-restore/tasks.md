@@ -30,5 +30,5 @@
 ## Mandatory Pre-Build & Post-Build Gates
 
 1. **Pre-Build Gate 1 (`Clarify`):** ✅ Completed with founder (`2026-11-29`).
-2. **Pre-Build Gate 2 (`Goldfish Pre-Code Review`, NO `fork`):** Fresh empty-context reviewer audits `openspec/changes/phase-10-erpnext-layer-a-reports-pulse-restore/` on 3 filters (Simplicity/Anti-Bloat, Spec Completeness, Architectural Alignment) before dispatching any Builder worker.
-3. **Post-Build Fresh Independent Review (`gemini-4-neon-xhigh`, NO `fork`):** Audits `git diff phase-9-accepted..HEAD` on both axes (Standards/Security + Spec/ERPNext Parity), runs `bash acceptance/phase-10/run`, writes `docs/history/reviews/phase-10-review.md`, runs `node scripts/sign-phase.mjs --phase 10 --signer antigravity-reviewer`, and archives this OpenSpec change into `openspec/changes/archive/`.
+2. **Pre-Build Gate 2 (`Goldfish Pre-Code Review`, NO `fork`):** ✅ Completed (`3` filters verified cleanly before dispatch).
+3. **Post-Build Fresh Independent Review (`antigravity-reviewer`, NO `fork`):** ✅ Accepted (`Round 2`, `0 P0`, `0 P1`), `acceptance/phase-10/run` passed (`46/46` test files, `95/95` tests), audit saved to `docs/history/reviews/phase-10-review.md`, cryptographically signed `phase-10-accepted` (`d8768ba`), and archived into `openspec/changes/archive/`.

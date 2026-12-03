@@ -1,7 +1,7 @@
 # ADR-021: Phase 10 — `NexReports` (8th Business OS Plugin), `ERPNext Layer A`, `NexPulse /pulse` & Backup `Verify & Restore`
 
-- **Status:** Implemented (Pending Independent Phase 10 Review & Signoff)
-- **Date:** 2026-11-29
+- **Status:** Accepted & Signed (`phase-10-accepted` — `d8768ba`)
+- **Date:** 2026-12-03
 - **Scope:** `packages/core/src/{define-action,backup-engine,actions/core-actions}.ts`, `packages/plugin-harness/src/{types,plugin-registry,action-entitlement-guard,custom-report-engine,plugins/nexreports-plugin}.ts`, `packages/nexpilot/src/report-creator.ts`, `modules/accounting/src/{export-engine,actions/layer-a-preview,actions/accounting-actions}.ts`, `modules/inventory/src/actions/phase10-ops-actions.ts`, `modules/pos/src/actions/phase10-ops-actions.ts`, `apps/owner-pwa/public/**`, `apps/web-shell/src/**`, `apps/web-shell/client/src/**`
 - **Related:** [OWNER_VISION.md](../../../OWNER_VISION.md) · [ADR-017](./ADR-017-erpnext-inspired-erp-core-expansion.md) · [06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md](../06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md) · [OpenSpec Change](../../../openspec/changes/phase-10-erpnext-layer-a-reports-pulse-restore/proposal.md)
 

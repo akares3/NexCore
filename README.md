@@ -1,6 +1,6 @@
 # NexCore — Business OS by NexSolutions
 
-نظام تشغيل بيزنس محلي (**Offline-First · Agent-Native · Everything-is-a-Plugin**): نواة مالية وأمنية ثابتة (`Launcher` + متجر إضافات + أمان + دفتر أستاذ موحد `NexBooks`)، وكل نشاط تجاري (كاشير، مطبخ، مخازن، عملاء، وقريباً عهد/مقاولات/موبيليا) عبارة عن **إضافة اختيارية مستقلة** مقفولة على السيرفر والـ `MCP` والواجهة.
+نظام تشغيل بيزنس محلي (**Offline-First · Agent-Native · Everything-is-a-Plugin**): نواة مالية وأمنية ثابتة (`Launcher` + متجر إضافات + أمان + دفتر أستاذ موحد `NexBooks` + مركز تقارير `NexReports`)، وكل نشاط تجاري (كاشير، مطبخ، مخازن، عملاء، وقريباً عهد/مقاولات/موبيليا) عبارة عن **إضافة اختيارية مستقلة** مقفولة على السيرفر والـ `MCP` والواجهة.
 
 ## بوابة التوثيق الموحدة (`Single Source of Truth`)
 1. [OWNER_VISION.md](./OWNER_VISION.md) — بوصلة رؤية المؤسس وقراراته التجارية والأمنية.
@@ -17,5 +17,5 @@
 | `bash scripts/lint-forbidden.sh` | حظر أي تجاوز لأنواع الكود أو الفحص |
 | `pnpm lint:boundaries` | فحص حدود الإضافات (ممنوع SQL مباشر على جداول النواة) |
 | `pnpm lint:parity` | فحص التكافؤ التام بين الويب والـ CLI والـ MCP |
-| `node scripts/verify-signoff.mjs --phase 9` | التحقق التشفيري من ختم المرحلة 9 المختومة |
+| `node scripts/verify-signoff.mjs --phase 10` | التحقق التشفيري من ختم المرحلة 10 المختومة |
 | `pnpm docs:sync && pnpm docs:check` | مزامنة وفحص تطابق التوثيق (`DOCS_OUT_OF_SYNC`) |

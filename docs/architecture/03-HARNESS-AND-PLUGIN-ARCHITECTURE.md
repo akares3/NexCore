@@ -1,7 +1,7 @@
 # معمارية النواة المحمية + نظام `Everything-is-a-Plugin` الحقيقي ومعمارية `NexPilot`
 
 > **القاعدة الذهبية للتوازن المعماري:**  
-> النواة المالية والأمنية (**61 جدول SQLite + 16 Trigger + 35 حساب + `defineAction` + 66 صلاحية + سجل الرقابة + الدفتر الموحد `NexBooks`**) **ثابتة ومحمية وغير قابلة للاستبدال**. وكل نشاط تشغيلي (`NexCash`, `NexStock`, `NexCRM`, `NexKitchen`, `NexPulse`, `NexPilot`, والإضافات القطاعية القادمة `NexCustody`, `NexContracting`, `NexFurniture`) يعمل كـ **إضافة حقيقية معزولة** فوق **`NexCorePluginRuntime`** (بإلهام Clean-Room من `deepseek-harness` MIT، بدون YAML أو HMR أو تثبيت حزم npm وقت التشغيل).
+> النواة المالية والأمنية (**61 جدول SQLite + 16 Trigger + 35 حساب + `defineAction` + 66 صلاحية + سجل الرقابة + الدفتر الموحد `NexBooks`**) **ثابتة ومحمية وغير قابلة للاستبدال**. وكل نشاط تشغيلي (`NexCash`, `NexStock`, `NexCRM`, `NexKitchen`, `NexPulse`, `NexPilot`, `NexReports`, والإضافات القطاعية القادمة `NexCustody`, `NexContracting`, `NexFurniture`) يعمل كـ **إضافة حقيقية معزولة** فوق **`NexCorePluginRuntime`** (بإلهام Clean-Room من `deepseek-harness` MIT، بدون YAML أو HMR أو تثبيت حزم npm وقت التشغيل).
 
 ---
 
@@ -15,7 +15,7 @@ flowchart TD
     P3["NexBooks Plugin\n/api/accounting/* (Unified Ledger 35 Accounts)"]
     P4["NexCRM Plugin\n/api/customers + Hook(pos.order.completed)"]
     P5["NexKitchen Plugin\n/api/kds/tickets + Hook(pos.order.firedToKitchen)"]
-    P6["NexPulse & NexPilot Plugins\n/api/owner/summary, /api/nexpilot/*, /api/proposals/*"]
+    P6["NexPulse & NexPilot & NexReports\n/api/pulse/*, /api/nexpilot/*, /api/reports/*"]
   end
 
   subgraph L2["الطبقة 2: محرك التشغيل والـ 5 مقابس (NexCorePluginRuntime + Capability Seams)"]
@@ -46,7 +46,7 @@ flowchart TD
 
 1. **محرك `NexCorePluginRuntime` كقلب للتشغيل (`packages/plugin-harness/src/plugin-runtime.ts` + `apps/web-shell/src/plugins/`):**
    - نواة السيرفر (`apps/web-shell/src/server.ts`) رشيقة وتقتصر على الملفات الساكنة، الجلسات، `/api/bootstrap`، `/api/action`، النسخ الاحتياطي، وإدارة المتجر المقفولة بـ `Developer PIN`.
-   - الإضافات الرسمية السبع (`nexbooks`, `nexstock`, `nexcash`, `nexcrm`, `nexkitchen`, `nexpulse`, `nexpilot`) مسجّلة كوحدات مستقلة عبر `runtime.use(...)` بترتيب اعتمادي (`inject`) وتنظيف عكسي (`ctx.effect`).
+   - الإضافات الرسمية الثماني (`nexbooks`, `nexstock`, `nexcash`, `nexcrm`, `nexkitchen`, `nexpulse`, `nexpilot`, `nexreports`) مسجّلة كوحدات مستقلة عبر `runtime.use(...)` بترتيب اعتمادي (`inject`) وتنظيف عكسي (`ctx.effect`).
 2. **القفل الحقيقي على مستوى السيرفر والـ `MCP` (`403 PLUGIN_DISABLED`):**
    - عبر واجهة حارس معكوسة في النواة (`registerActionPluginGuard` في `packages/core/src/define-action.ts` — بدون أي اعتماد دائري بين الحزم) وخريطة صريحة كاملة في `packages/plugin-harness/src/action-entitlement-guard.ts`:
      - عند تعطيل أي إضافة لفرع معيّن، تُرفض كل مساراتها على السيرفر وأوامرها على `/api/action` والـ `MCP` (قراءة وكتابة ومقترحات `NexPilot`) بكود **`403 PLUGIN_DISABLED`**.
@@ -62,7 +62,7 @@ flowchart TD
    - بعد إتمام عمليات الكاشير الملتزمة (`pos.order.payAndComplete` / `pos.order.fireItems`) يبث المحرك أحداث `pos.order.completed` و`pos.order.firedToKitchen`.
    - يستمع `NexCRM` و`NexKitchen` لهذه الأحداث **فقط عند تفعيلهما للفرع** بدون أي اعتماد مباشر من الكاشير عليهما وبدون المساس بذرّية معاملات SQLite.
 5. **سجل واجهات الإضافات (`ClientPluginRegistry`) والتحميل عند الطلب (`React.lazy`):**
-   - `apps/web-shell/client/src/plugins/registry.ts` يجمع الإضافات الرسمية السبع + فتحات `Phase 12` (`NexCustody`, `NexContracting`, `NexFurniture`) + الإضافات المولّدة عبر `DynamicPluginView`.
+   - `apps/web-shell/client/src/plugins/registry.ts` يجمع الإضافات الرسمية الثماني (شاملة `NexReports` عبر `/reports`) + فتحات `Phase 12` (`NexCustody`, `NexContracting`, `NexFurniture`) + الإضافات المولّدة عبر `DynamicPluginView`.
    - `App.tsx` خالٍ تماماً من الاستيراد الثابت لصفحات القطاعات؛ كل شاشة قطاع تُحمَّل عند الطلب فقط داخل `<Suspense>` و`<PluginErrorBoundary>`، ويُقسمها Vite إلى حزم مستقلة بحيث لا يُحمَّل كود أي إضافة معطّلة في المتصفح.
 6. **باقات التشغيل المرنة (`Profiles / Vertical Presets`):**
    - 5 باقات جاهزة وقابلة للتخصيص في أي وقت (`retail`, `fnb`, `services`, `contracting`, `furniture` + توافق `hybrid`) تُحفظ على مستوى الفرع بشكل مستقل عن الكاشير وتبدّل الإضافات بترتيب تعطيل عكسي آمن.

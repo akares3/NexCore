@@ -1,7 +1,7 @@
 # NexCore Security, Session Auth & Database Kernel Specification
 
 ## Purpose
-Define the verified security, authentication, RBAC, auditability, `Developer PIN Gate`, and database protection guarantees implemented in `packages/database`, `packages/core`, `packages/plugin-harness`, and `apps/web-shell` as of `phase-9-accepted`.
+Define the verified security, authentication, RBAC, auditability, `Developer PIN Gate`, cross-branch enforcement, and encrypted backup protection guarantees implemented across `packages/database`, `packages/core`, `packages/plugin-harness`, and `apps/web-shell` as of `phase-10-accepted`.
 
 ## Requirements
 
@@ -33,9 +33,12 @@ All server mutations SHALL bind `actorId` exclusively to the authenticated sessi
 ### Requirement: Upgradeable Commercial `Developer PIN Gate` & MCP Token Isolation *(Signed — `phase-9-accepted`)*
 All plugin entitlement transitions (`toggle`, `preset`, `install`, `uninstall`, `restore`, `creator/build`, and `fnb`/`hybrid` branch setup escalation when `nexkitchen` is disabled) SHALL enforce fail-closed verification via `PluginEntitlementProvider` (`LocalDeveloperPinProvider` using Argon2id stored outside SQLite with independent `5/10/15` lockout, returning `403 DEVELOPER_PIN_REQUIRED` without exposing hashes). Direct `core.plugin.toggle` and `core.module.toggle` execution via `/api/action`, `ProposalGate`, and MCP proposal endpoints SHALL be strictly blocked (`403 DEVELOPER_PIN_REQUIRED`). `core.mcpToken.{issue,list,revoke}` and `/api/nexpilot/agents/*` SHALL enforce strict role and branch scoping so branch managers cannot forge `issued_by_user_id`, mint `all_branches` tokens, or view/revoke/disconnect owner or cross-branch tokens and connections.
 
-### Requirement: AES-256-GCM Encrypted Offline Backups
-The system SHALL produce AES-256-GCM encrypted SQLite backups (`salt + nonce`) with sanitized download headers.
+### Requirement: AES-256-GCM Encrypted Offline Backups, Deep Verification & Atomic Restore *(Signed — `phase-10-accepted`)*
+The system SHALL produce AES-256-GCM encrypted SQLite backups (`salt + nonce`) with sanitized download headers, isolated deep verification (`verifyBackupDeep` + `core.backup.verify` + `POST /api/backups/verify` with tamper/checksum/integrity checks and manager branch isolation), and atomic live Restore (`POST /api/backups/restore`) strictly guarded by `owner` role, mandatory `Owner PIN`, `409 OPEN_SHIFT_BLOCKS_RESTORE` open-shift refusal, automatic `pre_migration` live safety backup, same-volume atomic DB file swap (`fs.renameSync`), and immediate full session invalidation (`sessionStore.clearAll()` -> `401`).
 
-#### Scenario: Backup verify & restore workflow *(Planned — Phase 10)*
-- **WHEN** an Owner triggers backup verification or restore in Settings (`Phase 10`)
-- **THEN** the system SHALL require Owner PIN verification and test restoring into an isolated temp database before replacing live state
+#### Scenario: Restore validates integrity, rejects open shifts, backs up live DB, swaps atomically, and wipes sessions
+- **WHEN** an Owner triggers `POST /api/backups/restore`
+- **THEN** the server SHALL abort (`409`) if any branch has an `open` shift, require `Owner PIN` (`403`), deep-verify decryption and `PRAGMA integrity_check === 'ok'` in an isolated temp DB (`422` on tamper), capture an automatic `pre_migration` safety backup first, swap cleanly via same-volume `fs.renameSync`, and invalidate every active HTTP session immediately
+
+### Requirement: Action & Proposal Cross-Branch Containment *(Signed — `phase-10-accepted`)*
+`POST /api/action` (`collectTargetBranchesFromPayload`), `core.audit.list`, `core.backup.verify`, `accounting.ledgerPreview`, and `mcp-server.ts` (`assertBranchScope`) SHALL inspect both top-level and nested `payload` target IDs (`branch_id`, `warehouse_id`, `backup_id`, `transfer_id`, etc.) and reject any cross-branch read or preview attempt by a branch `manager` with `403 CROSS_BRANCH` / `CROSS_BRANCH_DENIED`.

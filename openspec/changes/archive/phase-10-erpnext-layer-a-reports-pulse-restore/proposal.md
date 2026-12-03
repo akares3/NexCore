@@ -1,7 +1,7 @@
 # Phase 10 Proposal: ERPNext Layer A + NexReports Dynamic Hub + NexPulse `/pulse` + Verify & Restore
 
 - **Change ID:** `phase-10-erpnext-layer-a-reports-pulse-restore`
-- **Target Phase:** `Phase 10` (`phase-10-accepted`)
+- **Target Phase:** `Phase 10` (`phase-10-accepted` — **Archived & Signed** at `d8768ba`)
 - **Governance Alignment:** [OWNER_VISION.md](../../../OWNER_VISION.md) · [AGENTS.md](../../../AGENTS.md) · [ADR-017](../../../docs/architecture/adr/ADR-017-erpnext-inspired-erp-core-expansion.md) · [06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md](../../../docs/architecture/06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md)
 - **Baseline Guarantee:** Zero DDL changes to the protected **61 SQLite tables**, **16 Triggers**, **35 GL accounts**, **7 roles**, and **66 permissions** (`packages/database/src/ddl.ts` untouched); zero changes to signed acceptance harnesses `phase-0-accepted` through `phase-9-accepted`.
 

@@ -223,13 +223,13 @@
               شرح بسيط «من القشرة» لأجزاء النظام، إزاي الفلوس والبضاعة بتسمّع في بعض، وحماية السيستم — يعمل أوفلاين 100% بدون أي إنترنت.
             </p>
           </div>
-          <span class="pill pill-green">آخر ختم موقّع: phase-9-accepted</span>
+          <span class="pill pill-green">آخر ختم موقّع: phase-10-accepted</span>
         </div>
         <div class="stats">
-          <div class="stat"><strong>10 مراحل (0 ← 9)</strong><span>مختومة ومقبولة بالتوقيع</span></div>
+          <div class="stat"><strong>11 مرحلة (0 ← 10)</strong><span>مختومة ومقبولة بالتوقيع</span></div>
           <div class="stat"><strong>61 جدول + 16 قفل</strong><span>حماية قاعدة البيانات</span></div>
-          <div class="stat"><strong>35 حساب · 7 أدوار</strong><span>محاسبة وصلاحيات جاهزة</span></div>
-          <div class="stat"><strong>الخطوة الجاية: Phase 10</strong><span>تقارير ERPNext و/pulse</span></div>
+          <div class="stat"><strong>35 حساب · 8 إضافات</strong><span>محاسبة وتقارير وصلاحيات جاهزة</span></div>
+          <div class="stat"><strong>الخطوة الجاية: Phase 11</strong><span>تطبيق Electron + الطابعة + Supabase</span></div>
         </div>
       </header>
 
@@ -298,17 +298,17 @@
           },
           {
             id: "nexbooks",
-            name_ar: "المحاسبة والضرائب والتقارير (NexBooks)",
-            layer: "وحدة مالية",
-            status_label: "موقّع — Phase 3, 7 (تقارير إضافية P10)",
+            name_ar: "المحاسبة والتقارير الديناميكية (NexBooks & NexReports)",
+            layer: "وحدة مالية وتقارير",
+            status_label: "موقّع — Phase 3, 7, 10 (phase-10-accepted)",
             status_class: "pill-green",
-            summary_ar: "تشتغل أوتوماتيك ورا كل بيعة أو شراء أو مرتجع على شجرة من 35 حساب وبدون أخطاء تقريب قروش.",
+            summary_ar: "تشتغل أوتوماتيك ورا كل بيعة أو شراء أو مرتجع على شجرة من 35 حساب مع معاينة القيد قبل الحفظ و6 تقارير ديناميكية ومنشئ تقارير بالـ Developer PIN.",
             guardrails_ar: [
-              "الحسابات كلها بالقرش الصحيح (وبالملي-قرش لخامات المطاعم).",
-              "لو الشهر المحاسبي مقفول، أي حركة شراء أو استلام نقل فيها قيد مالي بتترفض بالكامل عشان الدفاتر تفضل سليمة.",
-              "شاشات المحاسبة وتصدير Excel و CSV محجوبة عن الكاشير تماماً."
+              "الحسابات كلها بالقرش الصحيح (وبالملي-قرش لخامات المطاعم) بمطابقة 0 قرش فرق مع المخزون.",
+              "لو الشهر المحاسبي مقفول، أي حركة شراء أو رصيد افتتاحي بتترفض بالكامل عشان الدفاتر تفضل سليمة.",
+              "منشئ التقارير المخصصة مقفول بـ Developer PIN والوصول محجوب عن الكاشير ومعزول على الفروع."
             ],
-            places: ["modules/accounting", "modules/inventory/src/actions/gl-helper.ts"]
+            places: ["modules/accounting", "packages/plugin-harness/src/plugins/nexreports-plugin.ts", "apps/web-shell/client/src/pages/ReportsPage.tsx"]
           },
           {
             id: "nexcrm",
@@ -353,14 +353,14 @@
           },
           {
             id: "nexpulse",
-            name_ar: "موبايل المالك والمزامنة (NexPulse)",
+            name_ar: "موبايل المالك والمزامنة (NexPulse /pulse)",
             layer: "متابعة السحابة",
-            status_label: "موقّع — Phase 6 (استضافة حية P10)",
-            status_class: "pill-blue",
-            summary_ar: "ينقل ملخص المبيعات والضرائب وأرصدة الفروع بدون تكرار عشان المالك يشوف محلاته بمطابقة 0 قرش فرق.",
+            status_label: "موقّع — Phase 6, 10 (موقّع الآن)",
+            status_class: "pill-green",
+            summary_ar: "تطبيق موبايل أوفلاين على /pulse محصور على المالك فقط، ينقل ملخص الفروع بدون تكرار مع اعتماد مقترحات NexPilot بالـ Owner PIN بمطابقة 0 قرش فرق.",
             guardrails_ar: [
-              "كل حركة مزامنة ليها بصمة فريدة تمنع التكرار لو النت قطع ورجع.",
-              "تطابق تام بين دفتر الفرع وتقرير الموبايل."
+              "الرابط /pulse محصور على المالك فقط ويمنع المدير والكاشير والمحاسب بـ 403.",
+              "تطابق تام بين دفتر كل فرع وتقرير الموبايل مع منع التكرار."
             ],
             places: ["packages/sync-engine", "apps/owner-pwa"]
           }
@@ -392,9 +392,9 @@
           { id: 6, title: "المزامنة السحابية وتطبيق الموبايل NexPulse", status: "signed", tag: "مختوم: phase-6-accepted" },
           { id: 7, title: "حوكمة Swarm + تأمين الجلسات والـ PIN + التطابق المالي + Runtime الإضافات", status: "signed", tag: "مختوم: phase-7-accepted" },
           { id: 8, title: "توحيد الشاشات بتصميم Espresso-Fiori الهادئ + فلاتر Twenty في NexCRM", status: "signed", tag: "مختوم: phase-8-accepted" },
-          { id: 9, title: "NexCore Business OS (Launcher + متجر إضافات + قفل المطور) + NexPilot (أدوات الجهاز + MCP + استوديو الإضافات)", status: "signed", tag: "مختوم الآن: phase-9-accepted" },
-          { id: 10, title: "تقارير وقدرات ERPNext Layer A + موبايل /pulse + استرجاع الباك أب", status: "next", tag: "الخطوة الجاية (Phase 10)" },
-          { id: 11, title: "برنامج Windows دبل كليك (Electron) + الطابعة الحرارية + Supabase", status: "planned", tag: "مخطط" },
+          { id: 9, title: "NexCore Business OS (Launcher + متجر إضافات + قفل المطور) + NexPilot (أدوات الجهاز + MCP + استوديو الإضافات)", status: "signed", tag: "مختوم: phase-9-accepted" },
+          { id: 10, title: "إضافة NexReports + تقارير وقدرات ERPNext Layer A + موبايل المالك /pulse + فحص واسترجاع الباك أب", status: "signed", tag: "مختوم الآن: phase-10-accepted" },
+          { id: 11, title: "برنامج Windows دبل كليك (Electron) + الطابعة الحرارية + Supabase", status: "next", tag: "الخطوة الجاية (Phase 11)" },
           { id: 12, title: "ما بعد الإطلاق: إضافات العهد/المقاولات/الموبيليا + ترقية الترخيص + v2.6 + النموذج الأوفلاين", status: "planned", tag: "مخطط" }
         ]
       };

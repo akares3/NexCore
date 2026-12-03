@@ -32,3 +32,7 @@ A database initialized via `seedFreshCompanyDatabase` (`fresh` mode) SHALL retai
 #### Scenario: Restarting server on fresh company database
 - **WHEN** `cli-start` restarts against a previously initialized `fresh` SQLite database
 - **THEN** `seedCairoDemoDatabase` detects an existing organization (`already_seeded: true`) and leaves all live fresh data untouched
+
+### Requirement: Recipes & Modifiers BOM Costing, Barcode Scan-Mode & Duplicate Guards *(Signed — `phase-10-accepted`)*
+- **`NexStock` Recipes & Modifiers (`CatalogPage`):** Exposes `inventory.recipe.list`, `inventory.modifier.list`, and `inventory.modifier.attachToItem` with live `milli-piaster` food-cost and gross-margin display.
+- **Barcode Scan-Mode & Duplicate Warnings (`StockPage`, `PurchasesPage`):** Supports continuous barcode scan-mode increments with local offline Web Audio beep in Stock Reconciliation, and enforces `inventory.duplicateGuard.check` warning on duplicate supplier invoice numbers/amounts and open matching in-transit branch transfers, alongside `accounting.ledgerPreview` before posting.

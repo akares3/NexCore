@@ -1,6 +1,6 @@
 # مصفوفة المقارنة والتحليل المعماري مع ERPNext و Twenty و SAP Design System و Odoo
 
-> **الغرض من الوثيقة:** توثيق نتائج الفحص المعماري Clean-Room لمستودع **ERPNext** (`D:\Brave Downloads\Gits\erpnext`) و**Twenty CRM** (`D:\Brave Downloads\Gits\twenty`) و**SAP Design System (Fiori / Horizon)** وموديولات **Odoo**، ومقارنتها بنظام **NexCore** (**61 جدول**، **16 Trigger**، **35 حساب**، **81+ Action**، موقّع حتى **`phase-9-accepted`** + جولة التثبيت قبل `Phase 10`).
+> **الغرض من الوثيقة:** توثيق نتائج الفحص المعماري Clean-Room لمستودع **ERPNext** (`D:\Brave Downloads\Gits\erpnext`) و**Twenty CRM** (`D:\Brave Downloads\Gits\twenty`) و**SAP Design System (Fiori / Horizon)** وموديولات **Odoo**، ومقارنتها بنظام **NexCore** (**61 جدول**، **16 Trigger**، **35 حساب**، **129 Action**، موقّع حتى **`phase-10-accepted`**).
 > *(كل القرارات Clean-Room TypeScript 100% بدون أي نسخ من رخص GPLv3 أو AGPLv3.)*
 
 ---
@@ -33,8 +33,8 @@
 | :--- | :--- | :--- |
 | **الجرد المستمر الحقيقي (`opening`, `recordWaste`, `reconcile`, `purchases`, `transfers`) + منع الحركات في فترة مغلقة** | `stock_entry.py` + `stock_controller.py` | ✅ **مُنجزة ومختبرة آلياً بـ `0` فرق (`Phase 7` + `Pre-Phase 10`)** |
 | **قفل الفترة + خيار سند إقفال الأرباح والخسائر للأرباح المبقاة (`3030`) دون تصفير تقارير الشهر** | `period_closing_voucher.py` | ✅ **مُنجزة (`accounting.period.close` مع `close_to_retained_earnings: true`)** |
-| **واجهات القدرات الجاهزة في الباك-إند + `Ledger Preview` + تقارير `Layer A` (`Balance Sheet`, `GL Detail`, `AR/AP Aging`, `Gross Profit`, `Stock-vs-GL Parity`, `POS Register`)** | ERPNext Reports + `ledger_preview.js` | 🔜 **`Phase 10` *(المرحلة النشطة التالية)*** |
-| **تطبيق Windows `Electron` + طابعة حرارية `TCP 9100 / USB Spooler` + `Supabase`** | `t3code` desktop + ESC/POS | 🔜 **`Phase 11`** |
+| **واجهات القدرات الجاهزة في الباك-إند + `Ledger Preview` + تقارير `NexReports Layer A` (`Balance Sheet`, `GL Detail`, `AR/AP Aging`, `Gross Profit`, `Stock-vs-GL Parity`, `POS Register` + منشئ التقارير بالـ `Developer PIN`)** | ERPNext Reports + `ledger_preview.js` | ✅ **مُنجزة وموقّعة (`phase-10-accepted` — `ADR-021`)** |
+| **تطبيق Windows `Electron` + طابعة حرارية `TCP 9100 / USB Spooler` + `Supabase`** | `t3code` desktop + ESC/POS | 🔜 **`Phase 11` *(المرحلة النشطة التالية)*** |
 | **دورة `Draft → Submitted → Amend` + `PO/GRN` + `FEFO` + `Sub-Recipes` + `Coupons` + `Cost Centers` + `Light HR` + `ETA` + الإضافات القطاعية (`NexCustody`, `NexContracting`, `NexFurniture`)** | ERPNext Buying / Stock / Accounts | 🔜 **`Phase 12 (v2.6)` — Additive Migrations** |
 
 ---

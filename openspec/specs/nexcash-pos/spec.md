@@ -26,7 +26,10 @@ Open shifts and any shift list read by a `cashier` SHALL mask expected tender to
 - **WHEN** a cashier requests `GET /api/shifts`
 - **THEN** expected cash/card/wallet totals and variance fields SHALL be masked (`null`) until blind count submission by authorized supervisors
 
-### Requirement: Unified Espresso-Fiori Touch UX & Extended F&B Screens *(Planned — Phase 8 & 10)*
-- **`Phase 8`:** POS & KDS screens adopt `packages/ui` `Cozy` (`44px`) touch density, light Espresso-Fiori palette + Dark Mode, and `F2`/`F4`/`F9`/`Esc` shortcuts.
-- **`Phase 10`:** Expose backend Recipe/BOM UI, Floor Plan tables (split/merge), Courier COD custody & Aggregator settlement, `Hold/Park Cart`, and aged-shift warning.
-- **`Phase 11`:** Dual-transport production thermal printing (`TCP 9100` + `USB Windows Print Spooler`).
+### Requirement: Unified Espresso-Fiori Touch UX & Phase 10 Operational Flows *(Signed — `phase-10-accepted`)*
+- **`Phase 8` (`phase-8-accepted`):** POS & KDS screens adopt `packages/ui` `Cozy` (`44px`) touch density, light Espresso-Fiori palette + Dark Mode, and `F2`/`F4`/`F9`/`Esc` shortcuts.
+- **`Phase 10` (`phase-10-accepted`):**
+  - **`NexKitchen` Floor Plan & Delivery COD Tabs:** Dining Floor Plan (`pos.table.list`, `pos.table.upsert`, table transfer/merge, equal N-way check split) and Courier COD Custody & Aggregator Settlement (`pos.delivery.custodyList`) are strictly hidden and gated (`403 PLUGIN_DISABLED`) when `nexcore.plugin.nexkitchen` is disabled.
+  - **`NexCash` Z-Report, Handover & Tip Payout (`ShiftsPage`):** Shift `Z-Report` (`pos.shift.zReportSummary`) with print and strict `Blind Close` masking for `cashier`, Dual-PIN Shift Handover (`pos.shift.handover`), and Manager-PIN Tip Payout (`pos.shift.tipPayout`).
+  - **POS Ergonomics & Safeguards:** `F4` local Held Carts capped at 10 per terminal and cleared automatically on `!open_shift`, non-blocking 18-hour aged-shift warning banner in `PosPage`/`ShiftsPage`, and Split-Payment `Fill Remaining` auto-fill button.
+- **`Phase 11` *(Planned)*:** Dual-transport production thermal printing (`TCP 9100` + `USB Windows Print Spooler`).

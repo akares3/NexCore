@@ -1,6 +1,6 @@
 # كتالوج القدرات، التكامل التلقائي، ومصفوفة التحكم والرقابة
 
-> **مبدأ الشفافية الكاملة:** الوثيقة دي بتوضح بالظبط (1) إزاي كل الموديولات بتسمّع في بعض أوتوماتيك بدون أي فجوات، (2) إيه اللي **موقّع رسمياً اليوم (`Phase 0–9`)** vs **خريطة `Phase 10 → Phase 12` المرجعية على مسطرة `ERPNext`**.
+> **مبدأ الشفافية الكاملة:** الوثيقة دي بتوضح بالظبط (1) إزاي كل الموديولات بتسمّع في بعض أوتوماتيك بدون أي فجوات، (2) إيه اللي **موقّع رسمياً اليوم (`Phase 0–10`)** vs **خريطة `Phase 11 → Phase 12` المرجعية على مسطرة `ERPNext`**.
 
 ---
 
@@ -41,19 +41,19 @@ flowchart LR
 
 ---
 
-## 2. حالة الجاهزية الصادقة: الموقّع رسمياً (`Phase 0–9`) vs المخطط (`Phase 10 → 12`)
+## 2. حالة الجاهزية الصادقة: الموقّع رسمياً (`Phase 0–10`) vs المخطط (`Phase 11 → 12`)
 
-### ✅ موقّع ومختوم رسمياً (`phase-0-accepted` … `phase-9-accepted`)
+### ✅ موقّع ومختوم رسمياً (`phase-0-accepted` … `phase-10-accepted`)
+- **`Phase 10` (`phase-10-accepted` — `d8768ba`):** إضافة **`NexReports`** الثامنة (6 تقارير ديناميكية بفلاتر وتصدير `CSV/XLSX` + منشئ التقارير بالـ `Developer PIN`) + معاينة القيد **`Ledger Preview`** + تبويبات `ERPNext Layer A` (الوصفات والـ Modifiers، خريطة الطاولات وعهدة المناديب داخل `NexKitchen`، القيود اليدوية والأرصدة الافتتاحية بـ `Owner PIN` وسجل التدقيق المعزول، `Z-Report` وتقفيل/تسليم الوردية والإكراميات، `Hold F4`، تنبيه 18 ساعة، مسح الباركود الصوتي) + لوحة الموبايل الحية للمالك فقط **`/pulse`** + فحص واسترجاع النسخ الاحتياطية المشفرة **`Verify & Restore`** ([phase-10-review.md](../history/reviews/phase-10-review.md)).
 - **`Phase 9` (`phase-9-accepted` — `9a1fcf4`):** نظام تشغيل البيزنس **`NexCore Business OS`** (`OS Launcher` + متجر الإضافات + قفل المطور `Developer PIN Gate` + مدير الإضافات الدائم + فك ربط `NexCRM` عن الكاشير + الجسر المالي الموحد `accounting.journal.postFromPlugin` + `Schema-Driven UI`) ومحرك **`NexPilot`** ([phase-9-review.md](../history/reviews/phase-9-review.md)).
 - **`Phase 8` (`phase-8-accepted` — `88c6dfa`):** هوية `Espresso-Fiori` في `packages/ui` + `Ctrl+K` + `URL Routing` + `DataTable/FilterBar` + `Connections & Timeline` + فلاتر `NexCRM` الذكية ([phase-8-review.md](../history/reviews/phase-8-review.md)).
-- **جولة تثبيت ما قبل المرحلة 10 (`Pre-Phase 10` ✅):** الجرد المستمر الحقيقي (`0 قرش فرق` في `recordWaste` / `opening` / `reconcile` / `period.close -> 3030`) + اختبارات الضغط (50 عملية متوازية) + تشغيل `NexCorePluginRuntime` وقفل `403 PLUGIN_DISABLED` على السيرفر والـ `MCP` والـ 5 مقابس و`ClientPluginRegistry` + 5 باقات مرنة.
+- **جولة تثبيت ما قبل المرحلة 10 (`Pre-Phase 10` ✅):** الجرد المستمر الحقيقي (`0 قرش فرق` في `recordWaste` / `opening` / `reconcile` / `period.close -> 3030`) + اختبارات الضغط (50 عملية متوازية) + تشغيل `NexCorePluginRuntime` وقفل `403 PLUGIN_DISABLED` على السيرفر والـ `MCP` والـ 5 مقابس و`ClientPluginRegistry` + باقات مرنة.
 - **قاعدة البيانات والحماية:** 61 جدول SQLite (WAL + `PRAGMA foreign_keys = ON`) + **16 Trigger** تمنع التعديل أو الحذف في القيود المحاسبية وحركات المخزون والسياسات الضريبية.
 - **الأمان والصلاحيات:** تشفير `Argon2id` لأرقام الـ PIN، قفل تدريجي بعد المحاولات الخاطئة (`5 / 10 / 15`)، **7 أدوار** و**66 صلاحية**، جلسات **`HttpOnly` صارمة + RBAC حقيقي**، وسجل رقابة (`audit_logs`) غير قابل للمسح.
 - **المالية والمخزون والإضافات (`Phase 7` بتقرير [phase-7-review.md](../history/reviews/phase-7-review.md)):** حماية البيع تحت التكلفة، ذرّية المشتريات والسداد مع GL، قيد عجز التحويل بين الفروع، وبقاء وضع `Day-1 Blank Company`.
 
-### 🔜 المراحل القادمة بالترتيب (`Phase 10 → Phase 12` — مسار «صفر إعادة شغل»)
-- **`Phase 10` *(النشطة التالية)* — قدرات وتقارير `ERPNext Layer A` + `NexPulse /pulse` + `Verify & Restore` ([ADR-017](../architecture/adr/ADR-017-erpnext-inspired-erp-core-expansion.md)):** إظهار الوصفات والـ Modifiers، خريطة الطاولات + Split/Merge، عهدة الطيارين وتسوية Aggregators، القيود اليدوية والأرصدة الافتتاحية و`Audit Log Viewer`، تقارير `Balance Sheet / GL Detail / AR-AP Aging / Gross Profit / Stock-vs-GL Parity`، **`Ledger Preview`** قبل الحفظ، `Hold Cart`، لوحة الموبايل `/pulse` باعتماد المقترحات بـ PIN، وفحص واسترجاع النسخ الاحتياطية.
-- **`Phase 11` — التغليف للإنتاج ([ADR-014](../architecture/adr/ADR-014-desktop-electron-and-thermal-printer.md)):** تطبيق Windows **`Electron`** بدبل كليك + ناقلا الطباعة الحرارية `80mm/58mm` (`TCP 9100` و`USB Windows Spooler`) + حزمة **`Supabase`** الإنتاجية (`fail-fast` + `schema.sql`).
+### 🔜 المراحل القادمة بالترتيب (`Phase 11 → Phase 12` — مسار «صفر إعادة شغل»)
+- **`Phase 11` *(النشطة التالية)* — التغليف للإنتاج ([ADR-014](../architecture/adr/ADR-014-desktop-electron-and-thermal-printer.md)):** تطبيق Windows **`Electron`** بدبل كليك + ناقلا الطباعة الحرارية `80mm/58mm` (`TCP 9100` و`USB Windows Spooler`) + حزمة **`Supabase`** الإنتاجية (`fail-fast` + `schema.sql`).
 - **`Phase 12` — ما بعد الإطلاق:** الإضافات القطاعية (`NexCustody` العهد والخزائن، `NexContracting` المقاولات، `NexFurniture` الموبيليا) + ترقية ترخيص المطور (بصمة الجهاز/تفعيل عن بُعد) + `v2.6 Layer B` + جولة تنقيح الداخليات + النموذج الأوفلاين بمرجع `minimind`.
 
 ---
