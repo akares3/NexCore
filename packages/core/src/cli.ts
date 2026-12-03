@@ -1,11 +1,13 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { applySchemaAndSeeds, openDatabase, verifyBootGuard } from '@nexcore/database';
-import { executeRegisteredAction } from './define-action.js';
+import { executeRegisteredAction, listRegisteredActions } from './define-action.js';
 import { startMcpServer, startMcpStdioServer } from './mcp-server.js';
 import './actions/system-ping.js';
 import './actions/core-actions.js';
+import './actions/print-actions.js';
 
 interface ParsedCliArgs {
   positional: string[];
@@ -176,9 +178,140 @@ export async function runCli(argv: string[]): Promise<number> {
     return 0;
   }
 
+  if (flags['list'] === true || command === 'list') {
+    const moduleFilter =
+      typeof flags['module'] === 'string' && flags['module'].trim().length > 0
+        ? flags['module'].trim()
+        : undefined;
+    const actions = listRegisteredActions()
+      .filter((action) => !moduleFilter || action.module === moduleFilter)
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    if (flags['json'] === true) {
+      console.log(JSON.stringify({ ok: true, count: actions.length, actions }));
+    } else {
+      for (const action of actions) {
+        console.log(
+          `${action.name} [${action.module}] (${action.isWrite ? 'write' : 'read'}) - ${action.description}`,
+        );
+      }
+    }
+    return 0;
+  }
+
+  if (command === 'license' && positional[1] === 'keygen') {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const outDirRaw = typeof flags['out-dir'] === 'string' ? flags['out-dir'].trim() : '';
+    let outDir: string | undefined;
+    if (outDirRaw) {
+      outDir = path.resolve(outDirRaw);
+      fs.mkdirSync(outDir, { recursive: true });
+      fs.writeFileSync(path.join(outDir, 'license-public.pem'), publicKeyPem, 'utf8');
+      fs.writeFileSync(path.join(outDir, 'license-private.pem'), privateKeyPem, 'utf8');
+    }
+    console.log(
+      JSON.stringify({
+        ok: true,
+        algorithm: 'Ed25519',
+        public_key_pem: publicKeyPem,
+        private_key_pem: privateKeyPem,
+        ...(outDir ? { out_dir: outDir } : {}),
+      }),
+    );
+    return 0;
+  }
+
+  if (command === 'license' && positional[1] === 'issue') {
+    const machineId = typeof flags['machine-id'] === 'string' ? flags['machine-id'].trim() : '';
+    if (!machineId) {
+      console.error('Missing --machine-id for license issue');
+      return 1;
+    }
+
+    const rawPrivateKeyArg =
+      typeof flags['private-key-file'] === 'string'
+        ? flags['private-key-file'].trim()
+        : typeof flags['private-key'] === 'string'
+          ? flags['private-key'].trim()
+          : '';
+    if (!rawPrivateKeyArg) {
+      console.error('Missing --private-key or --private-key-file for license issue');
+      return 1;
+    }
+
+    const privateKeyPem = rawPrivateKeyArg.includes('BEGIN PRIVATE KEY')
+      ? rawPrivateKeyArg.replace(/\\n/g, '\n')
+      : fs.readFileSync(path.resolve(rawPrivateKeyArg), 'utf8');
+    const privateKeyObj = crypto.createPrivateKey(privateKeyPem);
+
+    const pluginsRaw = typeof flags['plugins'] === 'string' ? flags['plugins'].trim() : '*';
+    const licensedPlugins: string[] =
+      pluginsRaw === '*' || pluginsRaw === ''
+        ? ['*']
+        : pluginsRaw
+            .split(',')
+            .map((entry) => entry.trim())
+            .filter((entry) => entry.length > 0);
+    if (licensedPlugins.length === 0) {
+      licensedPlugins.push('*');
+    }
+
+    const issuedAt =
+      typeof flags['issued-at'] === 'string' && flags['issued-at'].trim().length > 0
+        ? flags['issued-at'].trim()
+        : new Date().toISOString();
+
+    let expiresAt: string | null = null;
+    if (typeof flags['expires-at'] === 'string') {
+      const expRaw = flags['expires-at'].trim();
+      expiresAt = expRaw === '' || expRaw === 'null' ? null : expRaw;
+    } else if (typeof flags['days'] === 'string') {
+      const days = Number.parseInt(flags['days'].trim(), 10);
+      if (!Number.isInteger(days) || days <= 0) {
+        console.error(`Invalid --days: ${flags['days']}`);
+        return 1;
+      }
+      expiresAt = new Date(Date.parse(issuedAt) + days * 86_400_000).toISOString();
+    }
+
+    const licenseId =
+      typeof flags['license-id'] === 'string' && flags['license-id'].trim().length > 0
+        ? flags['license-id'].trim()
+        : `lic_${crypto.randomUUID()}`;
+
+    const payload = {
+      license_id: licenseId,
+      machine_id: machineId,
+      licensed_plugins: licensedPlugins,
+      issued_at: issuedAt,
+      expires_at: expiresAt,
+    };
+
+    const payloadB64u = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sigB64u = crypto
+      .sign(null, Buffer.from(payloadB64u, 'utf8'), privateKeyObj)
+      .toString('base64url');
+    const token = `NEXCORE-LIC-V1.${payloadB64u}.${sigB64u}`;
+
+    if (typeof flags['out'] === 'string' && flags['out'].trim().length > 0) {
+      const outPath = path.resolve(flags['out'].trim());
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, `${token}\n`, 'utf8');
+    }
+
+    if (flags['json'] === true) {
+      console.log(JSON.stringify({ ok: true, token, payload }));
+    } else {
+      console.log(token);
+    }
+    return 0;
+  }
+
   if (!command) {
     console.error(
-      'Usage: nexcore <action> [--json] [--dry-run] [--idempotency-key=<key>] | nexcore mcp <serve|stdio>',
+      'Usage: nexcore <action> [--json] [--dry-run] [--idempotency-key=<key>] | nexcore --list [--json] [--module=<name>] | nexcore license <keygen|issue> | nexcore mcp <serve|stdio>',
     );
     return 1;
   }

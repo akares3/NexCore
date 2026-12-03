@@ -9,10 +9,18 @@ import type {
 import type {
   AuthUser,
   BootstrapData,
+  CloudSyncStatusDto,
   DocumentContextResponse,
   DocumentContextTimelineItem,
   DocumentContextType,
+  LicenseStatusSnapshot,
+  PilotChatSession,
+  PilotQuickPrompt,
+  PrintHardwareConfigDto,
+  PrintQueueJobDto,
+  ProposalRecord,
   PublicLoginInfo,
+  QuickPromptCategory,
 } from './types';
 
 export interface ApiEnvelope {
@@ -375,14 +383,24 @@ export interface PilotCreatorPreviewDto {
   };
 }
 
+export interface AntigravityTempCacheReportDto {
+  exists: boolean;
+  matched_dirs: string[];
+  file_count: number;
+  total_bytes: number;
+  needs_cleanup_hint: boolean;
+}
+
 export async function fetchPilotAgentsApi(probe = false): Promise<{
   agents: PilotScannedAgentDto[];
   connections: PilotConnectionDto[];
+  antigravity_temp_cache?: AntigravityTempCacheReportDto;
 }> {
   return apiGet<{
     ok: boolean;
     agents: PilotScannedAgentDto[];
     connections: PilotConnectionDto[];
+    antigravity_temp_cache?: AntigravityTempCacheReportDto;
   }>(`/api/nexpilot/agents${probe ? '?probe=1' : ''}`);
 }
 
@@ -938,4 +956,611 @@ export async function fetchShiftZReportApi(shiftId: string): Promise<{
     device_z_reports: Array<Record<string, unknown>>;
     events: Array<Record<string, unknown>>;
   }>(`/api/shifts/${encodeURIComponent(shiftId)}/z-report`);
+}
+
+// ============================================================
+// Phase 11: Licensing, Thermal Printing, Cloud Sync & NexPilot Chat
+// ============================================================
+
+export async function fetchLicenseStatusApi(deviceId: string): Promise<LicenseStatusSnapshot> {
+  const res = await fetch('/api/license/status', {
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+  });
+  if (res.status === 404) {
+    return callKernelAction<LicenseStatusSnapshot>({
+      action: 'core.license.status',
+      payload: {},
+      deviceId,
+    });
+  }
+  const json = (await res.json()) as {
+    ok: boolean;
+    error?: string;
+    status?: LicenseStatusSnapshot;
+  } & Partial<LicenseStatusSnapshot>;
+  if (!res.ok || !json.ok) {
+    throw new Error(json.error ?? `HTTP ${res.status}`);
+  }
+  return (json.status ?? json) as LicenseStatusSnapshot;
+}
+
+export async function activateLicenseApi(licenseKey: string): Promise<{
+  activated: boolean;
+  status: LicenseStatusSnapshot;
+}> {
+  return apiPost<{
+    ok: boolean;
+    activated: boolean;
+    status: LicenseStatusSnapshot;
+  }>('/api/license/activate', { license_key: licenseKey });
+}
+
+export async function fetchPrintHardwareConfigApi(
+  branchId: string,
+  deviceId: string,
+): Promise<PrintHardwareConfigDto> {
+  const res = await fetch(`/api/printer/hardware?branch_id=${encodeURIComponent(branchId)}`, {
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+  });
+  if (res.status === 404) {
+    return callKernelAction<PrintHardwareConfigDto>({
+      action: 'core.printer.getHardwareConfig',
+      payload: { branch_id: branchId },
+      deviceId,
+    });
+  }
+  const json = (await res.json()) as {
+    ok: boolean;
+    error?: string;
+    config?: PrintHardwareConfigDto;
+  };
+  if (!res.ok || !json.ok || !json.config) {
+    throw new Error(json.error ?? `HTTP ${res.status}`);
+  }
+  return json.config;
+}
+
+export async function savePrintHardwareConfigApi(params: {
+  branchId: string;
+  deviceId: string;
+  config: Partial<Omit<PrintHardwareConfigDto, 'branch_id'>>;
+}): Promise<PrintHardwareConfigDto> {
+  const res = await fetch('/api/printer/hardware', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      branch_id: params.branchId,
+      ...params.config,
+    }),
+  });
+  if (res.status === 404) {
+    return callKernelAction<PrintHardwareConfigDto>({
+      action: 'core.printer.saveHardwareConfig',
+      payload: {
+        branch_id: params.branchId,
+        ...params.config,
+      },
+      deviceId: params.deviceId,
+    });
+  }
+  const json = (await res.json()) as {
+    ok: boolean;
+    error?: string;
+    config?: PrintHardwareConfigDto;
+  };
+  if (!res.ok || !json.ok || !json.config) {
+    throw new Error(json.error ?? `HTTP ${res.status}`);
+  }
+  return json.config;
+}
+
+export async function fetchPrintQueueApi(
+  branchId: string,
+  deviceId: string,
+): Promise<PrintQueueJobDto[]> {
+  const res = await fetch(
+    `/api/printer/queue?branch_id=${encodeURIComponent(branchId)}&limit=50`,
+    {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    },
+  );
+  if (res.status === 404) {
+    const fallback = await callKernelAction<{ jobs: PrintQueueJobDto[] }>({
+      action: 'core.printer.queueList',
+      payload: { branch_id: branchId, limit: 50 },
+      deviceId,
+    });
+    return fallback.jobs ?? [];
+  }
+  const json = (await res.json()) as {
+    ok: boolean;
+    error?: string;
+    jobs?: PrintQueueJobDto[];
+  };
+  if (!res.ok || !json.ok) {
+    throw new Error(json.error ?? `HTTP ${res.status}`);
+  }
+  return json.jobs ?? [];
+}
+
+export async function testPrintHardwareApi(params: {
+  branchId: string;
+  deviceId: string;
+  paperWidth?: '80mm' | '58mm';
+  openCashDrawer?: boolean;
+}): Promise<{
+  job_id: string;
+  status: 'queued' | 'printed' | 'failed';
+  transport_mode: string;
+  error: string | null;
+}> {
+  const res = await fetch('/api/printer/test-print', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      branch_id: params.branchId,
+      paper_width: params.paperWidth,
+      open_cash_drawer: params.openCashDrawer,
+    }),
+  });
+  if (res.status === 404) {
+    return callKernelAction({
+      action: 'core.printer.testPrint',
+      payload: {
+        branch_id: params.branchId,
+        paper_width: params.paperWidth,
+        open_cash_drawer: params.openCashDrawer,
+      },
+      deviceId: params.deviceId,
+    });
+  }
+  const json = (await res.json()) as {
+    ok: boolean;
+    error?: string;
+    result?: {
+      job_id: string;
+      status: 'queued' | 'printed' | 'failed';
+      transport_mode: string;
+      error: string | null;
+    };
+    job_id?: string;
+    status?: 'queued' | 'printed' | 'failed';
+    transport_mode?: string;
+  };
+  if (!res.ok || !json.ok) {
+    throw new Error(json.error ?? `HTTP ${res.status}`);
+  }
+  if (json.result) {
+    return json.result;
+  }
+  return {
+    job_id: json.job_id ?? '',
+    status: json.status ?? 'queued',
+    transport_mode: json.transport_mode ?? 'browser_preview',
+    error: null,
+  };
+}
+
+export async function retryFailedPrintJobsApi(params: {
+  branchId: string;
+  deviceId: string;
+  jobId?: string;
+}): Promise<{ retried_count: number; retried_job_ids: string[] }> {
+  const res = await fetch('/api/printer/retry', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      branch_id: params.branchId,
+      ...(params.jobId ? { job_id: params.jobId } : {}),
+    }),
+  });
+  if (res.status === 404) {
+    return callKernelAction({
+      action: 'core.printer.retryFailed',
+      payload: {
+        branch_id: params.branchId,
+        ...(params.jobId ? { job_id: params.jobId } : {}),
+      },
+      deviceId: params.deviceId,
+    });
+  }
+  const json = (await res.json()) as {
+    ok: boolean;
+    error?: string;
+    retried_count?: number;
+    retried_job_ids?: string[];
+    result?: { retried_count: number; retried_job_ids: string[] };
+  };
+  if (!res.ok || !json.ok) {
+    throw new Error(json.error ?? `HTTP ${res.status}`);
+  }
+  return json.result ?? {
+    retried_count: json.retried_count ?? 0,
+    retried_job_ids: json.retried_job_ids ?? [],
+  };
+}
+
+export async function fetchSyncStatusApi(
+  branchId: string,
+  deviceId: string,
+): Promise<CloudSyncStatusDto> {
+  const res = await fetch(`/api/sync/status?branch_id=${encodeURIComponent(branchId)}`, {
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+  });
+  if (res.status === 404) {
+    return callKernelAction<CloudSyncStatusDto>({
+      action: 'pulse.sync.status',
+      payload: { branch_id: branchId },
+      deviceId,
+    });
+  }
+  const json = (await res.json()) as {
+    ok: boolean;
+    error?: string;
+    status?: CloudSyncStatusDto;
+  } & Partial<CloudSyncStatusDto>;
+  if (!res.ok || !json.ok) {
+    throw new Error(json.error ?? `HTTP ${res.status}`);
+  }
+  return (json.status ?? json) as CloudSyncStatusDto;
+}
+
+export async function triggerSyncNowApi(
+  branchId: string,
+  deviceId: string,
+): Promise<CloudSyncStatusDto & { triggered?: boolean; requeued_failed_count?: number }> {
+  const res = await fetch('/api/sync/trigger', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ branch_id: branchId, requeue_failed: true }),
+  });
+  if (res.status === 404) {
+    return callKernelAction<
+      CloudSyncStatusDto & { triggered?: boolean; requeued_failed_count?: number }
+    >({
+      action: 'pulse.sync.triggerNow',
+      payload: { branch_id: branchId, requeue_failed: true },
+      deviceId,
+    });
+  }
+  const json = (await res.json()) as {
+    ok: boolean;
+    error?: string;
+    status?: CloudSyncStatusDto & { triggered?: boolean; requeued_failed_count?: number };
+  } & Partial<CloudSyncStatusDto & { triggered?: boolean; requeued_failed_count?: number }>;
+  if (!res.ok || !json.ok) {
+    throw new Error(json.error ?? `HTTP ${res.status}`);
+  }
+  return (json.status ?? json) as CloudSyncStatusDto & {
+    triggered?: boolean;
+    requeued_failed_count?: number;
+  };
+}
+
+export type PilotChatEngineId = 'opencode' | 'agy' | 'ollama';
+
+export interface PilotChatModelDto {
+  id: string;
+  name: string;
+  providerId: string;
+  isDefault?: boolean;
+}
+
+export async function fetchPilotChatModelsApi(
+  engineId: PilotChatEngineId,
+): Promise<{
+  models: PilotChatModelDto[];
+  antigravityTempCache?: AntigravityTempCacheReportDto;
+}> {
+  const res = await apiGet<{
+    ok: boolean;
+    engines?: Array<{ engine_id: string; models: PilotChatModelDto[] }>;
+    models?: PilotChatModelDto[];
+    antigravity_temp_cache?: AntigravityTempCacheReportDto;
+  }>(`/api/nexpilot/chat/models?engine=${encodeURIComponent(engineId)}`);
+  const engineEntry = res.engines?.find((e) => e.engine_id === engineId);
+  const filteredModels =
+    engineEntry?.models ??
+    (res.models ?? []).filter((m) => m.providerId === engineId);
+  return {
+    models: filteredModels,
+    antigravityTempCache: res.antigravity_temp_cache,
+  };
+}
+
+export async function listPilotChatSessionsApi(
+  branchId: string,
+  deviceId: string,
+): Promise<PilotChatSession[]> {
+  const res = await callKernelAction<{ branch_id: string; sessions: PilotChatSession[] }>({
+    action: 'nexpilot.chat.listSessions',
+    payload: { branch_id: branchId },
+    deviceId,
+  });
+  return res.sessions ?? [];
+}
+
+export async function getPilotChatSessionApi(
+  branchId: string,
+  sessionId: string,
+  deviceId: string,
+): Promise<PilotChatSession | null> {
+  const res = await callKernelAction<{ branch_id: string; session: PilotChatSession | null }>({
+    action: 'nexpilot.chat.getSession',
+    payload: { branch_id: branchId, session_id: sessionId },
+    deviceId,
+  });
+  return res.session ?? null;
+}
+
+export async function deletePilotChatSessionApi(
+  branchId: string,
+  sessionId: string,
+  deviceId: string,
+): Promise<boolean> {
+  const res = await callKernelAction<{ deleted: boolean }>({
+    action: 'nexpilot.chat.deleteSession',
+    payload: { branch_id: branchId, session_id: sessionId },
+    deviceId,
+  });
+  return Boolean(res.deleted);
+}
+
+export async function listQuickPromptsApi(
+  deviceId: string,
+  includeHidden = false,
+): Promise<PilotQuickPrompt[]> {
+  const qs = includeHidden ? '?include_hidden=1' : '';
+  const res = await fetch(`/api/nexpilot/quick-prompts${qs}`, {
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+  });
+  if (res.status === 404) {
+    const fallback = await callKernelAction<{ prompts: PilotQuickPrompt[] }>({
+      action: 'nexpilot.quickPrompt.list',
+      payload: { include_hidden: includeHidden },
+      deviceId,
+    });
+    return fallback.prompts ?? [];
+  }
+  const json = (await res.json()) as {
+    ok: boolean;
+    error?: string;
+    prompts?: PilotQuickPrompt[];
+  };
+  if (!res.ok || !json.ok) {
+    throw new Error(json.error ?? `HTTP ${res.status}`);
+  }
+  return json.prompts ?? [];
+}
+
+export async function upsertQuickPromptApi(
+  input: {
+    id?: string;
+    title_ar: string;
+    title_en?: string;
+    prompt_text: string;
+    category?: QuickPromptCategory;
+    is_hidden?: boolean;
+    order?: number;
+  },
+  deviceId: string,
+): Promise<PilotQuickPrompt> {
+  const res = await fetch('/api/nexpilot/quick-prompts', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (res.status === 404) {
+    return callKernelAction<PilotQuickPrompt>({
+      action: 'nexpilot.quickPrompt.upsert',
+      payload: input,
+      deviceId,
+    });
+  }
+  const json = (await res.json()) as {
+    ok: boolean;
+    error?: string;
+    prompt?: PilotQuickPrompt;
+  };
+  if (!res.ok || !json.ok) {
+    throw new Error(json.error ?? `HTTP ${res.status}`);
+  }
+  return (json.prompt ?? json) as PilotQuickPrompt;
+}
+
+export async function deleteQuickPromptApi(id: string, deviceId: string): Promise<boolean> {
+  const res = await fetch(`/api/nexpilot/quick-prompts/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  if (res.status === 404) {
+    const fallback = await callKernelAction<{ deleted: boolean }>({
+      action: 'nexpilot.quickPrompt.delete',
+      payload: { id },
+      deviceId,
+    });
+    return Boolean(fallback.deleted);
+  }
+  const json = (await res.json()) as { ok: boolean; error?: string; deleted?: boolean };
+  if (!res.ok || !json.ok) {
+    throw new Error(json.error ?? `HTTP ${res.status}`);
+  }
+  return json.deleted ?? true;
+}
+
+export interface PilotStreamEvent {
+  type: 'delta' | 'proposal' | 'done' | 'error' | 'session';
+  text?: string;
+  error?: string;
+  session_id?: string;
+  offline_engine?: boolean;
+  proposal?: ProposalRecord;
+}
+
+export async function streamPilotChatTurnApi(params: {
+  branchId: string;
+  sessionId?: string;
+  engineId: PilotChatEngineId;
+  model?: string;
+  prompt: string;
+  history?: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>;
+  signal?: AbortSignal;
+  onEvent: (event: PilotStreamEvent) => void;
+}): Promise<void> {
+  const res = await fetch('/api/nexpilot/chat/stream', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream, application/json',
+    },
+    body: JSON.stringify({
+      branch_id: params.branchId,
+      session_id: params.sessionId,
+      engine_id: params.engineId,
+      model: params.model,
+      prompt: params.prompt,
+      history: params.history,
+    }),
+    signal: params.signal,
+  });
+
+  if (!res.ok) {
+    const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errJson.error ?? `HTTP ${res.status}`);
+  }
+
+  const contentType = res.headers.get('content-type') ?? '';
+  if (!contentType.includes('text/event-stream') || !res.body) {
+    const json = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      assistant_text?: string;
+      offline_engine?: boolean;
+      session_id?: string;
+      proposals?: ProposalRecord[];
+    };
+    if (json.session_id) {
+      params.onEvent({ type: 'session', session_id: json.session_id });
+    }
+    if (json.assistant_text) {
+      params.onEvent({ type: 'delta', text: json.assistant_text });
+    }
+    if (Array.isArray(json.proposals)) {
+      for (const prop of json.proposals) {
+        params.onEvent({ type: 'proposal', proposal: prop });
+      }
+    }
+    if (json.error) {
+      params.onEvent({
+        type: 'error',
+        error: json.error,
+        offline_engine: json.offline_engine,
+        text: json.assistant_text,
+      });
+    }
+    params.onEvent({ type: 'done', session_id: json.session_id });
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let currentEventName = '';
+
+  const dispatchFrame = (eventName: string, dataRaw: string): void => {
+    const trimmed = dataRaw.trim();
+    if (!trimmed) return;
+    if (trimmed === '[DONE]') {
+      params.onEvent({ type: 'done' });
+      return;
+    }
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      const kind =
+        typeof parsed['type'] === 'string'
+          ? parsed['type']
+          : eventName || 'delta';
+      if (kind === 'session' || typeof parsed['session_id'] === 'string') {
+        if (typeof parsed['session_id'] === 'string') {
+          params.onEvent({ type: 'session', session_id: parsed['session_id'] });
+        }
+        if (kind === 'session') return;
+      }
+      if (kind === 'delta') {
+        params.onEvent({
+          type: 'delta',
+          text: typeof parsed['text'] === 'string' ? parsed['text'] : '',
+        });
+      } else if (kind === 'proposal') {
+        let prop: ProposalRecord | undefined;
+        if (typeof parsed['proposal'] === 'object' && parsed['proposal'] !== null) {
+          prop = parsed['proposal'] as ProposalRecord;
+        } else if (typeof parsed['text'] === 'string') {
+          try {
+            prop = JSON.parse(parsed['text']) as ProposalRecord;
+          } catch {
+            prop = undefined;
+          }
+        }
+        if (prop) {
+          params.onEvent({ type: 'proposal', proposal: prop });
+        }
+      } else if (kind === 'error') {
+        params.onEvent({
+          type: 'error',
+          error: typeof parsed['error'] === 'string' ? parsed['error'] : 'ENGINE_ERROR',
+          text: typeof parsed['text'] === 'string' ? parsed['text'] : undefined,
+          offline_engine:
+            parsed['offline_engine'] === true ||
+            (typeof parsed['error'] === 'string' && parsed['error'].startsWith('ENGINE_OFFLINE')),
+        });
+      } else if (kind === 'done') {
+        params.onEvent({
+          type: 'done',
+          session_id: typeof parsed['session_id'] === 'string' ? parsed['session_id'] : undefined,
+          offline_engine: parsed['offline_engine'] === true,
+          error: typeof parsed['error'] === 'string' ? parsed['error'] : undefined,
+        });
+      }
+    } catch {
+      params.onEvent({ type: 'delta', text: trimmed });
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? '';
+    let dataLines: string[] = [];
+
+    for (const line of lines) {
+      if (line === '') {
+        if (dataLines.length > 0) {
+          dispatchFrame(currentEventName, dataLines.join('\n'));
+          dataLines = [];
+          currentEventName = '';
+        }
+      } else if (line.startsWith('event:')) {
+        currentEventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+  }
+  if (buffer.trim().startsWith('data:')) {
+    dispatchFrame(currentEventName, buffer.trim().slice(5).trimStart());
+  }
 }

@@ -2,13 +2,48 @@ import crypto from 'node:crypto';
 import { executeRegisteredAction } from '@nexcore/core';
 import type { StockTransferRecord } from '@nexcore/inventory';
 import type { RuntimePluginDefinition } from '@nexcore/plugin-harness';
-import type { PluginRouteRegistry } from './route-context.js';
+import type { BootstrapEnrichContext, PluginRouteRegistry } from './route-context.js';
 
 export const nexstockServerPlugin: RuntimePluginDefinition = {
   id: 'nexcore.plugin.nexstock',
   inject: ['http.routes'],
   setup(ctx) {
     const routes = ctx.get<PluginRouteRegistry>('http.routes');
+
+    const unregBootstrap = ctx.on<[BootstrapEnrichContext]>('bootstrap.enrich', (enrichCtx) => {
+      const enabled = enrichCtx.harness.isPluginEnabled(
+        enrichCtx.db,
+        enrichCtx.branchId,
+        'nexcore.plugin.nexstock',
+      );
+      if (!enabled) {
+        enrichCtx.payload['suppliers'] = [];
+        enrichCtx.payload['transfers'] = [];
+        return;
+      }
+      const supRes = executeRegisteredAction(
+        'inventory.supplier.list',
+        {},
+        { db: enrichCtx.db, actorType: 'system', branchId: enrichCtx.branchId },
+      ).data as { suppliers: unknown[] };
+      enrichCtx.payload['suppliers'] = supRes.suppliers ?? [];
+
+      const roleCode = enrichCtx.session?.roleCode ?? 'owner';
+      const canBackOffice =
+        roleCode === 'owner' || roleCode === 'manager' || roleCode === 'accountant';
+      if (!canBackOffice) {
+        enrichCtx.payload['transfers'] = [];
+        return;
+      }
+      const transferInput = roleCode === 'owner' ? {} : { branch_id: enrichCtx.branchId };
+      const transfersRes = executeRegisteredAction(
+        'inventory.transfer.list',
+        transferInput,
+        { db: enrichCtx.db, actorType: 'system', branchId: enrichCtx.branchId },
+      ).data as { transfers: StockTransferRecord[] };
+      enrichCtx.payload['transfers'] = transfersRes.transfers ?? [];
+    });
+    ctx.effect(unregBootstrap);
 
     const unreg = routes.register({
       pluginId: 'nexcore.plugin.nexstock',

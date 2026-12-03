@@ -5,6 +5,7 @@ import {
   executeRegisteredAction,
   extractConfirmedEntityId,
   prepareProposalPayloadWithStableId,
+  resolveBranchDeviceId,
 } from '@nexcore/core';
 import type { DryRunProposalRecord, DryRunProposalStatus } from './types.js';
 
@@ -97,19 +98,6 @@ function loadProposalOrThrow(
   };
 }
 
-function resolveDeviceIdForBranch(db: DatabaseSync, branchId: string): string | null {
-  const branchDevice = db
-    .prepare('SELECT id FROM devices WHERE branch_id = ? AND is_active = 1 ORDER BY rowid ASC LIMIT 1')
-    .get(branchId) as unknown as { id: string } | undefined;
-  if (branchDevice) {
-    return branchDevice.id;
-  }
-  const anyDevice = db
-    .prepare('SELECT id FROM devices WHERE is_active = 1 ORDER BY rowid ASC LIMIT 1')
-    .get() as unknown as { id: string } | undefined;
-  return anyDevice?.id ?? null;
-}
-
 interface ProposalCreateActionInput {
   branch_id: string;
   record: DryRunProposalRecord;
@@ -163,11 +151,19 @@ export const nexpilotProposalCreateAction = defineAction<
   },
   handler(ctx, input) {
     const targetAction = input.record.action_name.trim();
-    if (DEVELOPER_GATED_ACTIONS.has(targetAction)) {
-      throw new Error(
-        'DEVELOPER_PIN_REQUIRED: plugin and module entitlement changes cannot be proposed or executed via Owner PIN proposals',
-      );
+    let callerRole: string | null = null;
+    if (ctx.actorType === 'user' && ctx.actorId) {
+      const row = ctx.db
+        .prepare(
+          `SELECT r.code AS role_code
+           FROM users u
+           JOIN roles r ON r.id = u.role_id
+           WHERE u.id = ? AND u.is_active = 1`,
+        )
+        .get(ctx.actorId) as { role_code: string } | undefined;
+      callerRole = row?.role_code ?? 'unknown';
     }
+    assertProposalActionAllowed(ctx.db, targetAction, callerRole, 'propose');
     if (input.record.dry_run_preview === undefined) {
       throw new Error('DRY_RUN_REQUIRED: proposal record must contain dry_run_preview');
     }
@@ -288,7 +284,7 @@ export function createDryRunProposal(
   const executionIdemKey = input.executionIdempotencyKey ?? `nexpilot_exec_${proposalId}`;
 
   const previewActorType = input.actorId ? (input.actorType ?? 'user') : (input.actorType ?? 'system');
-  const resolvedDeviceId = input.deviceId ?? resolveDeviceIdForBranch(db, input.branchId);
+  const resolvedDeviceId = input.deviceId ?? (resolveBranchDeviceId(db, input.branchId, '') || null);
   const prepared = prepareProposalPayloadWithStableId(input.actionName, input.payload);
 
   // Run dry-run validation & preview inside defineAction (automatic ROLLBACK — zero DB mutations)
@@ -484,7 +480,7 @@ export function rejectProposal(
     );
   }
 
-  const resolvedDeviceId = input.deviceId ?? resolveDeviceIdForBranch(db, branchId);
+  const resolvedDeviceId = input.deviceId ?? (resolveBranchDeviceId(db, branchId, '') || null);
   const res = executeRegisteredAction(
     'nexpilot.proposal.reject',
     {

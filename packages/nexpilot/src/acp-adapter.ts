@@ -1,0 +1,566 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type {
+  NexPilotAuthCheck,
+  NexPilotModelDescriptor,
+  NexPilotProviderAdapter,
+  NexPilotProviderDetection,
+  NexPilotProviderKind,
+  NexPilotTurnRequest,
+  NexPilotTurnResult,
+} from './provider-adapter.js';
+import {
+  LOCAL_AGENT_DESCRIPTORS,
+  LocalAgentScanner,
+  hasUnsafeWindowsShimArg,
+  resolveNpmCmdShimToNodeScript,
+  sanitizeSubprocessEnv,
+  type AgentDescriptor,
+} from './local-agent-scanner.js';
+
+export type AcpAgentId = 'opencode' | 'agy';
+
+export interface AcpSpawnProcess {
+  stdout: NodeJS.ReadableStream | null;
+  stderr: NodeJS.ReadableStream | null;
+  stdin: NodeJS.WritableStream | null;
+  killed: boolean;
+  kill(signal?: NodeJS.Signals | number): boolean;
+  on(event: 'error', listener: (err: Error) => void): this;
+  on(event: 'close', listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
+}
+
+export interface AcpSpawnOptions {
+  env: Record<string, string>;
+  shell: false;
+  windowsHide: true;
+  stdio: ['pipe', 'pipe', 'pipe'];
+}
+
+export type AcpSpawnFn = (
+  command: string,
+  args: readonly string[],
+  options: AcpSpawnOptions,
+) => AcpSpawnProcess;
+
+export interface AcpCliProviderAdapterOptions {
+  agentId: AcpAgentId;
+  scanner?: LocalAgentScanner;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  pathExists?: (targetPath: string) => boolean;
+  spawnFn?: AcpSpawnFn;
+  defaultTimeoutMs?: number;
+  models?: readonly NexPilotModelDescriptor[];
+}
+
+export interface AntigravityWindowsTempCacheReport {
+  exists: boolean;
+  matched_dirs: string[];
+  file_count: number;
+  total_bytes: number;
+  needs_cleanup_hint: boolean;
+}
+
+const DEFAULT_ACP_MODELS: Record<AcpAgentId, readonly NexPilotModelDescriptor[]> = {
+  opencode: [
+    {
+      id: 'opencode/default',
+      name: 'OpenCode Default',
+      providerId: 'opencode',
+      isDefault: true,
+    },
+    {
+      id: 'anthropic/claude-sonnet-4-5',
+      name: 'Claude Sonnet 4.5 (OpenCode)',
+      providerId: 'opencode',
+    },
+    {
+      id: 'openai/gpt-5',
+      name: 'GPT-5 (OpenCode)',
+      providerId: 'opencode',
+    },
+  ],
+  agy: [
+    {
+      id: 'gemini-2.5-pro',
+      name: 'Gemini 2.5 Pro (Antigravity)',
+      providerId: 'agy',
+      isDefault: true,
+    },
+    {
+      id: 'gemini-2.5-flash',
+      name: 'Gemini 2.5 Flash (Antigravity)',
+      providerId: 'agy',
+    },
+    {
+      id: 'claude-sonnet-4-5',
+      name: 'Claude Sonnet 4.5 (Antigravity)',
+      providerId: 'agy',
+    },
+  ],
+};
+
+const MAX_STDERR_BYTES = 64 * 1024;
+const MAX_TEMP_WALK_DEPTH = 16;
+const TEMP_CACHE_DIR_RE = /^(_MEI|agy-?acp)/i;
+
+function defaultSpawn(
+  command: string,
+  args: readonly string[],
+  options: AcpSpawnOptions,
+): AcpSpawnProcess {
+  return spawn(command, [...args], {
+    env: options.env,
+    shell: false,
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+}
+
+function getAcpDescriptor(agentId: AcpAgentId): AgentDescriptor {
+  const found = LOCAL_AGENT_DESCRIPTORS.find((desc) => desc.id === agentId);
+  if (!found) {
+    throw new Error(`Unsupported ACP agent: ${agentId}`);
+  }
+  return found;
+}
+
+function validateModelArg(model: string | undefined): string | undefined {
+  if (!model) {
+    return undefined;
+  }
+  const trimmed = model.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (trimmed.length > 128 || /\s/.test(trimmed) || hasUnsafeWindowsShimArg(trimmed)) {
+    throw new Error('INVALID_ACP_MODEL: model identifier contains unsafe characters');
+  }
+  return trimmed;
+}
+
+/**
+ * Clean-room Apache-2.0 (`OpenMausBot`-inspired) + MIT (`t3code`-inspired) ACP CLI adapter
+ * for `opencode` and `agy` (`Antigravity`). Uses `shell: false`, sanitized env, stdin prompt
+ * delivery, streaming stdout chunks, and deterministic timeout/abort termination.
+ */
+export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
+  public readonly id: AcpAgentId;
+  public readonly displayName: string;
+  public readonly displayNameAr: string;
+  public readonly kind: NexPilotProviderKind;
+  private readonly descriptor: AgentDescriptor;
+  private readonly scanner: LocalAgentScanner;
+  private readonly platform: NodeJS.Platform;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly pathExists: (targetPath: string) => boolean;
+  private readonly spawnFn: AcpSpawnFn;
+  private readonly defaultTimeoutMs: number;
+  private readonly customModels?: readonly NexPilotModelDescriptor[];
+
+  public constructor(
+    agentId: AcpAgentId,
+    options?: Omit<AcpCliProviderAdapterOptions, 'agentId'>,
+  );
+  public constructor(options: AcpCliProviderAdapterOptions);
+  public constructor(
+    agentIdOrOptions: AcpAgentId | AcpCliProviderAdapterOptions,
+    maybeOptions?: Omit<AcpCliProviderAdapterOptions, 'agentId'>,
+  ) {
+    const resolvedOptions: AcpCliProviderAdapterOptions =
+      typeof agentIdOrOptions === 'string'
+        ? { agentId: agentIdOrOptions, ...maybeOptions }
+        : agentIdOrOptions;
+
+    this.id = resolvedOptions.agentId;
+    this.descriptor = getAcpDescriptor(this.id);
+    this.displayName = this.descriptor.displayName;
+    this.displayNameAr = this.descriptor.displayNameAr;
+    this.kind = this.descriptor.kind;
+    this.platform = resolvedOptions.platform ?? process.platform;
+    this.env = resolvedOptions.env ?? process.env;
+    this.pathExists = resolvedOptions.pathExists ?? ((target) => fs.existsSync(target));
+    this.scanner =
+      resolvedOptions.scanner ??
+      new LocalAgentScanner({
+        platform: this.platform,
+        env: this.env,
+        pathExists: this.pathExists,
+      });
+    this.spawnFn = resolvedOptions.spawnFn ?? defaultSpawn;
+    this.defaultTimeoutMs = resolvedOptions.defaultTimeoutMs ?? 30_000;
+    this.customModels = resolvedOptions.models;
+  }
+
+  public detect(): NexPilotProviderDetection {
+    const info = this.scanner.scanAgent(this.descriptor, { probeVersion: false });
+    return {
+      installed: info.installed,
+      executablePath: info.executablePath,
+      version: info.version,
+      configPaths: info.configPaths,
+    };
+  }
+
+  public checkAuthStatus(): NexPilotAuthCheck {
+    const info = this.scanner.scanAgent(this.descriptor, { probeVersion: false });
+    return {
+      status: info.status,
+      details: info.authDetails,
+      detailsAr: info.authDetailsAr,
+      configExists: info.configPaths.some((p) => this.pathExists(p)),
+    };
+  }
+
+  public listModels(): NexPilotModelDescriptor[] {
+    const models = this.customModels ?? DEFAULT_ACP_MODELS[this.id];
+    return models.map((m) => ({ ...m }));
+  }
+
+  public runTurn(request: NexPilotTurnRequest): Promise<NexPilotTurnResult> {
+    return this.streamTurn(request);
+  }
+
+  public async streamTurn(
+    request: NexPilotTurnRequest & {
+      model?: string;
+      onDelta?: (chunk: string) => void;
+    },
+  ): Promise<NexPilotTurnResult> {
+    const start = Date.now();
+    if (request.signal?.aborted) {
+      return {
+        ok: false,
+        outputText: '',
+        providerId: this.id,
+        error: 'ABORTED: request was cancelled before launch',
+        latencyMs: 0,
+      };
+    }
+
+    const scan = this.scanner.scanAgent(this.descriptor, { probeVersion: false });
+    if (!scan.installed || !scan.executablePath) {
+      return {
+        ok: false,
+        outputText: '',
+        providerId: this.id,
+        error: `AGENT_NOT_INSTALLED: ${this.id}`,
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    let safeModel: string | undefined;
+    try {
+      safeModel = validateModelArg(request.model);
+    } catch (err) {
+      return {
+        ok: false,
+        outputText: '',
+        providerId: this.id,
+        error: err instanceof Error ? err.message : String(err),
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    const cliArgs = safeModel ? ['-p', '--model', safeModel] : ['-p'];
+    const sanitizedEnv = sanitizeSubprocessEnv(this.env, this.descriptor.authEnvKeys);
+    const launchSpec = this.resolveLaunchCommand(scan.executablePath, cliArgs, sanitizedEnv);
+    if (!launchSpec.ok) {
+      return {
+        ok: false,
+        outputText: '',
+        providerId: this.id,
+        error: launchSpec.error,
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    const stdinText = request.systemPrompt?.trim()
+      ? `${request.systemPrompt.trim()}\n\n${request.prompt}`
+      : request.prompt;
+    const timeoutMs = Math.max(100, request.timeoutMs ?? this.defaultTimeoutMs);
+
+    return await new Promise<NexPilotTurnResult>((resolvePromise) => {
+      let settled = false;
+      let timedOut = false;
+      let aborted = false;
+      let spawnErrorMessage: string | undefined;
+      let stdoutText = '';
+      let stderrText = '';
+      let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+      let forceKillTimer: ReturnType<typeof setTimeout> | null = null;
+      let child: AcpSpawnProcess;
+
+      try {
+        child = this.spawnFn(launchSpec.command, launchSpec.args, {
+          env: sanitizedEnv,
+          shell: false,
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+      } catch (err) {
+        resolvePromise({
+          ok: false,
+          outputText: '',
+          providerId: this.id,
+          error: err instanceof Error ? err.message : String(err),
+          latencyMs: Date.now() - start,
+        });
+        return;
+      }
+
+      const cleanup = (): void => {
+        if (timeoutTimer) {
+          clearTimeout(timeoutTimer);
+          timeoutTimer = null;
+        }
+        if (forceKillTimer) {
+          clearTimeout(forceKillTimer);
+          forceKillTimer = null;
+        }
+        if (request.signal) {
+          request.signal.removeEventListener('abort', onAbort);
+        }
+      };
+
+      const terminateChild = (): void => {
+        if (settled || child.killed) {
+          return;
+        }
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // Child may already be closed
+        }
+        forceKillTimer = setTimeout(() => {
+          try {
+            if (!settled && !child.killed) {
+              child.kill('SIGKILL');
+            }
+          } catch {
+            // Child already closed
+          }
+        }, 1000);
+        forceKillTimer.unref?.();
+      };
+
+      const onAbort = (): void => {
+        aborted = true;
+        terminateChild();
+      };
+
+      const finalize = (code: number | null): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        const ok = code === 0 && !timedOut && !aborted && !spawnErrorMessage;
+        let error: string | undefined;
+        if (!ok) {
+          if (timedOut) {
+            error = `TIMEOUT: ${this.id} exceeded ${timeoutMs}ms`;
+          } else if (aborted) {
+            error = `ABORTED: ${this.id} turn cancelled`;
+          } else if (spawnErrorMessage) {
+            error = spawnErrorMessage;
+          } else {
+            error = stderrText.trim() || `CLI execution failed with exit code ${code ?? 1}`;
+          }
+        }
+        resolvePromise({
+          ok,
+          outputText: stdoutText.trim(),
+          providerId: this.id,
+          error,
+          latencyMs: Date.now() - start,
+        });
+      };
+
+      if (request.signal) {
+        request.signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        terminateChild();
+      }, timeoutMs);
+      timeoutTimer.unref?.();
+
+      child.stdout?.on('data', (chunk: Buffer | string) => {
+        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+        if (!text) {
+          return;
+        }
+        stdoutText += text;
+        request.onDelta?.(text);
+      });
+
+      child.stderr?.on('data', (chunk: Buffer | string) => {
+        if (stderrText.length >= MAX_STDERR_BYTES) {
+          return;
+        }
+        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+        stderrText += text.slice(0, MAX_STDERR_BYTES - stderrText.length);
+      });
+
+      child.on('error', (err) => {
+        spawnErrorMessage = err.message;
+        finalize(1);
+      });
+
+      child.on('close', (code) => {
+        finalize(code);
+      });
+
+      if (child.stdin) {
+        child.stdin.on('error', () => {
+          // Ignore EPIPE when child exits before reading stdin
+        });
+        child.stdin.end(stdinText, 'utf8');
+      }
+    });
+  }
+
+  private resolveLaunchCommand(
+    executablePath: string,
+    args: readonly string[],
+    sanitizedEnv: Record<string, string>,
+  ): { ok: true; command: string; args: readonly string[] } | { ok: false; error: string } {
+    const isWinShim = this.platform === 'win32' && /\.(cmd|bat)$/i.test(executablePath);
+    if (!isWinShim) {
+      return { ok: true, command: executablePath, args };
+    }
+
+    const resolvedShim = resolveNpmCmdShimToNodeScript(executablePath);
+    if (resolvedShim) {
+      return {
+        ok: true,
+        command: resolvedShim.nodeExe,
+        args: [resolvedShim.scriptPath, ...args],
+      };
+    }
+
+    if (hasUnsafeWindowsShimArg(executablePath) || args.some((a) => hasUnsafeWindowsShimArg(a))) {
+      return {
+        ok: false,
+        error: 'UNSAFE_WINDOWS_SHIM_ARGUMENT: shell metacharacters rejected for .cmd/.bat shim',
+      };
+    }
+
+    const comSpec = sanitizedEnv['ComSpec'] ?? this.env['ComSpec'] ?? 'cmd.exe';
+    return {
+      ok: true,
+      command: comSpec,
+      args: ['/d', '/s', '/c', executablePath, ...args],
+    };
+  }
+}
+
+function collectDirectoryStats(rootDir: string): { fileCount: number; totalBytes: number } {
+  let fileCount = 0;
+  let totalBytes = 0;
+  const stack: Array<{ dir: string; depth: number }> = [{ dir: rootDir, depth: 0 }];
+
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || current.depth > MAX_TEMP_WALK_DEPTH) {
+      continue;
+    }
+
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) {
+        continue;
+      }
+      const entryPath = path.join(current.dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push({ dir: entryPath, depth: current.depth + 1 });
+        continue;
+      }
+      if (entry.isFile()) {
+        fileCount += 1;
+        try {
+          const stat = fs.lstatSync(entryPath);
+          if (!stat.isSymbolicLink()) {
+            totalBytes += stat.size;
+          }
+        } catch {
+          // Ignore transient/locked temp file
+        }
+      }
+    }
+  }
+
+  return { fileCount, totalBytes };
+}
+
+/**
+ * Read-only Windows diagnostic inspecting PyInstaller / Antigravity temp unpack folders (`_MEI*`)
+ * without deleting or mutating any files.
+ */
+export function inspectAntigravityWindowsTempCache(
+  overrideTempDirs?: string[],
+): AntigravityWindowsTempCacheReport {
+  const rawDirs =
+    overrideTempDirs !== undefined
+      ? overrideTempDirs
+      : [process.env['TEMP'], process.env['TMP'], os.tmpdir()];
+
+  const candidateDirs = Array.from(
+    new Set(
+      rawDirs
+        .filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+        .map((d) => path.resolve(d.trim())),
+    ),
+  );
+
+  const matchedDirs: string[] = [];
+  let fileCount = 0;
+  let totalBytes = 0;
+
+  for (const tempDir of candidateDirs) {
+    try {
+      if (!fs.existsSync(tempDir)) {
+        continue;
+      }
+      const rootStat = fs.lstatSync(tempDir);
+      if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+        continue;
+      }
+      const entries = fs.readdirSync(tempDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.isSymbolicLink()) {
+          continue;
+        }
+        if (!TEMP_CACHE_DIR_RE.test(entry.name)) {
+          continue;
+        }
+        const matchedPath = path.join(tempDir, entry.name);
+        matchedDirs.push(matchedPath);
+        const stats = collectDirectoryStats(matchedPath);
+        fileCount += stats.fileCount;
+        totalBytes += stats.totalBytes;
+      }
+    } catch {
+      // Never fail diagnostic scan on inaccessible temp folder
+    }
+  }
+
+  return {
+    exists: matchedDirs.length > 0,
+    matched_dirs: matchedDirs,
+    file_count: fileCount,
+    total_bytes: totalBytes,
+    needs_cleanup_hint: matchedDirs.length > 0,
+  };
+}

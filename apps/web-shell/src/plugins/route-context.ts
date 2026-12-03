@@ -1,9 +1,19 @@
 import type http from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
-import { executeRegisteredAction } from '@nexcore/core';
+import {
+  ThermalPrintWorker,
+  createPrintTransportForConfig,
+  executeRegisteredAction,
+  resolveBranchIdFromPayload,
+  resolveHardwarePrintConfig,
+  type PrintHardwareConfig,
+  type PrintTransport,
+  type ThermalPrintRunResult,
+} from '@nexcore/core';
 import type {
   AgentAutoConnector,
   LocalAgentScanner,
+  NexPilotChatOrchestrator,
   NexPilotPluginCreator,
   NexPilotProviderRegistry,
   NexPilotReportCreator,
@@ -12,9 +22,14 @@ import type {
   NexCorePluginHarness,
   NexCorePluginManager,
   NexCorePluginRuntime,
+  OfflineEd25519LicenseProvider,
   PluginEntitlementProvider,
 } from '@nexcore/plugin-harness';
-import type { CloudSyncEngine, InMemoryCloudSyncTransport } from '@nexcore/sync-engine';
+import type {
+  CloudSyncEngine,
+  CloudSyncTransport,
+  SupabaseResolvedConfig,
+} from '@nexcore/sync-engine';
 import type { InMemorySessionStore } from '../session-store.js';
 
 export interface WebShellSessionInfo {
@@ -26,18 +41,80 @@ export interface WebShellSessionInfo {
 export interface PrintTransportProvider {
   readonly transportId: string;
   getBranchPrintConfig(db: DatabaseSync, branchId: string): unknown;
+  getHardwareConfig(db: DatabaseSync, branchId: string): PrintHardwareConfig;
+  createTransport(config: PrintHardwareConfig): PrintTransport;
+  dispatchQueuedJobs(db: DatabaseSync, branchId: string): Promise<ThermalPrintRunResult>;
+}
+
+export function resolvePrintConfig(db: DatabaseSync, branchId: string): Record<string, unknown> {
+  const templateData = executeRegisteredAction(
+    'core.printTemplate.list',
+    { branch_id: branchId },
+    { db, actorType: 'system' },
+  ).data as Record<string, unknown>;
+  const hardwareConfig = executeRegisteredAction(
+    'core.printer.getHardwareConfig',
+    { branch_id: branchId },
+    { db, actorType: 'system' },
+  ).data as PrintHardwareConfig;
+  return {
+    ...templateData,
+    hardware: hardwareConfig,
+  };
 }
 
 export class LocalPrintTransportProvider implements PrintTransportProvider {
-  public readonly transportId = 'local_html_thermal_config';
+  public readonly transportId = 'local_thermal_print_transport';
 
-  public getBranchPrintConfig(db: DatabaseSync, branchId: string): unknown {
-    return executeRegisteredAction(
-      'core.printTemplate.list',
-      { branch_id: branchId },
-      { db, actorType: 'system' },
-    ).data;
+  public getBranchPrintConfig(db: DatabaseSync, branchId: string): Record<string, unknown> {
+    return resolvePrintConfig(db, branchId);
   }
+
+  public getHardwareConfig(db: DatabaseSync, branchId: string): PrintHardwareConfig {
+    return resolveHardwarePrintConfig(db, branchId);
+  }
+
+  public createTransport(config: PrintHardwareConfig): PrintTransport {
+    return createPrintTransportForConfig(config);
+  }
+
+  public async dispatchQueuedJobs(
+    db: DatabaseSync,
+    branchId: string,
+  ): Promise<ThermalPrintRunResult> {
+    const config = this.getHardwareConfig(db, branchId);
+    const transport = this.createTransport(config);
+    const worker = new ThermalPrintWorker({
+      db,
+      transport,
+      maxAttempts: 1,
+      paperWidth: config.paper_width,
+      openCashDrawer: config.open_cash_drawer,
+    });
+    return worker.tick();
+  }
+}
+
+export interface BootstrapEnrichContext {
+  db: DatabaseSync;
+  branchId: string;
+  session?: WebShellSessionInfo | { roleCode: string; branchId: string | null; userId?: string };
+  harness: NexCorePluginHarness;
+  runtime: NexCorePluginRuntime;
+  payload: Record<string, unknown>;
+}
+
+export interface HttpPreauthContext {
+  req: http.IncomingMessage;
+  res: http.ServerResponse;
+  method: string;
+  pathname: string;
+  db: DatabaseSync;
+  defaultBranchId: string;
+  harness: NexCorePluginHarness;
+  ownerPwaDir: string;
+  sendJson: (res: http.ServerResponse, statusCode: number, body: unknown) => void;
+  sendStaticFile: (res: http.ServerResponse, filePath: string) => void;
 }
 
 export interface OrderCompletedHookEvent {
@@ -77,6 +154,7 @@ export interface WebShellPluginRouteContext {
   harness: NexCorePluginHarness;
   pluginManager: NexCorePluginManager;
   runtime: NexCorePluginRuntime;
+  licenseProvider?: OfflineEd25519LicenseProvider;
   agentScanner: LocalAgentScanner;
   autoConnector: AgentAutoConnector;
   pluginCreator: NexPilotPluginCreator;
@@ -85,6 +163,10 @@ export interface WebShellPluginRouteContext {
   enforceDeveloperPin: boolean;
   allowLegacyTestBypass: boolean;
   getSyncEngine: () => CloudSyncEngine;
+  getSupabaseConfig: () => SupabaseResolvedConfig;
+  getLastSyncError: () => string | null;
+  setLastSyncError: (err: string | null) => void;
+  getChatOrchestrator: () => NexPilotChatOrchestrator;
   readJsonBody: (req: http.IncomingMessage) => Promise<Record<string, unknown>>;
   sendJson: (res: http.ServerResponse, statusCode: number, body: unknown) => void;
   requireRole: (roleCode: string, allowedRoles: readonly string[]) => void;
@@ -118,6 +200,19 @@ export class PluginDisabledHttpError extends Error {
   }
 }
 
+export class PluginLicenseHttpError extends Error {
+  public readonly statusCode = 403;
+  public readonly code: string;
+  public readonly pluginId: string;
+
+  public constructor(code: string, pluginId: string, message: string) {
+    super(message);
+    this.name = 'PluginLicenseHttpError';
+    this.code = code;
+    this.pluginId = pluginId;
+  }
+}
+
 export class PluginRouteRegistry {
   private readonly registrations: PluginRouteRegistration[] = [];
 
@@ -143,41 +238,9 @@ export class PluginRouteRegistry {
 
     if (ctx.method === 'POST' || ctx.method === 'PUT' || ctx.method === 'PATCH') {
       const body = await ctx.readJsonBody(ctx.req);
-      const readStr = (key: string): string | null => {
-        const val = body[key];
-        return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
-      };
-
-      const bodyBranch = readStr('branch_id');
-      if (bodyBranch) {
-        return ctx.resolveEffectiveBranchId(ctx.db, bodyBranch);
-      }
-
-      const warehouseId =
-        readStr('warehouse_id') ??
-        readStr('opening_warehouse_id') ??
-        readStr('from_warehouse_id');
-      if (warehouseId) {
-        const wh = ctx.db.prepare('SELECT branch_id FROM warehouses WHERE id = ?').get(warehouseId) as
-          | { branch_id: string }
-          | undefined;
-        if (wh?.branch_id) return wh.branch_id;
-      }
-
-      const purchaseId = readStr('purchase_invoice_id');
-      if (purchaseId) {
-        const inv = ctx.db
-          .prepare('SELECT branch_id FROM purchase_invoices WHERE id = ?')
-          .get(purchaseId) as { branch_id: string } | undefined;
-        if (inv?.branch_id) return inv.branch_id;
-      }
-
-      const proposalId = readStr('proposal_id');
-      if (proposalId) {
-        const prop = ctx.db
-          .prepare('SELECT branch_id FROM settings WHERE key = ?')
-          .get(`nexpilot_proposal:${proposalId}`) as { branch_id: string } | undefined;
-        if (prop?.branch_id) return prop.branch_id;
+      const resolvedBranch = resolveBranchIdFromPayload(ctx.db, body);
+      if (resolvedBranch) {
+        return ctx.resolveEffectiveBranchId(ctx.db, resolvedBranch);
       }
     }
 
@@ -202,6 +265,19 @@ export class PluginRouteRegistry {
         throw new PluginDisabledHttpError(reg.pluginId, targetBranchId);
       }
 
+      if (ctx.licenseProvider) {
+        const manifest = ctx.harness.getManifest(reg.pluginId);
+        const licenseCheck = ctx.licenseProvider.checkPluginEntitlement(reg.pluginId, manifest);
+        if (!licenseCheck.allowed) {
+          throw new PluginLicenseHttpError(
+            licenseCheck.errorCode ?? 'LICENSE_EXPIRED',
+            reg.pluginId,
+            licenseCheck.reason ??
+              `LICENSE_EXPIRED: commercial plugin '${reg.pluginId}' is locked`,
+          );
+        }
+      }
+
       await reg.handle(ctx);
       return true;
     }
@@ -212,7 +288,9 @@ export class PluginRouteRegistry {
 export interface WebShellRuntimeSeamProviders {
   sessionStore: InMemorySessionStore;
   pluginEntitlement: PluginEntitlementProvider;
-  cloudSyncTransport: InMemoryCloudSyncTransport;
+  cloudSyncTransport: CloudSyncTransport;
   printTransport: PrintTransportProvider;
   nexpilotProvider: NexPilotProviderRegistry;
+  licenseProvider?: OfflineEd25519LicenseProvider;
+  chatOrchestrator?: NexPilotChatOrchestrator;
 }

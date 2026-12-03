@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Boxes,
   CheckCircle2,
+  Copy,
   Hammer,
+  KeyRound,
   Lock,
   Power,
   Puzzle,
@@ -17,14 +19,16 @@ import {
 import type { CatalogPluginItem } from '@nexcore/plugin-harness';
 import { Badge, Button, Card, Modal, PageHeader } from '../components/UiPrimitives';
 import {
+  activateLicenseApi,
   apiPost,
+  fetchLicenseStatusApi,
   fetchPluginCatalog,
   restoreExternalPluginApi,
   uninstallExternalPluginApi,
 } from '../lib/api';
-import { translateErrorAr } from '../lib/format';
+import { formatDateShort, translateError } from '../lib/format';
 import { useI18n } from '../lib/i18n';
-import type { AuthUser, BootstrapData, NavRoute } from '../lib/types';
+import type { AuthUser, BootstrapData, LicenseStatusSnapshot, NavRoute } from '../lib/types';
 
 export function PluginsStorePage(props: {
   bootstrap: BootstrapData;
@@ -61,6 +65,16 @@ export function PluginsStorePage(props: {
     }));
   });
   const [loading, setLoading] = useState<boolean>(false);
+  const [licenseStatus, setLicenseStatus] = useState<LicenseStatusSnapshot | null>(
+    props.bootstrap.license_status ?? null,
+  );
+  const [licenseKeyInput, setLicenseKeyInput] = useState<string>('');
+  const [licenseBusy, setLicenseBusy] = useState<boolean>(false);
+
+  const activeDeviceId =
+    props.bootstrap.devices.find((d) => d.branch_id === props.bootstrap.active_branch_id)?.id ??
+    props.bootstrap.devices[0]?.id ??
+    'device_srv_br1';
 
   // Developer PIN Modal State
   const [pinModalOpen, setPinModalOpen] = useState<boolean>(false);
@@ -94,24 +108,58 @@ export function PluginsStorePage(props: {
     return ordered;
   };
 
-  const loadCatalog = async (): Promise<void> => {
+  const loadCatalog = useCallback(async (): Promise<void> => {
     setLoading(true);
     try {
-      const items = await fetchPluginCatalog(props.bootstrap.active_branch_id);
+      const [items, lic] = await Promise.all([
+        fetchPluginCatalog(props.bootstrap.active_branch_id),
+        fetchLicenseStatusApi(activeDeviceId).catch(() => null),
+      ]);
       setCatalog(items);
+      if (lic) {
+        setLicenseStatus(lic);
+      }
     } catch (err) {
       props.notify(
         'error',
-        `تعذر جلب كتالوج الإضافات: ${translateErrorAr(err instanceof Error ? err.message : String(err))}`,
+        translateError(err instanceof Error ? err.message : String(err), lang),
       );
     } finally {
       setLoading(false);
     }
-  };
+  }, [props.bootstrap.active_branch_id, activeDeviceId, lang, props]);
 
   useEffect(() => {
     void loadCatalog();
-  }, [props.bootstrap.active_branch_id]);
+  }, [loadCatalog]);
+
+  const handleCopyMachineId = async (): Promise<void> => {
+    const machineId = licenseStatus?.machine_id ?? '';
+    if (!machineId || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(machineId);
+      props.notify('success', tx('تم نسخ معرف الجهاز', 'Machine ID copied'));
+    } catch {
+      props.notify('info', machineId);
+    }
+  };
+
+  const handleActivateLicense = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!licenseKeyInput.trim()) return;
+    setLicenseBusy(true);
+    try {
+      const res = await activateLicenseApi(licenseKeyInput.trim());
+      setLicenseStatus(res.status);
+      setLicenseKeyInput('');
+      props.notify('success', tx('تم تفعيل الترخيص بنجاح', 'License activated'));
+      await props.onRefresh();
+    } catch (err) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setLicenseBusy(false);
+    }
+  };
 
   const installedPlugins = useMemo(
     () => catalog.filter((c) => c.is_installed && !c.is_removed),
@@ -134,7 +182,7 @@ export function PluginsStorePage(props: {
   const handleExecutePinAction = async (cascadeDependents = false): Promise<void> => {
     if (!pinActionTarget) return;
     if (!devPin.trim()) {
-      setActionError('أدخل رقم PIN المطور أولاً');
+      setActionError(tx('أدخل رقم PIN المطور أولاً', 'Enter Developer PIN first'));
       return;
     }
 
@@ -154,10 +202,10 @@ export function PluginsStorePage(props: {
         props.notify(
           'success',
           nextEnabled
-            ? `تم تفعيل ${pinActionTarget.plugin.brand_name}`
+            ? tx(`تم تفعيل ${pinActionTarget.plugin.brand_name}`, `Enabled ${pinActionTarget.plugin.brand_name}`)
             : cascadeDependents
-              ? `تم تعطيل ${pinActionTarget.plugin.brand_name} والتابعين لها`
-              : `تم تعطيل ${pinActionTarget.plugin.brand_name}`,
+              ? tx(`تم تعطيل ${pinActionTarget.plugin.brand_name} والتابعين لها`, `Disabled ${pinActionTarget.plugin.brand_name} and dependents`)
+              : tx(`تم تعطيل ${pinActionTarget.plugin.brand_name}`, `Disabled ${pinActionTarget.plugin.brand_name}`),
         );
       } else if (pinActionTarget.kind === 'uninstall') {
         await uninstallExternalPluginApi({
@@ -167,7 +215,10 @@ export function PluginsStorePage(props: {
         });
         props.notify(
           'success',
-          `تم إلغاء تثبيت إضافة ${pinActionTarget.plugin.brand_name} ونقلها إلى سلة التراجع (Undo)`,
+          tx(
+            `تم إلغاء تثبيت ${pinActionTarget.plugin.brand_name}`,
+            `Uninstalled ${pinActionTarget.plugin.brand_name}`,
+          ),
         );
       } else if (pinActionTarget.kind === 'restore') {
         await restoreExternalPluginApi({
@@ -175,14 +226,20 @@ export function PluginsStorePage(props: {
           developerPin: devPin.trim(),
           branchId: props.bootstrap.active_branch_id,
         });
-        props.notify('success', `تمت استعادة إضافة ${pinActionTarget.plugin.brand_name} بنجاح`);
+        props.notify(
+          'success',
+          tx(
+            `تمت استعادة ${pinActionTarget.plugin.brand_name}`,
+            `Restored ${pinActionTarget.plugin.brand_name}`,
+          ),
+        );
       }
 
       setPinModalOpen(false);
       await loadCatalog();
       await props.onRefresh();
     } catch (err) {
-      setActionError(translateErrorAr(err instanceof Error ? err.message : String(err)));
+      setActionError(translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setActionBusy(false);
     }
@@ -242,6 +299,99 @@ export function PluginsStorePage(props: {
           </div>
         }
       />
+
+      {/* Compact Offline License Card */}
+      <Card data-license-card="offline" className="space-y-3 p-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)]">
+              <KeyRound className="h-4 w-4 text-[var(--ink-primary)]" strokeWidth={1.5} aria-hidden="true" />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-[var(--ink-primary)]">
+                {tx('ترخيص التشغيل المحلي', 'Offline Commercial License')}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
+                <span>{tx('معرف الجهاز:', 'Machine ID:')}</span>
+                <span className="font-mono font-bold text-[var(--ink-primary)] tabular-nums" dir="ltr">
+                  {licenseStatus?.machine_id ?? '—'}
+                </span>
+                {licenseStatus?.machine_id ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyMachineId()}
+                    aria-label={tx('نسخ', 'Copy')}
+                    className="inline-flex items-center gap-1 rounded border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  >
+                    <Copy className="h-3 w-3" strokeWidth={1.5} />
+                    <span>{tx('نسخ', 'Copy')}</span>
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge
+              tone={
+                licenseStatus?.state === 'valid'
+                  ? 'success'
+                  : licenseStatus?.state === 'in_grace'
+                    ? 'warning'
+                    : licenseStatus?.state === 'expired' ||
+                        licenseStatus?.state === 'invalid' ||
+                        licenseStatus?.state === 'machine_mismatch'
+                      ? 'danger'
+                      : 'neutral'
+              }
+            >
+              {licenseStatus?.state === 'valid'
+                ? tx('مفعّل', 'Active')
+                : licenseStatus?.state === 'in_grace'
+                  ? tx(
+                      `فترة سماح (${licenseStatus.grace_days_remaining ?? 0} يوم)`,
+                      `Grace (${licenseStatus.grace_days_remaining ?? 0}d left)`,
+                    )
+                  : licenseStatus?.state === 'expired'
+                    ? tx('منتهي', 'Expired')
+                    : licenseStatus?.state === 'machine_mismatch'
+                      ? tx('جهاز مختلف', 'Machine Mismatch')
+                      : licenseStatus?.state === 'invalid'
+                        ? tx('غير صالح', 'Invalid')
+                        : tx('غير مفعّل', 'Unconfigured')}
+            </Badge>
+
+            {licenseStatus?.configured ? (
+              <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                {licenseStatus.expires_at
+                  ? `${tx('ينتهي في:', 'Expires:')} ${formatDateShort(licenseStatus.expires_at)}`
+                  : tx('مدى الحياة', 'Perpetual')}
+              </span>
+            ) : null}
+          </div>
+        </div>
+
+        <form onSubmit={(e) => void handleActivateLicense(e)} className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={licenseKeyInput}
+            onChange={(e) => setLicenseKeyInput(e.target.value)}
+            placeholder="NEXCORE-LIC-V1...."
+            dir="ltr"
+            disabled={licenseBusy}
+            className="h-9 flex-1 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 font-mono text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
+          />
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            loading={licenseBusy}
+            disabled={licenseBusy || !licenseKeyInput.trim()}
+          >
+            {t('licenseActivate')}
+          </Button>
+        </form>
+      </Card>
 
       {/* Tabs */}
       <div className="flex items-center gap-2 border-b border-[var(--outline-subtle)] pb-2">
@@ -504,7 +654,7 @@ export function PluginsStorePage(props: {
                 }}
                 disabled={actionBusy || !devPin.trim()}
               >
-                {actionBusy ? 'جاري التنفيذ...' : 'تعطيل مع التابعين'}
+                {actionBusy ? tx('جاري التنفيذ...', 'Working...') : t('storeDisableWithDeps')}
               </Button>
             ) : (
               <Button
@@ -515,7 +665,7 @@ export function PluginsStorePage(props: {
                 }}
                 disabled={actionBusy || !devPin.trim()}
               >
-                {actionBusy ? 'جاري التحقق...' : 'تأكيد'}
+                {actionBusy ? tx('جاري التحقق...', 'Verifying...') : t('confirm')}
               </Button>
             )}
           </div>

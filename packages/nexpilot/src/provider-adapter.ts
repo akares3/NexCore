@@ -31,6 +31,8 @@ export interface NexPilotTurnRequest {
   systemPrompt?: string;
   branchId?: string;
   timeoutMs?: number;
+  model?: string;
+  signal?: AbortSignal;
 }
 
 export interface NexPilotTurnResult {
@@ -39,6 +41,19 @@ export interface NexPilotTurnResult {
   providerId: NexPilotAgentId;
   error?: string;
   latencyMs: number;
+}
+
+export interface NexPilotModelDescriptor {
+  id: string;
+  name: string;
+  providerId: NexPilotAgentId;
+  isDefault?: boolean;
+}
+
+export interface NexPilotStreamChunk {
+  type: 'delta' | 'proposal' | 'done' | 'error';
+  text?: string;
+  error?: string;
 }
 
 /**
@@ -53,6 +68,13 @@ export interface NexPilotProviderAdapter {
   detect(): NexPilotProviderDetection;
   checkAuthStatus(): NexPilotAuthCheck;
   runTurn(request: NexPilotTurnRequest): Promise<NexPilotTurnResult>;
+  listModels?(): Promise<NexPilotModelDescriptor[]> | NexPilotModelDescriptor[];
+  streamTurn?(
+    request: NexPilotTurnRequest & {
+      model?: string;
+      onDelta?: (chunk: string) => void;
+    },
+  ): Promise<NexPilotTurnResult>;
 }
 
 /**

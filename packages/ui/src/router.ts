@@ -69,9 +69,11 @@ const ROUTE_SECTION_LABELS_AR: Record<AppRouteId, string | null> = {
   settings: 'النظام',
 };
 
-const PILOT_TAB_LABELS_AR: Record<string, string> = {
-  copilot: 'مساعد المالك (Copilot)',
-  studio: 'استوديو المطور (Creator)',
+export const PILOT_TAB_LABELS_AR: Record<string, string> = {
+  copilot: 'المساعد الذكي',
+  proposals: 'المقترحات',
+  config: 'الإعدادات',
+  studio: 'إنشاء إضافة',
 };
 
 const SETTINGS_TAB_LABELS_AR: Record<string, string> = {
@@ -223,9 +225,10 @@ const ROUTE_SECTION_LABELS_EN: Record<AppRouteId, string | null> = {
   settings: 'System',
 };
 
-const PILOT_TAB_LABELS_EN: Record<string, string> = {
+export const PILOT_TAB_LABELS_EN: Record<string, string> = {
   copilot: 'AI Assistants',
   proposals: 'Proposals',
+  config: 'Config',
   studio: 'Plugin Studio',
 };
 

@@ -2,42 +2,87 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   registerActionPluginGuard,
   registerActionVisibilityFilter,
+  resolveBranchIdFromPayload,
   type ActionPluginGuardContext,
   type ActionVisibilityFilterFn,
 } from '@nexcore/core';
+import { OfflineEd25519LicenseProvider } from './offline-license.js';
 import { BUILTIN_NEXCORE_PLUGINS, NexCorePluginHarness } from './plugin-registry.js';
+import type { NexCorePluginManifest } from './types.js';
 
 const KERNEL_ALWAYS_ALLOWED_ACTIONS: ReadonlySet<string> = new Set([
   'system.ping',
   'inventory.branch.setup',
 ]);
 
-const NEXKITCHEN_EXPLICIT_ACTIONS: ReadonlySet<string> = new Set([
-  'pos.order.fireItems',
-  'pos.order.refirePrep',
-  'pos.order.transferTable',
-  'pos.order.mergeTables',
-  'pos.item.set86',
-  'pos.item.openOrdersImpact',
-]);
+interface ActionPluginLookupIndex {
+  explicitMap: Map<string, string>;
+  sortedPrefixes: Array<{ prefix: string; pluginId: string }>;
+}
 
-const BRAND_BY_PLUGIN_ID: ReadonlyMap<string, string> = new Map(
-  BUILTIN_NEXCORE_PLUGINS.map((m) => [m.id, m.brand_name]),
-);
+function getManifestPriorityScore(pluginId: string): number {
+  if (pluginId === 'nexcore.plugin.nexkitchen') return 0;
+  if (pluginId === 'nexcore.plugin.nexcash') return 2;
+  return 1;
+}
 
-const DEFAULT_ENABLED_BY_PLUGIN_ID: ReadonlyMap<string, boolean> = new Map(
-  BUILTIN_NEXCORE_PLUGINS.map((m) => [m.id, m.default_enabled]),
-);
+function buildActionPluginLookupIndex(
+  manifests: readonly NexCorePluginManifest[],
+): ActionPluginLookupIndex {
+  const orderedManifests = [...manifests].sort(
+    (a, b) => getManifestPriorityScore(a.id) - getManifestPriorityScore(b.id),
+  );
+  const explicitMap = new Map<string, string>();
+  const prefixEntries: Array<{ prefix: string; pluginId: string; priority: number }> = [];
+
+  for (const manifest of orderedManifests) {
+    const priority = getManifestPriorityScore(manifest.id);
+    for (const action of manifest.explicit_actions ?? []) {
+      if (!explicitMap.has(action)) {
+        explicitMap.set(action, manifest.id);
+      }
+    }
+    for (const prefix of manifest.action_prefixes ?? []) {
+      if (prefix) {
+        prefixEntries.push({ prefix, pluginId: manifest.id, priority });
+      }
+    }
+  }
+
+  prefixEntries.sort(
+    (a, b) => b.prefix.length - a.prefix.length || a.priority - b.priority,
+  );
+
+  return {
+    explicitMap,
+    sortedPrefixes: prefixEntries.map(({ prefix, pluginId }) => ({ prefix, pluginId })),
+  };
+}
+
+const sharedEntitlementRegistry = new NexCorePluginHarness();
+let sharedActionLicenseProvider = new OfflineEd25519LicenseProvider();
+
+export function getSharedActionLicenseProvider(): OfflineEd25519LicenseProvider {
+  return sharedActionLicenseProvider;
+}
+
+export function setSharedActionLicenseProvider(provider: OfflineEd25519LicenseProvider): void {
+  sharedActionLicenseProvider = provider;
+}
 
 /**
- * Exhaustive, deterministic mapping from any registered action name to its owning official plugin ID.
- * Returns `null` for Core Kernel actions (always allowed regardless of plugin toggles).
+ * Declarative, precedence-preserving mapping from any registered action name to its owning plugin ID.
+ * Returns `null` for Core Kernel actions (always allowed regardless of plugin toggles or commercial license).
  *
- * Critically preserves Business OS decoupling:
- * - `crm.*` belongs strictly to `nexcore.plugin.nexcrm` (never `nexcash`)
- * - `inventory.branch.setup` & `core.*` & `system.*` remain in Core Kernel
+ * Precedence:
+ * 1. `KERNEL_ALWAYS_ALLOWED_ACTIONS`, `core.*`, `system.*` -> `null`
+ * 2. Manifest `explicit_actions` (`nexkitchen` prioritized before `nexcash`)
+ * 3. Longest-prefix match over manifest `action_prefixes` (`kds.`, `pos.delivery.`, etc. before `pos.`)
  */
-export function resolvePluginIdForAction(actionName: string): string | null {
+export function resolvePluginIdForAction(
+  actionName: string,
+  manifests: readonly NexCorePluginManifest[] = sharedEntitlementRegistry.getAllManifests(),
+): string | null {
   const normalized = actionName.trim();
   if (!normalized || KERNEL_ALWAYS_ALLOWED_ACTIONS.has(normalized)) {
     return null;
@@ -45,110 +90,19 @@ export function resolvePluginIdForAction(actionName: string): string | null {
   if (normalized.startsWith('core.') || normalized.startsWith('system.')) {
     return null;
   }
-  if (normalized.startsWith('crm.')) {
-    return 'nexcore.plugin.nexcrm';
-  }
-  if (normalized.startsWith('nexpilot.')) {
-    return 'nexcore.plugin.nexpilot';
-  }
-  if (normalized.startsWith('pulse.')) {
-    return 'nexcore.plugin.nexpulse';
-  }
-  if (normalized.startsWith('reports.')) {
-    return 'nexcore.plugin.nexreports';
-  }
-  if (
-    normalized.startsWith('kds.') ||
-    normalized.startsWith('pos.delivery.') ||
-    normalized.startsWith('pos.aggregator.') ||
-    normalized.startsWith('pos.table.') ||
-    NEXKITCHEN_EXPLICIT_ACTIONS.has(normalized)
-  ) {
-    return 'nexcore.plugin.nexkitchen';
-  }
-  if (normalized.startsWith('pos.')) {
-    return 'nexcore.plugin.nexcash';
-  }
-  if (normalized.startsWith('inventory.')) {
-    return 'nexcore.plugin.nexstock';
-  }
-  if (normalized.startsWith('accounting.')) {
-    return 'nexcore.plugin.nexbooks';
-  }
-  return null;
-}
 
-function asOptionalString(obj: Record<string, unknown>, key: string): string | null {
-  const raw = obj[key];
-  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
-}
+  const effectiveManifests = manifests.length > 0 ? manifests : BUILTIN_NEXCORE_PLUGINS;
+  const index = buildActionPluginLookupIndex(effectiveManifests);
 
-function resolveBranchIdForActionInput(
-  db: DatabaseSync,
-  rawInput: unknown,
-  explicitBranchId?: string | null,
-): string | null {
-  if (explicitBranchId && explicitBranchId.trim().length > 0) {
-    return explicitBranchId.trim();
-  }
-  if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) {
-    return null;
-  }
-  const obj = rawInput as Record<string, unknown>;
-  const direct = asOptionalString(obj, 'branch_id');
-  if (direct) {
-    return direct;
+  const explicitOwner = index.explicitMap.get(normalized);
+  if (explicitOwner) {
+    return explicitOwner;
   }
 
-  const warehouseId =
-    asOptionalString(obj, 'warehouse_id') ??
-    asOptionalString(obj, 'from_warehouse_id') ??
-    asOptionalString(obj, 'to_warehouse_id');
-  if (warehouseId) {
-    const wh = db.prepare('SELECT branch_id FROM warehouses WHERE id = ?').get(warehouseId) as
-      | { branch_id: string }
-      | undefined;
-    if (wh?.branch_id) return wh.branch_id;
-  }
-
-  const shiftId = asOptionalString(obj, 'shift_id');
-  if (shiftId) {
-    const sh = db.prepare('SELECT branch_id FROM shifts WHERE id = ?').get(shiftId) as
-      | { branch_id: string }
-      | undefined;
-    if (sh?.branch_id) return sh.branch_id;
-  }
-
-  const orderId = asOptionalString(obj, 'order_id');
-  if (orderId) {
-    const ord = db.prepare('SELECT branch_id FROM orders WHERE id = ?').get(orderId) as
-      | { branch_id: string }
-      | undefined;
-    if (ord?.branch_id) return ord.branch_id;
-  }
-
-  const ticketId = asOptionalString(obj, 'ticket_id');
-  if (ticketId) {
-    const ticket = db
-      .prepare('SELECT o.branch_id FROM kds_tickets k JOIN orders o ON o.id = k.order_id WHERE k.id = ?')
-      .get(ticketId) as { branch_id: string } | undefined;
-    if (ticket?.branch_id) return ticket.branch_id;
-  }
-
-  const transferId = asOptionalString(obj, 'transfer_id');
-  if (transferId) {
-    const row = db
-      .prepare('SELECT branch_id FROM settings WHERE key = ?')
-      .get(`stock_transfer:${transferId}`) as { branch_id: string } | undefined;
-    if (row?.branch_id && row.branch_id !== 'GLOBAL') return row.branch_id;
-  }
-
-  const purchaseInvoiceId = asOptionalString(obj, 'purchase_invoice_id');
-  if (purchaseInvoiceId) {
-    const inv = db
-      .prepare('SELECT branch_id FROM purchase_invoices WHERE id = ?')
-      .get(purchaseInvoiceId) as { branch_id: string } | undefined;
-    if (inv?.branch_id) return inv.branch_id;
+  for (const entry of index.sortedPrefixes) {
+    if (normalized.startsWith(entry.prefix)) {
+      return entry.pluginId;
+    }
   }
 
   return null;
@@ -187,19 +141,35 @@ function hasExplicitPluginDisableRow(
   return false;
 }
 
-const sharedEntitlementRegistry = new NexCorePluginHarness();
+function assertCommercialLicenseAllowed(
+  licenseProvider: OfflineEd25519LicenseProvider,
+  pluginId: string,
+  manifest: NexCorePluginManifest | undefined,
+): void {
+  const check = licenseProvider.checkPluginEntitlement(pluginId, manifest);
+  if (!check.allowed) {
+    throw new Error(
+      check.reason ?? `LICENSE_EXPIRED: commercial plugin '${pluginId}' is locked`,
+    );
+  }
+}
 
 export function createActionPluginEntitlementGuard(
   registry: NexCorePluginHarness = sharedEntitlementRegistry,
+  licenseProvider?: OfflineEd25519LicenseProvider,
 ): (ctx: ActionPluginGuardContext) => void {
   return (ctx: ActionPluginGuardContext): void => {
-    const pluginId = resolvePluginIdForAction(ctx.actionName);
+    const pluginId = resolvePluginIdForAction(ctx.actionName, registry.getAllManifests());
     if (!pluginId) {
       return;
     }
 
-    const brand = BRAND_BY_PLUGIN_ID.get(pluginId) ?? pluginId;
-    let branchId = resolveBranchIdForActionInput(ctx.db, ctx.rawInput, ctx.branchId);
+    const manifest =
+      registry.getManifest(pluginId) ??
+      BUILTIN_NEXCORE_PLUGINS.find((m) => m.id === pluginId);
+    const brand = manifest?.brand_name ?? pluginId;
+    const activeLicenseProvider = licenseProvider ?? sharedActionLicenseProvider;
+    let branchId = resolveBranchIdFromPayload(ctx.db, ctx.rawInput, ctx.branchId);
 
     if (!branchId) {
       const activeBranches = ctx.db
@@ -208,6 +178,7 @@ export function createActionPluginEntitlementGuard(
 
       if (ctx.mode === 'explicit_only') {
         if (activeBranches.length === 0) {
+          assertCommercialLicenseAllowed(activeLicenseProvider, pluginId, manifest);
           return;
         }
         if (activeBranches.length === 1) {
@@ -217,6 +188,7 @@ export function createActionPluginEntitlementGuard(
               `PLUGIN_DISABLED: plugin '${brand}' (${pluginId}) is disabled for branch '${singleBranchId}'`,
             );
           }
+          assertCommercialLicenseAllowed(activeLicenseProvider, pluginId, manifest);
           return;
         }
         const allDisabled = activeBranches.every((b) =>
@@ -227,6 +199,7 @@ export function createActionPluginEntitlementGuard(
             `PLUGIN_DISABLED: plugin '${brand}' (${pluginId}) is disabled across all active branches`,
           );
         }
+        assertCommercialLicenseAllowed(activeLicenseProvider, pluginId, manifest);
         return;
       }
 
@@ -245,36 +218,50 @@ export function createActionPluginEntitlementGuard(
           `PLUGIN_DISABLED: plugin '${brand}' (${pluginId}) is disabled for branch '${branchId}'`,
         );
       }
+      assertCommercialLicenseAllowed(activeLicenseProvider, pluginId, manifest);
       return;
     }
 
     const enabled = registry.isPluginEnabled(ctx.db, branchId, pluginId);
     if (!enabled) {
-      const defaultEnabled = DEFAULT_ENABLED_BY_PLUGIN_ID.get(pluginId) ?? false;
+      const defaultEnabled = manifest?.default_enabled ?? false;
       throw new Error(
         `PLUGIN_DISABLED: plugin '${brand}' (${pluginId}) is disabled for branch '${branchId}' (default_enabled=${String(defaultEnabled)})`,
       );
     }
+
+    assertCommercialLicenseAllowed(activeLicenseProvider, pluginId, manifest);
   };
 }
 
 export function createActionVisibilityFilter(
   registry: NexCorePluginHarness = sharedEntitlementRegistry,
+  licenseProvider?: OfflineEd25519LicenseProvider,
 ): ActionVisibilityFilterFn {
   return (db: DatabaseSync, actionName: string, branchId: string): boolean => {
-    const pluginId = resolvePluginIdForAction(actionName);
+    const pluginId = resolvePluginIdForAction(actionName, registry.getAllManifests());
     if (!pluginId) {
       return true;
     }
-    return registry.isPluginEnabled(db, branchId, pluginId);
+    if (!registry.isPluginEnabled(db, branchId, pluginId)) {
+      return false;
+    }
+    const manifest =
+      registry.getManifest(pluginId) ??
+      BUILTIN_NEXCORE_PLUGINS.find((m) => m.id === pluginId);
+    return (licenseProvider ?? sharedActionLicenseProvider).isPluginAllowed(pluginId, manifest);
   };
 }
 
 export function installActionPluginEntitlementGuard(
   registry: NexCorePluginHarness = sharedEntitlementRegistry,
+  licenseProvider?: OfflineEd25519LicenseProvider,
 ): void {
-  registerActionPluginGuard(createActionPluginEntitlementGuard(registry));
-  registerActionVisibilityFilter(createActionVisibilityFilter(registry));
+  if (licenseProvider) {
+    sharedActionLicenseProvider = licenseProvider;
+  }
+  registerActionPluginGuard(createActionPluginEntitlementGuard(registry, licenseProvider));
+  registerActionVisibilityFilter(createActionVisibilityFilter(registry, licenseProvider));
 }
 
 // Auto-register the authoritative plugin entitlement guard and visibility filter whenever @nexcore/plugin-harness is loaded.

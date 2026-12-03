@@ -1,5 +1,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  PILOT_TAB_LABELS_AR,
+  PILOT_TAB_LABELS_EN,
   ROUTE_LABELS_AR,
   ROUTE_LABELS_EN,
   applyThemeAndDensity,
@@ -32,7 +34,6 @@ import { formatEgp, translateError } from './lib/format';
 import { useI18n } from './lib/i18n';
 import {
   getEnabledNavRoutes,
-  isBootstrapPluginEnabled,
   isRouteEnabledForBootstrap,
 } from './lib/uxHelpers';
 import type {
@@ -373,6 +374,10 @@ export function App(): JSX.Element {
       const map = lang === 'en' ? ACCOUNTING_TAB_EN : ACCOUNTING_TAB_AR;
       return map[parsedRoute.tab] ?? parsedRoute.tab;
     }
+    if (parsedRoute.route === 'pilot' && parsedRoute.tab) {
+      const map = lang === 'en' ? PILOT_TAB_LABELS_EN : PILOT_TAB_LABELS_AR;
+      return map[parsedRoute.tab] ?? parsedRoute.tab;
+    }
     return undefined;
   }, [recordLabel, parsedRoute, lang]);
 
@@ -414,12 +419,13 @@ export function App(): JSX.Element {
       });
     }
 
-    const isStockEnabled = isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexstock');
-    const isBooksEnabled = isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexbooks');
-    const isCrmEnabled = isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexcrm');
-    const isCashEnabled = isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexcash');
+    const canPurchases = canBackOffice && isRouteEnabledForBootstrap(bootstrap, 'purchases');
+    const canAccounting = canBackOffice && isRouteEnabledForBootstrap(bootstrap, 'accounting');
+    const canCustomers = isRouteEnabledForBootstrap(bootstrap, 'customers');
+    const canStock = isRouteEnabledForBootstrap(bootstrap, 'stock');
+    const canOrders = isRouteEnabledForBootstrap(bootstrap, 'orders');
 
-    if (canBackOffice && isStockEnabled) {
+    if (canPurchases) {
       items.push({
         id: 'action:new_purchase',
         category: 'action',
@@ -429,7 +435,7 @@ export function App(): JSX.Element {
         onSelect: () => navigate('purchases', { quickAction: 'new_purchase' }),
       });
     }
-    if (canBackOffice && isBooksEnabled) {
+    if (canAccounting) {
       items.push({
         id: 'action:new_journal',
         category: 'action',
@@ -440,7 +446,7 @@ export function App(): JSX.Element {
       });
     }
 
-    if (isCrmEnabled) {
+    if (canCustomers) {
       items.push({
         id: 'action:new_customer',
         category: 'action',
@@ -480,13 +486,13 @@ export function App(): JSX.Element {
       onSelect: () => handleChangeDensity(effectiveDensity === 'cozy' ? 'compact' : 'cozy'),
     });
 
-    if (isStockEnabled) {
+    if (canStock) {
       for (const item of bootstrap.stock_matrix.items.slice(0, 80)) {
         items.push({
           id: `item:${item.item_id}`,
           category: 'item',
           title: item.name,
-          subtitle: `${item.sku}${item.barcode ? ` · ${item.barcode}` : ''} · ${formatEgp(item.sale_price_piasters)}`,
+          subtitle: `${item.sku}${item.barcode ? ` · ${item.barcode}` : ''} · ${formatEgp(item.sale_price_piasters, lang)}`,
           keywords: [item.sku, item.barcode ?? '', item.name],
           badge: `${item.total_on_hand_base_units}`,
           onSelect: () => navigate('catalog'),
@@ -494,7 +500,7 @@ export function App(): JSX.Element {
       }
     }
 
-    if (isCrmEnabled) {
+    if (canCustomers) {
       for (const cust of awesomeCustomers.slice(0, 50)) {
         items.push({
           id: `customer:${cust.id}`,
@@ -508,7 +514,7 @@ export function App(): JSX.Element {
       }
     }
 
-    if (isCashEnabled) {
+    if (canOrders) {
       for (const ord of awesomeOrders.slice(0, 30)) {
         items.push({
           id: `order:${ord.id}`,
@@ -550,14 +556,14 @@ export function App(): JSX.Element {
       return (
         <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[var(--surface-canvas)] p-6 text-center">
           <p className="text-sm font-bold text-[var(--tone-danger-ink)]">
-            {bootError ?? 'تعذّر الاتصال بالخادم'}
+            {bootError ?? tx('تعذّر الاتصال بالخادم', 'Server connection failed')}
           </p>
           <button
             type="button"
             onClick={() => void initializeSession()}
             className="min-h-[var(--control-height)] rounded-[var(--radius-control)] bg-[var(--ink-primary)] px-4 py-2 text-xs font-bold text-[var(--ink-on-accent)]"
           >
-            إعادة المحاولة
+            {tx('إعادة المحاولة', 'Retry')}
           </button>
         </div>
       );
@@ -592,19 +598,19 @@ export function App(): JSX.Element {
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[var(--surface-canvas)] p-6 text-center">
         {loadingBoot ? (
           <p className="text-sm font-semibold text-[var(--ink-secondary)]">
-            جاري تحميل بيانات المنظومة...
+            {tx('جاري التحميل...', 'Loading...')}
           </p>
         ) : (
           <>
             <p className="text-sm font-bold text-[var(--tone-danger-ink)]">
-              {bootError ?? 'تعذّر تحميل بيانات المنظومة'}
+              {bootError ?? tx('تعذّر تحميل البيانات', 'Failed to load data')}
             </p>
             <button
               type="button"
               onClick={() => void refreshBootstrap()}
               className="min-h-[var(--control-height)] rounded-[var(--radius-control)] bg-[var(--ink-primary)] px-4 py-2 text-xs font-bold text-[var(--ink-on-accent)]"
             >
-              إعادة المحاولة
+              {tx('إعادة المحاولة', 'Retry')}
             </button>
           </>
         )}

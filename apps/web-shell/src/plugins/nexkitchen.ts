@@ -1,6 +1,7 @@
 import { executeRegisteredAction } from '@nexcore/core';
 import type { NexCorePluginHarness, RuntimePluginDefinition } from '@nexcore/plugin-harness';
 import type {
+  BootstrapEnrichContext,
   OrderCompletedHookEvent,
   OrderFiredHookEvent,
   PluginRouteRegistry,
@@ -14,6 +15,30 @@ export const nexkitchenServerPlugin: RuntimePluginDefinition = {
     const routes = ctx.get<PluginRouteRegistry>('http.routes');
     const registry = ctx.get<NexCorePluginHarness>('plugin.registry');
     const hookLog = ctx.tryGet<WebShellHookLogEntry[]>('runtime.hookLog');
+
+    const unregBootstrap = ctx.on<[BootstrapEnrichContext]>('bootstrap.enrich', (enrichCtx) => {
+      const cashEnabled = enrichCtx.harness.isPluginEnabled(
+        enrichCtx.db,
+        enrichCtx.branchId,
+        'nexcore.plugin.nexcash',
+      );
+      const kitchenEnabled = enrichCtx.harness.isPluginEnabled(
+        enrichCtx.db,
+        enrichCtx.branchId,
+        'nexcore.plugin.nexkitchen',
+      );
+      if (!cashEnabled || !kitchenEnabled) {
+        enrichCtx.payload['tables'] = [];
+        return;
+      }
+      const res = executeRegisteredAction(
+        'pos.table.list',
+        { branch_id: enrichCtx.branchId },
+        { db: enrichCtx.db, actorType: 'system', branchId: enrichCtx.branchId },
+      ).data as { tables: unknown[] };
+      enrichCtx.payload['tables'] = res.tables ?? [];
+    });
+    ctx.effect(unregBootstrap);
 
     // Decoupled runtime hooks: react to POS events ONLY if NexKitchen is enabled for that branch
     ctx.on<[OrderFiredHookEvent]>('pos.order.firedToKitchen', (evt) => {

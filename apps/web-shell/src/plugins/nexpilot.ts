@@ -1,12 +1,21 @@
-import type { NexPilotProviderRegistry, PluginCreatorRequest } from '@nexcore/nexpilot';
+import crypto from 'node:crypto';
+import { executeRegisteredAction } from '@nexcore/core';
+import {
+  SUPPORTED_CHAT_ENGINES,
+  inspectAntigravityWindowsTempCache,
+  type ChatTurnHistoryItem,
+  type NexPilotProviderRegistry,
+  type PluginCreatorRequest,
+} from '@nexcore/nexpilot';
 import {
   approveAndExecuteProposal,
   createDryRunProposal,
   listProposals,
   rejectProposal,
+  type PilotChatSession,
   type RuntimePluginDefinition,
 } from '@nexcore/plugin-harness';
-import type { PluginRouteRegistry } from './route-context.js';
+import type { BootstrapEnrichContext, PluginRouteRegistry } from './route-context.js';
 
 export const nexpilotServerPlugin: RuntimePluginDefinition = {
   id: 'nexcore.plugin.nexpilot',
@@ -14,10 +23,28 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
   setup(ctx) {
     const routes = ctx.get<PluginRouteRegistry>('http.routes');
 
+    const unregBootstrap = ctx.on<[BootstrapEnrichContext]>('bootstrap.enrich', (enrichCtx) => {
+      const enabled = enrichCtx.harness.isPluginEnabled(
+        enrichCtx.db,
+        enrichCtx.branchId,
+        'nexcore.plugin.nexpilot',
+      );
+      enrichCtx.payload['proposals'] = enabled
+        ? listProposals(enrichCtx.db, { branchId: enrichCtx.branchId })
+        : [];
+    });
+    ctx.effect(unregBootstrap);
+
     const unreg = routes.register({
       pluginId: 'nexcore.plugin.nexpilot',
       matches: (method, pathname) =>
-        (method === 'GET' && (pathname === '/api/nexpilot/agents' || pathname === '/api/proposals')) ||
+        (method === 'GET' &&
+          (pathname === '/api/nexpilot/agents' ||
+            pathname === '/api/proposals' ||
+            pathname === '/api/nexpilot/chat/sessions' ||
+            /^\/api\/nexpilot\/chat\/sessions\/[^/]+$/.test(pathname) ||
+            pathname === '/api/nexpilot/chat/models' ||
+            pathname === '/api/nexpilot/quick-prompts')) ||
         (method === 'POST' &&
           (pathname === '/api/nexpilot/agents/connect' ||
             pathname === '/api/nexpilot/agents/disconnect' ||
@@ -25,7 +52,12 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
             pathname === '/api/nexpilot/creator/build' ||
             pathname === '/api/proposals/create' ||
             pathname === '/api/proposals/approve' ||
-            pathname === '/api/proposals/reject')),
+            pathname === '/api/proposals/reject' ||
+            pathname === '/api/nexpilot/chat/stream' ||
+            pathname === '/api/nexpilot/quick-prompts')) ||
+        (method === 'DELETE' &&
+          (/^\/api\/nexpilot\/chat\/sessions\/[^/]+$/.test(pathname) ||
+            /^\/api\/nexpilot\/quick-prompts\/[^/]+$/.test(pathname))),
       async handle(reqCtx) {
         const {
           method,
@@ -53,6 +85,395 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
             : conns.filter(
                 (c) => !c.all_branches && (!session.branchId || c.branch_id === session.branchId),
               );
+
+        if (method === 'GET' && pathname === '/api/nexpilot/chat/models') {
+          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          const chatOrchestrator = reqCtx.getChatOrchestrator();
+          const providerRegistry =
+            reqCtx.runtime.resolveProvider<NexPilotProviderRegistry>('nexpilotProvider');
+          const engines = await Promise.all(
+            SUPPORTED_CHAT_ENGINES.map(async (engineId) => {
+              const adapter = chatOrchestrator.getAdapter(engineId);
+              const detection = adapter.detect();
+              const auth = adapter.checkAuthStatus();
+              const models = await chatOrchestrator.listModels(engineId);
+              return {
+                engine_id: engineId,
+                display_name: adapter.displayName,
+                display_name_ar: adapter.displayNameAr,
+                kind: adapter.kind,
+                installed: detection.installed,
+                status: auth.status,
+                details_ar: auth.detailsAr,
+                models,
+              };
+            }),
+          );
+          const antigravityTempCache = inspectAntigravityWindowsTempCache();
+          reqCtx.sendJson(res, 200, {
+            ok: true,
+            engines,
+            models: engines.flatMap((e) => e.models),
+            provider_count: providerRegistry.list().length,
+            antigravity_temp_cache: antigravityTempCache,
+          });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/nexpilot/chat/sessions') {
+          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          const branchId = reqCtx.resolveEffectiveBranchId(
+            db,
+            reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          );
+          reqCtx.assertBranchAccess(session, branchId);
+          const data = executeRegisteredAction(
+            'nexpilot.chat.listSessions',
+            { branch_id: branchId },
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+              enforcePluginEntitlements: true,
+              branchId,
+            },
+          ).data as Record<string, unknown>;
+          reqCtx.sendJson(res, 200, { ok: true, ...data });
+          return;
+        }
+
+        const chatSessionMatch = /^\/api\/nexpilot\/chat\/sessions\/([^/]+)$/.exec(pathname);
+        if (method === 'GET' && chatSessionMatch && chatSessionMatch[1]) {
+          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          const sessionId = decodeURIComponent(chatSessionMatch[1]).trim();
+          const branchId = reqCtx.resolveEffectiveBranchId(
+            db,
+            reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          );
+          reqCtx.assertBranchAccess(session, branchId);
+          const data = executeRegisteredAction(
+            'nexpilot.chat.getSession',
+            { branch_id: branchId, session_id: sessionId },
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+              enforcePluginEntitlements: true,
+              branchId,
+            },
+          ).data as Record<string, unknown>;
+          reqCtx.sendJson(res, 200, { ok: true, ...data });
+          return;
+        }
+
+        if (method === 'DELETE' && chatSessionMatch && chatSessionMatch[1]) {
+          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          const sessionId = decodeURIComponent(chatSessionMatch[1]).trim();
+          const branchId = reqCtx.resolveEffectiveBranchId(
+            db,
+            reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          );
+          reqCtx.assertBranchAccess(session, branchId);
+          const data = executeRegisteredAction(
+            'nexpilot.chat.deleteSession',
+            { branch_id: branchId, session_id: sessionId },
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+              enforcePluginEntitlements: true,
+              branchId,
+            },
+          ).data as Record<string, unknown>;
+          reqCtx.sendJson(res, 200, { ok: true, ...data });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/nexpilot/chat/stream') {
+          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          const body = await reqCtx.readJsonBody(req);
+          const branchId = reqCtx.resolveEffectiveBranchId(
+            db,
+            (typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+              ? body['branch_id'].trim()
+              : undefined) ??
+              session.branchId ??
+              defaultBranchId,
+          );
+          reqCtx.assertBranchAccess(session, branchId);
+          const prompt =
+            typeof body['prompt'] === 'string' && body['prompt'].trim()
+              ? body['prompt'].trim()
+              : typeof body['message'] === 'string' && body['message'].trim()
+                ? body['message'].trim()
+                : '';
+          if (!prompt) {
+            reqCtx.sendJson(res, 400, { ok: false, error: 'prompt is required' });
+            return;
+          }
+          const engineId =
+            typeof body['engine_id'] === 'string' && body['engine_id'].trim()
+              ? body['engine_id'].trim()
+              : typeof body['engine'] === 'string' && body['engine'].trim()
+                ? body['engine'].trim()
+                : 'opencode';
+          const model =
+            typeof body['model'] === 'string' && body['model'].trim()
+              ? body['model'].trim()
+              : undefined;
+          const systemPrompt =
+            typeof body['system_prompt'] === 'string' && body['system_prompt'].trim()
+              ? body['system_prompt'].trim()
+              : undefined;
+          const title =
+            typeof body['title'] === 'string' && body['title'].trim()
+              ? body['title'].trim()
+              : undefined;
+          const sessionId =
+            typeof body['session_id'] === 'string' && body['session_id'].trim()
+              ? body['session_id'].trim()
+              : `chat_${crypto.randomUUID()}`;
+          const deviceId = reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId);
+
+          let history: ChatTurnHistoryItem[] = [];
+          if (typeof body['session_id'] === 'string' && body['session_id'].trim()) {
+            const existing = executeRegisteredAction(
+              'nexpilot.chat.getSession',
+              { branch_id: branchId, session_id: sessionId },
+              {
+                db,
+                actorType: 'user',
+                actorId: session.userId,
+                deviceId,
+                enforcePluginEntitlements: true,
+                branchId,
+              },
+            ).data as { session: PilotChatSession | null };
+            if (existing.session) {
+              history = existing.session.turns
+                .filter(
+                  (t): t is typeof t & { role: 'user' | 'assistant' } =>
+                    t.role === 'user' || t.role === 'assistant',
+                )
+                .map((t) => ({ role: t.role, content: t.content }));
+            }
+          }
+
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            Connection: 'keep-alive',
+          });
+
+          const writeSse = (payload: Record<string, unknown>): void => {
+            if (!res.writableEnded) {
+              res.write(`data: ${JSON.stringify(payload)}\n\n`);
+            }
+          };
+
+          const abortController = new AbortController();
+          const onReqClose = (): void => {
+            if (!res.writableEnded) {
+              abortController.abort();
+            }
+          };
+          req.on('close', onReqClose);
+
+          try {
+            const chatOrchestrator = reqCtx.getChatOrchestrator();
+            const turnResult = await chatOrchestrator.runChatTurn({
+              db,
+              branchId,
+              sessionId,
+              engineId,
+              prompt,
+              model,
+              systemPrompt,
+              history,
+              signal: abortController.signal,
+              onChunk: (chunk) => {
+                if (chunk.type === 'delta') {
+                  writeSse({ type: 'delta', text: chunk.text ?? '' });
+                } else if (chunk.type === 'proposal') {
+                  let parsedProposal: unknown = null;
+                  if (chunk.text) {
+                    try {
+                      parsedProposal = JSON.parse(chunk.text);
+                    } catch {
+                      parsedProposal = chunk.text;
+                    }
+                  }
+                  writeSse({ type: 'proposal', proposal: parsedProposal });
+                } else if (chunk.type === 'error') {
+                  writeSse({
+                    type: 'error',
+                    error: chunk.error ?? 'CHAT_ERROR',
+                    ...(chunk.text ? { text: chunk.text } : {}),
+                  });
+                }
+              },
+              recorder: (persistInput) => {
+                executeRegisteredAction(
+                  'nexpilot.chat.appendTurn',
+                  {
+                    branch_id: persistInput.branchId,
+                    session_id: persistInput.sessionId,
+                    ...(title ? { title } : {}),
+                    engine: persistInput.engineId,
+                    ...(persistInput.model ? { model: persistInput.model } : {}),
+                    role: 'user',
+                    content: persistInput.userMessage,
+                  },
+                  {
+                    db,
+                    actorType: 'user',
+                    actorId: session.userId,
+                    deviceId,
+                    enforcePluginEntitlements: true,
+                    branchId: persistInput.branchId,
+                    idempotencyKey: `chat_user_${crypto.randomUUID()}`,
+                  },
+                );
+
+                const assistantContent =
+                  persistInput.assistantMessage.trim() ||
+                  persistInput.error ||
+                  'تعذر الحصول على رد من المحرك.';
+                const firstProposal = persistInput.proposals[0];
+                executeRegisteredAction(
+                  'nexpilot.chat.appendTurn',
+                  {
+                    branch_id: persistInput.branchId,
+                    session_id: persistInput.sessionId,
+                    engine: persistInput.engineId,
+                    ...(persistInput.model ? { model: persistInput.model } : {}),
+                    role: 'assistant',
+                    content: assistantContent,
+                    ...(firstProposal
+                      ? {
+                          proposal: {
+                            proposal_id: firstProposal.proposal_id,
+                            action_name: firstProposal.action_name,
+                            summary_ar: firstProposal.summary_ar,
+                            status: firstProposal.status,
+                          },
+                        }
+                      : {}),
+                  },
+                  {
+                    db,
+                    actorType: 'user',
+                    actorId: session.userId,
+                    deviceId,
+                    enforcePluginEntitlements: true,
+                    branchId: persistInput.branchId,
+                    idempotencyKey: `chat_assistant_${crypto.randomUUID()}`,
+                  },
+                );
+              },
+            });
+
+            writeSse({
+              type: 'done',
+              session_id: sessionId,
+              branch_id: branchId,
+              ok: turnResult.ok,
+              offline_engine: turnResult.offline_engine,
+              engine_id: turnResult.engine_id,
+              ...(turnResult.model ? { model: turnResult.model } : {}),
+              assistant_text: turnResult.assistant_text,
+              proposals: turnResult.proposals,
+              proposal_errors: turnResult.proposal_errors,
+              context_sources: turnResult.context_sources,
+              ...(turnResult.error ? { error: turnResult.error } : {}),
+              latency_ms: turnResult.latency_ms,
+            });
+          } finally {
+            req.off('close', onReqClose);
+            if (!res.writableEnded) {
+              res.end();
+            }
+          }
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/nexpilot/quick-prompts') {
+          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          const includeHidden =
+            reqUrl.searchParams.get('include_hidden') === 'true' ||
+            reqUrl.searchParams.get('include_hidden') === '1';
+          const branchId = reqCtx.resolveEffectiveBranchId(
+            db,
+            reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          );
+          reqCtx.assertBranchAccess(session, branchId);
+          const data = executeRegisteredAction(
+            'nexpilot.quickPrompt.list',
+            { include_hidden: includeHidden },
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+              enforcePluginEntitlements: true,
+              branchId,
+            },
+          ).data as Record<string, unknown>;
+          reqCtx.sendJson(res, 200, { ok: true, ...data });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/nexpilot/quick-prompts') {
+          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          const body = await reqCtx.readJsonBody(req);
+          const branchId = reqCtx.resolveEffectiveBranchId(
+            db,
+            (typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+              ? body['branch_id'].trim()
+              : undefined) ??
+              session.branchId ??
+              defaultBranchId,
+          );
+          reqCtx.assertBranchAccess(session, branchId);
+          const prompt = executeRegisteredAction('nexpilot.quickPrompt.upsert', body, {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+            enforcePluginEntitlements: true,
+            branchId,
+          }).data;
+          reqCtx.sendJson(res, 200, { ok: true, prompt });
+          return;
+        }
+
+        const quickPromptMatch = /^\/api\/nexpilot\/quick-prompts\/([^/]+)$/.exec(pathname);
+        if (method === 'DELETE' && quickPromptMatch && quickPromptMatch[1]) {
+          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          const promptId = decodeURIComponent(quickPromptMatch[1]).trim();
+          const branchId = reqCtx.resolveEffectiveBranchId(
+            db,
+            reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          );
+          reqCtx.assertBranchAccess(session, branchId);
+          const data = executeRegisteredAction(
+            'nexpilot.quickPrompt.delete',
+            { id: promptId },
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+              enforcePluginEntitlements: true,
+              branchId,
+            },
+          ).data as Record<string, unknown>;
+          reqCtx.sendJson(res, 200, { ok: true, ...data });
+          return;
+        }
 
         if (method === 'GET' && pathname === '/api/nexpilot/agents') {
           reqCtx.requireRole(session.roleCode, ['owner', 'manager']);

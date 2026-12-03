@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { executeRegisteredAction } from '@nexcore/core';
 import {
   approveAndExecuteProposal,
@@ -8,9 +10,11 @@ import {
 import {
   captureBranchOperationsToSyncOutbox,
   captureBranchStockToSyncOutbox,
-  type InMemoryCloudSyncTransport,
+  sanitizeSyncStatusSnapshot,
+  type CloudSyncTransport,
+  type StoredCloudSyncRecord,
 } from '@nexcore/sync-engine';
-import type { PluginRouteRegistry } from './route-context.js';
+import type { HttpPreauthContext, PluginRouteRegistry } from './route-context.js';
 
 export const nexpulseServerPlugin: RuntimePluginDefinition = {
   id: 'nexcore.plugin.nexpulse',
@@ -18,19 +22,163 @@ export const nexpulseServerPlugin: RuntimePluginDefinition = {
   setup(ctx) {
     const routes = ctx.get<PluginRouteRegistry>('http.routes');
 
+    // Pre-auth Owner PWA static hosting (/pulse & /pulse/*) gated by NexPulse enablement
+    const unregPreauth = ctx.on<[HttpPreauthContext], boolean | undefined>('http.preauth', (preCtx) => {
+      if (
+        preCtx.method !== 'GET' ||
+        (preCtx.pathname !== '/pulse' && !preCtx.pathname.startsWith('/pulse/'))
+      ) {
+        return undefined;
+      }
+      if (!preCtx.harness.isPluginEnabled(preCtx.db, preCtx.defaultBranchId, 'nexcore.plugin.nexpulse')) {
+        preCtx.sendJson(preCtx.res, 403, {
+          ok: false,
+          code: 'PLUGIN_DISABLED',
+          plugin_id: 'nexcore.plugin.nexpulse',
+          branch_id: preCtx.defaultBranchId,
+          error: `PLUGIN_DISABLED: plugin 'NexPulse' (nexcore.plugin.nexpulse) is disabled for branch '${preCtx.defaultBranchId}'`,
+        });
+        return true;
+      }
+      const subPath =
+        preCtx.pathname === '/pulse' || preCtx.pathname === '/pulse/'
+          ? 'index.html'
+          : preCtx.pathname.slice('/pulse/'.length);
+      const safeSub = subPath === '' ? 'index.html' : subPath;
+      const resolvedPulseAsset = path.resolve(preCtx.ownerPwaDir, safeSub);
+      if (
+        (resolvedPulseAsset === preCtx.ownerPwaDir ||
+          resolvedPulseAsset.startsWith(preCtx.ownerPwaDir + path.sep)) &&
+        fs.existsSync(resolvedPulseAsset) &&
+        fs.statSync(resolvedPulseAsset).isFile()
+      ) {
+        preCtx.sendStaticFile(preCtx.res, resolvedPulseAsset);
+        return true;
+      }
+      preCtx.sendJson(preCtx.res, 404, { ok: false, error: 'Pulse asset not found' });
+      return true;
+    });
+    ctx.effect(unregPreauth);
+
     const unreg = routes.register({
       pluginId: 'nexcore.plugin.nexpulse',
       matches: (method, pathname) =>
         (method === 'GET' &&
           (pathname === '/api/owner/summary' ||
             pathname === '/api/pulse/summary' ||
-            pathname === '/api/pulse/proposals')) ||
+            pathname === '/api/pulse/proposals' ||
+            pathname === '/api/sync/status')) ||
         (method === 'POST' &&
-          (/^\/api\/pulse\/proposals\/[^/]+\/approve$/.test(pathname) ||
+          (pathname === '/api/sync/trigger' ||
+            /^\/api\/pulse\/proposals\/[^/]+\/approve$/.test(pathname) ||
             /^\/api\/pulse\/proposals\/[^/]+\/reject$/.test(pathname))),
       async handle(reqCtx) {
         const { method, pathname, req, reqUrl, res, db, session, defaultBranchId, defaultDeviceId, harness } =
           reqCtx;
+
+        if (method === 'GET' && pathname === '/api/sync/status') {
+          reqCtx.requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
+          const branchId = reqCtx.resolveEffectiveBranchId(
+            db,
+            reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          );
+          reqCtx.assertBranchAccess(session, branchId);
+          const actionData = executeRegisteredAction(
+            'pulse.sync.status',
+            { branch_id: branchId },
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+              enforcePluginEntitlements: true,
+              branchId,
+            },
+          ).data as Record<string, unknown>;
+          const syncEngine = reqCtx.getSyncEngine();
+          const supabaseConfig = reqCtx.getSupabaseConfig();
+          const counts = syncEngine.getOutboxCounts();
+          const lastSyncedAt =
+            typeof actionData['last_synced_at'] === 'string' ? actionData['last_synced_at'] : null;
+          const snapshot = sanitizeSyncStatusSnapshot(
+            supabaseConfig,
+            counts,
+            lastSyncedAt,
+            reqCtx.getLastSyncError(),
+          );
+          reqCtx.sendJson(res, 200, {
+            ok: true,
+            ...actionData,
+            ...snapshot,
+          });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/sync/trigger') {
+          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          const body = await reqCtx.readJsonBody(req);
+          const branchId = reqCtx.resolveEffectiveBranchId(
+            db,
+            (typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+              ? body['branch_id'].trim()
+              : undefined) ??
+              session.branchId ??
+              defaultBranchId,
+          );
+          reqCtx.assertBranchAccess(session, branchId);
+          const triggerData = executeRegisteredAction(
+            'pulse.sync.triggerNow',
+            {
+              branch_id: branchId,
+              requeue_failed: body['requeue_failed'] !== false,
+            },
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+              enforcePluginEntitlements: true,
+              branchId,
+            },
+          ).data as Record<string, unknown>;
+          const syncEngine = reqCtx.getSyncEngine();
+          const syncReport = await syncEngine.syncOnce();
+          reqCtx.setLastSyncError(
+            syncReport.errors.length > 0 ? (syncReport.errors[0]?.error ?? null) : null,
+          );
+          const supabaseConfig = reqCtx.getSupabaseConfig();
+          const counts = syncEngine.getOutboxCounts();
+          const postActionStatus = executeRegisteredAction(
+            'pulse.sync.status',
+            { branch_id: branchId },
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+              enforcePluginEntitlements: true,
+              branchId,
+            },
+          ).data as Record<string, unknown>;
+          const lastSyncedAt =
+            typeof postActionStatus['last_synced_at'] === 'string'
+              ? postActionStatus['last_synced_at']
+              : null;
+          const snapshot = sanitizeSyncStatusSnapshot(
+            supabaseConfig,
+            counts,
+            lastSyncedAt,
+            reqCtx.getLastSyncError(),
+          );
+          reqCtx.sendJson(res, 200, {
+            ok: true,
+            ...triggerData,
+            ...postActionStatus,
+            sync_report: syncReport,
+            ...snapshot,
+          });
+          return;
+        }
 
         const isStrictPulseRoute = pathname.startsWith('/api/pulse/');
         if (isStrictPulseRoute) {
@@ -160,17 +308,22 @@ export const nexpulseServerPlugin: RuntimePluginDefinition = {
         }
 
         const syncEngine = reqCtx.getSyncEngine();
-        const cloudTransport =
-          reqCtx.runtime.resolveProvider<InMemoryCloudSyncTransport>('cloudSyncTransport');
+        const cloudTransport = reqCtx.runtime.resolveProvider<
+          CloudSyncTransport & { getRecords?: () => StoredCloudSyncRecord[] }
+        >('cloudSyncTransport');
         const syncReport = await syncEngine.syncOnce();
-        const records = cloudTransport.getRecords();
+        reqCtx.setLastSyncError(
+          syncReport.errors.length > 0 ? (syncReport.errors[0]?.error ?? null) : null,
+        );
+        const records =
+          typeof cloudTransport.getRecords === 'function' ? cloudTransport.getRecords() : undefined;
 
         const summaryData = executeRegisteredAction(
           'pulse.owner.summary',
           {
             branch_id: branchId,
             include_all_branches: session.roleCode === 'owner',
-            cloud_records: records,
+            ...(records ? { cloud_records: records } : {}),
             sync_report: syncReport,
             outbox_counts: syncEngine.getOutboxCounts(),
           },

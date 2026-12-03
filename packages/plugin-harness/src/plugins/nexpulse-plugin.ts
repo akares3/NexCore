@@ -267,3 +267,223 @@ export const pulseOwnerSummaryAction = defineAction<
     };
   },
 });
+
+export type PulseSyncMode = 'offline_only' | 'supabase_configured' | 'invalid_partial_config';
+
+export interface PulseSyncStatusInput {
+  branch_id?: string;
+}
+
+export interface PulseSyncStatusOutput {
+  branch_id: string | null;
+  mode: PulseSyncMode;
+  configured: boolean;
+  supabase_url_host: string | null;
+  key_present: boolean;
+  table_name: string;
+  outbox_counts: {
+    pending: number;
+    synced: number;
+    failed: number;
+    total: number;
+  };
+  last_synced_at: string | null;
+  checked_at: string;
+}
+
+export interface PulseSyncTriggerNowInput {
+  branch_id?: string;
+  requeue_failed?: boolean;
+}
+
+export interface PulseSyncTriggerNowOutput extends PulseSyncStatusOutput {
+  triggered: boolean;
+  requeued_failed_count: number;
+  triggered_at: string;
+}
+
+function readSanitizedSupabaseStatus(): {
+  mode: PulseSyncMode;
+  configured: boolean;
+  supabase_url_host: string | null;
+  key_present: boolean;
+  table_name: string;
+} {
+  const rawUrl = process.env['NEXCORE_SUPABASE_URL']?.trim() ?? '';
+  const rawKey = process.env['NEXCORE_SUPABASE_KEY']?.trim() ?? '';
+  const tableName = process.env['NEXCORE_SUPABASE_TABLE']?.trim() || 'sync_events';
+  const keyPresent = rawKey.length > 0;
+
+  if (!rawUrl && !rawKey) {
+    return {
+      mode: 'offline_only',
+      configured: false,
+      supabase_url_host: null,
+      key_present: false,
+      table_name: tableName,
+    };
+  }
+
+  let parsedHost: string | null = null;
+  let validUrl = false;
+  if (rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        validUrl = true;
+        parsedHost = parsed.host;
+      }
+    } catch {
+      validUrl = false;
+    }
+  }
+
+  if (validUrl && keyPresent) {
+    return {
+      mode: 'supabase_configured',
+      configured: true,
+      supabase_url_host: parsedHost,
+      key_present: true,
+      table_name: tableName,
+    };
+  }
+
+  return {
+    mode: 'invalid_partial_config',
+    configured: false,
+    supabase_url_host: parsedHost,
+    key_present: keyPresent,
+    table_name: tableName,
+  };
+}
+
+function readSyncOutboxSummary(db: DatabaseSync): {
+  outbox_counts: { pending: number; synced: number; failed: number; total: number };
+  last_synced_at: string | null;
+} {
+  const pending = Number(
+    (
+      db.prepare("SELECT COUNT(*) AS cnt FROM sync_outbox WHERE status = 'pending'").get() as
+        | { cnt: number }
+        | undefined
+    )?.cnt ?? 0,
+  );
+  const synced = Number(
+    (
+      db.prepare("SELECT COUNT(*) AS cnt FROM sync_outbox WHERE status = 'synced'").get() as
+        | { cnt: number }
+        | undefined
+    )?.cnt ?? 0,
+  );
+  const failed = Number(
+    (
+      db.prepare("SELECT COUNT(*) AS cnt FROM sync_outbox WHERE status = 'failed'").get() as
+        | { cnt: number }
+        | undefined
+    )?.cnt ?? 0,
+  );
+  const lastRow = db
+    .prepare("SELECT MAX(synced_at) AS last_synced_at FROM sync_outbox WHERE status = 'synced'")
+    .get() as { last_synced_at: string | null } | undefined;
+
+  return {
+    outbox_counts: {
+      pending,
+      synced,
+      failed,
+      total: pending + synced + failed,
+    },
+    last_synced_at: lastRow?.last_synced_at ?? null,
+  };
+}
+
+export const pulseSyncStatusAction = defineAction<
+  PulseSyncStatusInput,
+  PulseSyncStatusOutput
+>({
+  name: 'pulse.sync.status',
+  module: 'pulse',
+  permissionCode: 'accounting.reports.read',
+  additionalPermissionCodes: ['core.outbox.manage'],
+  description:
+    'Returns sanitized cloud sync configuration status and local outbox counters without exposing secret keys.',
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'sync_outbox',
+  validate(raw) {
+    if (raw === undefined || raw === null) {
+      return {};
+    }
+    const obj = asRecord(raw, 'pulse.sync.status');
+    const branchId =
+      typeof obj['branch_id'] === 'string' && obj['branch_id'].trim().length > 0
+        ? obj['branch_id'].trim()
+        : undefined;
+    return { branch_id: branchId };
+  },
+  getEntityId: (input) => input.branch_id ?? 'GLOBAL',
+  handler(ctx, input) {
+    const supabase = readSanitizedSupabaseStatus();
+    const outbox = readSyncOutboxSummary(ctx.db);
+    return {
+      branch_id: input.branch_id ?? null,
+      ...supabase,
+      ...outbox,
+      checked_at: new Date().toISOString(),
+    };
+  },
+});
+
+export const pulseSyncTriggerNowAction = defineAction<
+  PulseSyncTriggerNowInput,
+  PulseSyncTriggerNowOutput
+>({
+  name: 'pulse.sync.triggerNow',
+  module: 'pulse',
+  permissionCode: 'core.outbox.manage',
+  additionalPermissionCodes: ['accounting.reports.read'],
+  description:
+    'Audited manual cloud sync trigger that requeues failed outbox rows and returns sanitized sync status.',
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'sync_outbox',
+  validate(raw) {
+    if (raw === undefined || raw === null) {
+      return { requeue_failed: true };
+    }
+    const obj = asRecord(raw, 'pulse.sync.triggerNow');
+    const branchId =
+      typeof obj['branch_id'] === 'string' && obj['branch_id'].trim().length > 0
+        ? obj['branch_id'].trim()
+        : undefined;
+    const requeueFailed = obj['requeue_failed'] !== false;
+    return { branch_id: branchId, requeue_failed: requeueFailed };
+  },
+  getEntityId: (input) => input.branch_id ?? 'GLOBAL',
+  handler(ctx, input) {
+    const nowIso = new Date().toISOString();
+    let requeuedFailedCount = 0;
+
+    if (input.requeue_failed !== false) {
+      const result = ctx.db
+        .prepare("UPDATE sync_outbox SET status = 'pending', error = NULL WHERE status = 'failed'")
+        .run();
+      requeuedFailedCount = Number(result.changes ?? 0);
+    }
+
+    const supabase = readSanitizedSupabaseStatus();
+    const outbox = readSyncOutboxSummary(ctx.db);
+
+    return {
+      branch_id: input.branch_id ?? null,
+      ...supabase,
+      ...outbox,
+      checked_at: nowIso,
+      triggered: supabase.configured,
+      requeued_failed_count: requeuedFailedCount,
+      triggered_at: nowIso,
+    };
+  },
+});

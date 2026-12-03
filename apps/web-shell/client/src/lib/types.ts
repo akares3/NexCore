@@ -1,10 +1,29 @@
 import type {
   CatalogPluginItem,
+  LicenseStatusSnapshot,
+  LicenseVerificationState,
+  PilotChatProposalRef,
+  PilotChatSession,
+  PilotChatTurn,
+  PilotQuickPrompt,
   PluginAvailability,
   PluginUiSchema,
   PluginUiSlotDescriptor,
+  PluginUiSlotKind,
   PluginVertical,
+  QuickPromptCategory,
 } from '@nexcore/plugin-harness';
+
+export type {
+  LicenseStatusSnapshot,
+  LicenseVerificationState,
+  PilotChatProposalRef,
+  PilotChatSession,
+  PilotChatTurn,
+  PilotQuickPrompt,
+  PluginUiSlotKind,
+  QuickPromptCategory,
+};
 
 export type NavRoute =
   | 'launcher'
@@ -300,6 +319,56 @@ export interface PrintConfigData {
   templates: ReceiptTemplateDefinition[];
 }
 
+export interface PrintHardwareConfigDto {
+  branch_id: string;
+  transport_mode: 'tcp_9100' | 'windows_spooler' | 'browser_preview';
+  paper_width: '80mm' | '58mm';
+  tcp_host: string;
+  tcp_port: number;
+  windows_printer_name: string;
+  open_cash_drawer: boolean;
+  auto_print_receipt: boolean;
+  auto_print_prep_ticket: boolean;
+}
+
+export interface PrintQueueJobDto {
+  id: string;
+  order_id: string | null;
+  printer_name: string;
+  document_type: string;
+  status: 'queued' | 'printing' | 'printed' | 'failed';
+  attempts: number;
+  error: string | null;
+  created_at: string;
+  printed_at: string | null;
+  branch_id?: string | null;
+}
+
+export interface CloudSyncStatusDto {
+  branch_id?: string | null;
+  mode: 'offline_only' | 'supabase_configured' | 'supabase_http' | 'invalid_partial_config';
+  configured: boolean;
+  supabase_url_host?: string | null;
+  host?: string | null;
+  key_present?: boolean;
+  table_name: string | null;
+  outbox_counts?: {
+    pending: number;
+    synced: number;
+    failed: number;
+    total: number;
+  };
+  counts?: {
+    pending: number;
+    synced: number;
+    failed: number;
+    total: number;
+  };
+  last_synced_at: string | null;
+  last_error?: string | null;
+  checked_at?: string;
+}
+
 export interface BootstrapData {
   organization: { id: string; name: string; default_currency: string };
   data_mode: 'demo' | 'fresh';
@@ -353,6 +422,11 @@ export interface BootstrapData {
   proposals: ProposalRecord[];
   setup_progress: SetupProgress;
   catalog?: CatalogPluginItem[];
+  license_status?: LicenseStatusSnapshot;
+  hardware_print_config?: PrintHardwareConfigDto;
+  print_hardware_config?: PrintHardwareConfigDto;
+  cloud_sync_status?: CloudSyncStatusDto;
+  sync_status?: CloudSyncStatusDto;
 }
 
 export interface OrderItemLine {

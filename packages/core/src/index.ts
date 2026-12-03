@@ -153,3 +153,68 @@ export type {
   McpTokenAuthResult,
 } from './mcp-server.js';
 export { runCli } from './cli.js';
+export {
+  resolveBranchDeviceId,
+  resolveBranchForWarehouse,
+  resolveBranchIdFromPayload,
+  resolveEffectiveBranchId,
+} from './branch-resolver.js';
+export {
+  buildTestPrintPayload,
+  formatEscPosDocument,
+  getColumnsForPaperWidth,
+} from './printing/escpos-formatter.js';
+export type {
+  EscPosFormatOptions,
+  EscPosPaperWidth,
+  EscPosPrintableJob,
+  PrintHardwareConfig,
+  PrintTransportMode,
+  TestPrintPayload,
+} from './printing/escpos-formatter.js';
+export {
+  InMemoryPrintTransport,
+  TcpThermalPrintTransport,
+  WINDOWS_PRINTER_NAME_REGEX,
+  WindowsSpoolerPrintTransport,
+  assertValidWindowsPrinterName,
+  createPrintTransportForConfig,
+  resolveHardwarePrintConfig,
+  saveHardwarePrintConfig,
+} from './printing/transports.js';
+export type {
+  PrintJobRow,
+  PrintTransport,
+  RecordedPrintDelivery,
+  SpoolerCommandRunner,
+  TcpThermalPrintTransportOptions,
+  WindowsSpoolerPrintTransportOptions,
+} from './printing/transports.js';
+export {
+  ThermalPrintWorker,
+  recoverStuckPrintJobs,
+} from './printing/print-worker.js';
+export type {
+  PrintWorkerTickResult,
+  ThermalPrintRunResult,
+  ThermalPrintWorkerOptions,
+} from './printing/print-worker.js';
+export {
+  corePrinterGetHardwareConfigAction,
+  corePrinterQueueListAction,
+  corePrinterRetryFailedAction,
+  corePrinterSaveHardwareConfigAction,
+  corePrinterTestPrintAction,
+  dispatchQueuedPrintJob,
+} from './actions/print-actions.js';
+export type {
+  PrinterGetHardwareConfigInput,
+  PrinterQueueJobEntry,
+  PrinterQueueListInput,
+  PrinterQueueListOutput,
+  PrinterRetryFailedInput,
+  PrinterRetryFailedOutput,
+  PrinterSaveHardwareConfigInput,
+  PrinterTestPrintInput,
+  PrinterTestPrintOutput,
+} from './actions/print-actions.js';

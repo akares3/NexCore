@@ -4,12 +4,25 @@ import {
   ClientPluginCatalog,
   OFFICIAL_CLIENT_PLUGIN_METADATA,
   clientPluginCatalog,
-  type ClientPluginMetadata,
-  type ClientPluginShortcut,
 } from './descriptors';
 
 export { ClientPluginCatalog, OFFICIAL_CLIENT_PLUGIN_METADATA, clientPluginCatalog };
-export type { ClientPluginMetadata, ClientPluginShortcut };
+export type {
+  ClientNavGroupId,
+  ClientPluginMetadata,
+  ClientPluginRouteMeta,
+  ClientPluginShortcut,
+  ClientPluginSlotMeta,
+  ClientPluginTileMeta,
+} from './descriptors';
+export {
+  ClientSlotRegistry,
+  PluginSlotHost,
+  clientSlotRegistry,
+  type PosQuickCustomerSelection,
+  type SlotWidgetContext,
+  type SlotWidgetRegistration,
+} from './slot-registry';
 
 function lazyNamedPage<TProps extends object>(
   loader: () => Promise<ComponentType<TProps>>,

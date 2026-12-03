@@ -1,11 +1,13 @@
 import { useMemo } from 'react';
 import {
+  Activity,
   ArrowUpRight,
   BarChart3,
   Bot,
   Boxes,
   ChefHat,
   Clock,
+  FileText,
   Hammer,
   Package,
   Puzzle,
@@ -20,6 +22,7 @@ import type { ParsedAppRoute } from '@nexcore/ui';
 import { Badge, Button, PageHeader } from '../components/UiPrimitives';
 import { useI18n } from '../lib/i18n';
 import type { AuthUser, BootstrapData, NavRoute } from '../lib/types';
+import { clientPluginCatalog } from '../plugins/descriptors';
 
 interface LauncherAppTile {
   id: string;
@@ -33,6 +36,37 @@ interface LauncherAppTile {
   route: NavRoute | ParsedAppRoute;
 }
 
+function renderTileIcon(iconName: string): JSX.Element {
+  const cls = 'h-5 w-5 text-[var(--ink-primary)]';
+  switch (iconName) {
+    case 'cashier':
+      return <ShoppingBag className={cls} strokeWidth={1.5} />;
+    case 'shifts':
+      return <Clock className={cls} strokeWidth={1.5} />;
+    case 'orders':
+      return <FileText className={cls} strokeWidth={1.5} />;
+    case 'utensils':
+      return <ChefHat className={cls} strokeWidth={1.5} />;
+    case 'catalog':
+      return <Package className={cls} strokeWidth={1.5} />;
+    case 'inventory':
+      return <Boxes className={cls} strokeWidth={1.5} />;
+    case 'purchases':
+      return <Truck className={cls} strokeWidth={1.5} />;
+    case 'users':
+      return <Users className={cls} strokeWidth={1.5} />;
+    case 'ledger':
+    case 'bar-chart':
+      return <BarChart3 className={cls} strokeWidth={1.5} />;
+    case 'activity':
+      return <Activity className={cls} strokeWidth={1.5} />;
+    case 'bot':
+      return <Bot className={cls} strokeWidth={1.5} />;
+    default:
+      return <Puzzle className={cls} strokeWidth={1.5} />;
+  }
+}
+
 export function LauncherPage(props: {
   bootstrap: BootstrapData;
   user: AuthUser;
@@ -42,127 +76,42 @@ export function LauncherPage(props: {
 }): JSX.Element {
   const { lang, t, tx } = useI18n();
 
-  const pluginById = useMemo(() => {
-    const map = new Map(props.bootstrap.plugins.map((p) => [p.manifest.id, p]));
-    return map;
-  }, [props.bootstrap.plugins]);
-
-  const isCashEnabled = Boolean(pluginById.get('nexcore.plugin.nexcash')?.is_enabled);
-  const isStockEnabled = Boolean(pluginById.get('nexcore.plugin.nexstock')?.is_enabled);
-  const isCrmEnabled = Boolean(pluginById.get('nexcore.plugin.nexcrm')?.is_enabled);
-  const isBooksEnabled = Boolean(pluginById.get('nexcore.plugin.nexbooks')?.is_enabled);
-  const isReportsEnabled = Boolean(pluginById.get('nexcore.plugin.nexreports')?.is_enabled);
-  const isKitchenEnabled = Boolean(pluginById.get('nexcore.plugin.nexkitchen')?.is_enabled);
-  const isPilotEnabled = Boolean(pluginById.get('nexcore.plugin.nexpilot')?.is_enabled);
-
   const externalActive = useMemo(() => {
     const list = props.bootstrap.catalog ?? [];
-    return list.filter((p) => p.is_external && p.is_installed && p.is_enabled);
+    return list.filter((p) => p.is_external && p.is_installed && !p.is_removed && p.is_enabled);
   }, [props.bootstrap.catalog]);
 
   const appTiles = useMemo<LauncherAppTile[]>(() => {
     const tiles: LauncherAppTile[] = [];
-    const cashLogo = pluginById.get('nexcore.plugin.nexcash')?.manifest.logo_url ?? '/brand/nc-icon.png';
+    const enabledPlugins = clientPluginCatalog.getEnabledPlugins(props.bootstrap);
+    const inTransitCount = props.bootstrap.stock_matrix.in_transit_transfers_count;
 
-    if (isCashEnabled) {
-      tiles.push({
-        id: 'nexcash-pos',
-        title: t('routePos'),
-        brand: 'NexCash',
-        description: t('launcherDescPos'),
-        logoUrl: cashLogo,
-        icon: <ShoppingBag className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />,
-        badge: props.bootstrap.open_shift ? t('shiftOpen') : t('launcherReady'),
-        badgeTone: props.bootstrap.open_shift ? 'success' : 'neutral',
-        route: 'pos',
-      });
-      tiles.push({
-        id: 'nexcash-shifts',
-        title: t('routeShifts'),
-        brand: 'NexCash',
-        description: t('launcherDescShifts'),
-        icon: <Clock className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />,
-        route: 'shifts',
-      });
-    }
-
-    if (isKitchenEnabled) {
-      tiles.push({
-        id: 'nexkitchen-kds',
-        title: t('routeKds'),
-        brand: 'NexKitchen',
-        description: t('launcherDescKds'),
-        icon: <ChefHat className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />,
-        route: 'kds',
-      });
-    }
-
-    if (isStockEnabled) {
-      tiles.push({
-        id: 'nexstock-items',
-        title: t('routeCatalog'),
-        brand: 'NexStock',
-        description: t('launcherDescCatalog'),
-        icon: <Package className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />,
-        route: 'catalog',
-      });
-      tiles.push({
-        id: 'nexstock-warehouses',
-        title: t('routeStock'),
-        brand: 'NexStock',
-        description: t('launcherDescStock'),
-        icon: <Boxes className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />,
-        badge:
-          props.bootstrap.stock_matrix.in_transit_transfers_count > 0
-            ? tx(
-                `${props.bootstrap.stock_matrix.in_transit_transfers_count} تحويل`,
-                `${props.bootstrap.stock_matrix.in_transit_transfers_count} in transit`,
-              )
-            : undefined,
-        badgeTone: 'info',
-        route: 'stock',
-      });
-      tiles.push({
-        id: 'nexstock-purchases',
-        title: t('routePurchases'),
-        brand: 'NexStock',
-        description: t('launcherDescPurchases'),
-        icon: <Truck className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />,
-        route: 'purchases',
-      });
-    }
-
-    if (isCrmEnabled) {
-      tiles.push({
-        id: 'nexcrm-customers',
-        title: t('routeCustomers'),
-        brand: 'NexCRM',
-        description: t('launcherDescCustomers'),
-        icon: <Users className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />,
-        route: 'customers',
-      });
-    }
-
-    if (isBooksEnabled) {
-      tiles.push({
-        id: 'nexbooks-accounting',
-        title: t('routeAccounting'),
-        brand: 'NexBooks',
-        description: t('launcherDescAccounting'),
-        icon: <BarChart3 className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />,
-        route: 'accounting',
-      });
-    }
-
-    if (isReportsEnabled) {
-      tiles.push({
-        id: 'nexreports-hub',
-        title: t('routeReports'),
-        brand: 'NexReports',
-        description: t('launcherDescReports'),
-        icon: <BarChart3 className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />,
-        route: 'reports',
-      });
+    for (const plugin of enabledPlugins) {
+      if (plugin.pluginId === 'nexcore.plugin.nexpilot') {
+        continue;
+      }
+      for (const tile of plugin.tiles) {
+        let badge: string | undefined;
+        let badgeTone: LauncherAppTile['badgeTone'];
+        if (tile.badgeKind === 'open_shift') {
+          badge = props.bootstrap.open_shift ? t('shiftOpen') : t('launcherReady');
+          badgeTone = props.bootstrap.open_shift ? 'success' : 'neutral';
+        } else if (tile.badgeKind === 'in_transit' && inTransitCount > 0) {
+          badge = tx(`${inTransitCount} تحويل`, `${inTransitCount} in transit`);
+          badgeTone = 'info';
+        }
+        tiles.push({
+          id: tile.id,
+          title: t(tile.titleKey),
+          brand: plugin.brandName,
+          description: t(tile.descriptionKey),
+          logoUrl: tile.logoUrl,
+          icon: renderTileIcon(tile.icon),
+          badge,
+          badgeTone,
+          route: tile.route,
+        });
+      }
     }
 
     for (const ext of externalActive) {
@@ -184,15 +133,18 @@ export function LauncherPage(props: {
       });
     }
 
-    if (isPilotEnabled) {
-      tiles.push({
-        id: 'core-nexpilot',
-        title: t('routePilot'),
-        brand: 'NexPilot',
-        description: t('launcherDescPilot'),
-        icon: <Bot className="h-5 w-5 text-[var(--ink-primary)]" strokeWidth={1.5} />,
-        route: 'pilot',
-      });
+    const pilotPlugin = enabledPlugins.find((p) => p.pluginId === 'nexcore.plugin.nexpilot');
+    if (pilotPlugin) {
+      for (const tile of pilotPlugin.tiles) {
+        tiles.push({
+          id: tile.id,
+          title: t(tile.titleKey),
+          brand: pilotPlugin.brandName,
+          description: t(tile.descriptionKey),
+          icon: renderTileIcon(tile.icon),
+          route: tile.route,
+        });
+      }
     }
 
     tiles.push({
@@ -206,16 +158,8 @@ export function LauncherPage(props: {
 
     return tiles;
   }, [
-    pluginById,
-    isCashEnabled,
-    isKitchenEnabled,
-    isPilotEnabled,
-    isStockEnabled,
-    isCrmEnabled,
-    isBooksEnabled,
+    props.bootstrap,
     externalActive,
-    props.bootstrap.open_shift,
-    props.bootstrap.stock_matrix.in_transit_transfers_count,
     lang,
     t,
     tx,
@@ -223,7 +167,6 @@ export function LauncherPage(props: {
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      {/* Clean ERPNext Espresso Workspace Header (Zero AI-Slop Gradient Banner) */}
       <PageHeader
         title={props.bootstrap.organization.name}
         subtitle={`${props.user.name} · ${props.user.role_name}`}
@@ -251,7 +194,6 @@ export function LauncherPage(props: {
         }
       />
 
-      {/* Active Workspace Applications Grid */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">

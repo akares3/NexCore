@@ -19,6 +19,7 @@ import { Badge, Button, Card, Modal, PageHeader, StatCard } from '../components/
 import { apiGet, apiPost, resetSystemDatabase } from '../lib/api';
 import { formatEgp, formatNumber, translateErrorAr } from '../lib/format';
 import { useI18n } from '../lib/i18n';
+import { PluginSlotHost } from '../plugins/slot-registry';
 import type {
   AuthUser,
   BootstrapData,
@@ -413,6 +414,18 @@ export function DashboardPage(props: {
           </Badge>
         </div>
       ) : null}
+
+      {/* Plugin Dashboard Widgets Slot Host */}
+      <PluginSlotHost
+        slotKind="dashboard_widget"
+        context={{
+          bootstrap: props.bootstrap,
+          user: props.user,
+          onNavigate: (target) => props.onNavigate(typeof target === 'string' ? target : target.route),
+          onRefresh: props.onRefresh,
+          notify: props.notify,
+        }}
+      />
 
       {/* Charts Row */}
       <div className="grid gap-5 lg:grid-cols-2">

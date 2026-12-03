@@ -46,6 +46,7 @@ import {
 } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { getActivePluginDependents, getTransitiveActivePluginDependents } from '../lib/uxHelpers';
+import { PluginSlotHost } from '../plugins/slot-registry';
 import type {
   AuthUser,
   BackupLogRecord,
@@ -643,6 +644,18 @@ export function SettingsPage(props: {
           </Button>
         ))}
       </div>
+
+      {/* Plugin Settings Panels Slot Host */}
+      <PluginSlotHost
+        slotKind="settings_panel"
+        context={{
+          bootstrap: props.bootstrap,
+          user: props.user,
+          onNavigate: (target) => props.onNavigate?.(typeof target === 'string' ? target : target.route),
+          onRefresh: props.onRefresh,
+          notify: props.notify,
+        }}
+      />
 
       {tab === 'branches' ? (
         <div className="space-y-6">
@@ -1425,8 +1438,8 @@ export function SettingsPage(props: {
       {/* Add Branch Drawer */}
       <Drawer
         open={branchDrawerOpen}
-        title="إنشاء فرع جديد"
-        subtitle="ينشئ الفرع + مخزن تلقائي + جهاز كاشير + سياسة ضريبة 14%"
+        title={tx('إنشاء فرع جديد', 'Create Branch')}
+        subtitle={tx('ينشئ الفرع مع مخزن وجهاز افتراضي', 'Creates branch with default warehouse and POS')}
         onClose={() => setBranchDrawerOpen(false)}
       >
         <form
@@ -1436,42 +1449,46 @@ export function SettingsPage(props: {
           className="space-y-3.5 text-xs"
         >
           <div>
-            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">اسم الفرع</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('اسم الفرع', 'Branch Name')}
+            </label>
             <input
               type="text"
               value={branchName}
               onChange={(e) => setBranchName(e.target.value)}
-              placeholder="مثال: فرع الزمالك / فرع الإسكندرية"
+              placeholder={tx('فرع الزمالك', 'Zamalek Branch')}
               className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)]"
               required
             />
           </div>
           <div>
             <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-              كود الفرع (اختياري)
+              {tx('كود الفرع (اختياري)', 'Branch Code (Optional)')}
             </label>
             <input
               type="text"
               value={branchCode}
               onChange={(e) => setBranchCode(e.target.value)}
-              placeholder="مثال: BR-ZMLK"
+              placeholder="BR-ZMLK"
               className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)] tabular-nums"
             />
           </div>
           <div>
             <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-              اسم المخزن الافتراضي
+              {tx('اسم المخزن الافتراضي', 'Default Warehouse')}
             </label>
             <input
               type="text"
               value={branchWarehouseName}
               onChange={(e) => setBranchWarehouseName(e.target.value)}
-              placeholder="سيُسمّى مخزن [اسم الفرع] إذا تركته فارغاً"
+              placeholder={tx('المخزن الرئيسي', 'Main Warehouse')}
               className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
             />
           </div>
           <div>
-            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">العنوان</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('العنوان', 'Address')}
+            </label>
             <input
               type="text"
               value={branchAddress}
@@ -1480,7 +1497,9 @@ export function SettingsPage(props: {
             />
           </div>
           <div>
-            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">الهاتف</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('الهاتف', 'Phone')}
+            </label>
             <input
               type="tel"
               value={branchPhone}
@@ -1495,7 +1514,7 @@ export function SettingsPage(props: {
               size="sm"
               onClick={() => setBranchDrawerOpen(false)}
             >
-              إلغاء
+              {t('cancel')}
             </Button>
             <Button
               type="submit"
@@ -1504,7 +1523,7 @@ export function SettingsPage(props: {
               disabled={branchBusy}
               loading={branchBusy}
             >
-              {branchBusy ? 'جاري الإنشاء...' : 'إنشاء الفرع'}
+              {branchBusy ? tx('جاري الإنشاء...', 'Creating...') : tx('إنشاء الفرع', 'Create Branch')}
             </Button>
           </div>
         </form>
@@ -1513,7 +1532,7 @@ export function SettingsPage(props: {
       {/* Add Warehouse Drawer */}
       <Drawer
         open={whDrawerOpen}
-        title="إضافة مخزن جديد"
+        title={tx('إضافة مخزن جديد', 'Add Warehouse')}
         onClose={() => setWhDrawerOpen(false)}
       >
         <form
@@ -1523,7 +1542,9 @@ export function SettingsPage(props: {
           className="space-y-4 text-xs"
         >
           <div>
-            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">تابع لفرع</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('الفرع', 'Branch')}
+            </label>
             <select
               value={whBranchId}
               onChange={(e) => setWhBranchId(e.target.value)}
@@ -1538,23 +1559,23 @@ export function SettingsPage(props: {
           </div>
           <div>
             <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-              اسم المخزن
+              {tx('اسم المخزن', 'Warehouse Name')}
             </label>
             <input
               type="text"
               value={whName}
               onChange={(e) => setWhName(e.target.value)}
-              placeholder="مثال: مخزن التوزيع المركزي"
+              placeholder={tx('مخزن التوزيع', 'Distribution Store')}
               className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)]"
               required
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" size="sm" onClick={() => setWhDrawerOpen(false)}>
-              إلغاء
+              {t('cancel')}
             </Button>
             <Button type="submit" variant="primary" size="sm" disabled={whBusy} loading={whBusy}>
-              {whBusy ? 'جاري الحفظ...' : 'إضافة المخزن'}
+              {whBusy ? tx('جاري الحفظ...', 'Saving...') : tx('إضافة المخزن', 'Add Warehouse')}
             </Button>
           </div>
         </form>
@@ -1575,20 +1596,20 @@ export function SettingsPage(props: {
         >
           <div>
             <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-              اسم الموظف
+              {tx('اسم الموظف', 'Staff Name')}
             </label>
             <input
               type="text"
               value={staffName}
               onChange={(e) => setStaffName(e.target.value)}
-              placeholder="مثال: محمد — كاشير مسائي"
+              placeholder={tx('محمد — كاشير', 'Sara — Cashier')}
               className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)]"
               required
             />
           </div>
           <div>
             <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-              الدور والصلاحية
+              {tx('الدور والصلاحية', 'Role')}
             </label>
             <select
               value={staffRoleId}
@@ -1597,13 +1618,15 @@ export function SettingsPage(props: {
             >
               {props.bootstrap.roles.map((r) => (
                 <option key={r.id} value={r.id}>
-                  {ROLE_AR[r.code] ?? r.name} (خصم حتى {(r.max_order_discount_bps / 100).toFixed(0)}%)
+                  {lang === 'en' ? r.name : (ROLE_AR[r.code] ?? r.name)} ({tx('خصم حتى', 'Max discount')} {(r.max_order_discount_bps / 100).toFixed(0)}%)
                 </option>
               ))}
             </select>
           </div>
           <div>
-            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">الفرع</label>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('الفرع', 'Branch')}
+            </label>
             <select
               value={staffBranchId}
               onChange={(e) => setStaffBranchId(e.target.value)}
@@ -1618,7 +1641,7 @@ export function SettingsPage(props: {
           </div>
           <div>
             <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-              رقم الدخول (PIN)
+              {tx('رقم الدخول (PIN)', 'PIN Code')}
             </label>
             <input
               type="password"
@@ -1626,7 +1649,7 @@ export function SettingsPage(props: {
               minLength={4}
               value={staffPin}
               onChange={(e) => setStaffPin(e.target.value)}
-              placeholder="مثال: 5566"
+              placeholder="••••"
               className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-center text-base font-bold tracking-widest text-[var(--ink-primary)] tabular-nums"
               required
             />
@@ -1638,7 +1661,7 @@ export function SettingsPage(props: {
               size="sm"
               onClick={() => setStaffDrawerOpen(false)}
             >
-              إلغاء
+              {t('cancel')}
             </Button>
             <Button
               type="submit"
@@ -1647,7 +1670,7 @@ export function SettingsPage(props: {
               disabled={staffBusy}
               loading={staffBusy}
             >
-              {staffBusy ? 'جاري الحفظ...' : 'حفظ الموظف'}
+              {staffBusy ? tx('جاري الحفظ...', 'Saving...') : tx('حفظ الموظف', 'Save Staff')}
             </Button>
           </div>
         </form>
@@ -1655,10 +1678,10 @@ export function SettingsPage(props: {
 
       <ManagerPinModal
         open={pendingProposal !== null}
-        title="اعتماد وتنفيذ مقترح NexPilot"
+        title={tx('اعتماد وتنفيذ مقترح NexPilot', 'Approve NexPilot Proposal')}
         description={pendingProposal?.summary_ar ?? ''}
         users={props.bootstrap.users}
-        defaultReason="موافقة المالك على مقترح الذكاء الاصطناعي"
+        defaultReason={tx('موافقة المالك على المقترح', 'Owner proposal approval')}
         busy={proposalBusy}
         onCancel={() => setPendingProposal(null)}
         onConfirm={handleApproveProposal}
@@ -1666,7 +1689,7 @@ export function SettingsPage(props: {
 
       <Modal
         open={rejectingProposal !== null}
-        title="رفض مقترح NexPilot"
+        title={tx('رفض مقترح NexPilot', 'Reject NexPilot Proposal')}
         onClose={() => setRejectingProposal(null)}
       >
         <form
@@ -1680,13 +1703,13 @@ export function SettingsPage(props: {
           </p>
           <div>
             <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-              سبب الرفض
+              {tx('سبب الرفض', 'Rejection Reason')}
             </label>
             <input
               type="text"
               value={rejectReason}
               onChange={(e) => setRejectReason(e.target.value)}
-              placeholder="اكتب سبب رفض المقترح..."
+              placeholder={tx('سبب الرفض', 'Reason')}
               className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)]"
               required
             />
@@ -1698,7 +1721,7 @@ export function SettingsPage(props: {
               size="sm"
               onClick={() => setRejectingProposal(null)}
             >
-              إلغاء
+              {t('cancel')}
             </Button>
             <Button
               type="submit"
@@ -1707,7 +1730,7 @@ export function SettingsPage(props: {
               disabled={proposalBusy}
               loading={proposalBusy}
             >
-              {proposalBusy ? 'جاري الحفظ...' : 'تأكيد الرفض'}
+              {proposalBusy ? tx('جاري الحفظ...', 'Saving...') : tx('تأكيد الرفض', 'Confirm Reject')}
             </Button>
           </div>
         </form>
@@ -1717,8 +1740,8 @@ export function SettingsPage(props: {
         open={resetModalMode !== null}
         title={
           resetModalMode === 'empty'
-            ? 'تأكيد بدء شركة جديدة من الصفر'
-            : 'تأكيد تحميل بيانات العرض التجريبية'
+            ? tx('تأكيد بدء شركة جديدة من الصفر', 'Confirm New Company Setup')
+            : tx('تأكيد تحميل بيانات العرض التجريبية', 'Confirm Demo Data Reload')
         }
         onClose={() => {
           setResetModalMode(null);
@@ -1732,11 +1755,14 @@ export function SettingsPage(props: {
           className="space-y-4 text-xs"
         >
           <p className="leading-relaxed text-[var(--ink-secondary)]">
-            هذا الإجراء يعيد تهيئة قاعدة البيانات بالكامل وينهي كل الجلسات النشطة. أدخل رقم الـ PIN الخاص بالمالك للتأكيد.
+            {tx(
+              'هذا الإجراء يعيد تهيئة البيانات بالكامل وينهي الجلسات النشطة. أدخل رقم PIN المالك للتأكيد.',
+              'This resets system data and ends active sessions. Enter Owner PIN to confirm.',
+            )}
           </p>
           <div>
             <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-              الرقم السري للمالك (Owner PIN)
+              {tx('الرقم السري للمالك (Owner PIN)', 'Owner PIN')}
             </label>
             <input
               type="password"
@@ -1759,7 +1785,7 @@ export function SettingsPage(props: {
                 setResetOwnerPin('');
               }}
             >
-              إلغاء
+              {t('cancel')}
             </Button>
             <Button
               type="submit"
@@ -1768,7 +1794,7 @@ export function SettingsPage(props: {
               disabled={resetBusy || !resetOwnerPin.trim()}
               loading={resetBusy}
             >
-              {resetBusy ? 'جاري التنفيذ...' : 'تأكيد إعادة الضبط'}
+              {resetBusy ? tx('جاري التنفيذ...', 'Working...') : tx('تأكيد إعادة الضبط', 'Confirm Reset')}
             </Button>
           </div>
         </form>
@@ -1777,7 +1803,7 @@ export function SettingsPage(props: {
       {/* Developer PIN Confirmation Modal for Plugin Operations */}
       <Modal
         open={pendingPluginOp !== null}
-        title="تأكيد المطور — رقم PIN المطور"
+        title={tx('تأكيد المطور — PIN المطور', 'Developer Confirmation — PIN')}
         onClose={() => {
           if (!pluginBusy) {
             setPendingPluginOp(null);
@@ -1795,19 +1821,19 @@ export function SettingsPage(props: {
           pendingPluginOp.dependentNames &&
           pendingPluginOp.dependentNames.length > 0 ? (
             <div className="rounded-[var(--radius-control)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 text-xs text-[var(--tone-warning-ink)]">
-              <div className="font-bold">إضافات تابعة نشطة</div>
+              <div className="font-bold">{tx('إضافات تابعة نشطة', 'Active Dependent Plugins')}</div>
               <div className="mt-0.5">
-                سيتم تعطيل الإضافات التابعة معاً:{' '}
+                {tx('سيتم تعطيل الإضافات التابعة معاً:', 'Dependent plugins will be disabled together:')}{' '}
                 <strong>{pendingPluginOp.dependentNames.join('، ')}</strong>
               </div>
             </div>
           ) : null}
           <p className="leading-relaxed text-[var(--ink-secondary)]">
-            أدخل رقم <strong>Developer PIN</strong> للمتابعة.
+            {tx('أدخل رقم PIN المطور للمتابعة.', 'Enter Developer PIN to continue.')}
           </p>
           <div>
             <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-              رقم PIN المطور
+              {tx('رقم PIN المطور', 'Developer PIN')}
             </label>
             <input
               type="password"
@@ -1831,7 +1857,7 @@ export function SettingsPage(props: {
                 setDevPinInput('');
               }}
             >
-              إلغاء
+              {t('cancel')}
             </Button>
             <Button
               type="submit"

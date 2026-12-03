@@ -74,7 +74,7 @@ export function OrdersPage(props: {
   onNavigate: (target: NavRoute | `/${string}`) => void;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
-  const { t, tx } = useI18n();
+  const { lang, t, tx } = useI18n();
   const kitchenEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexkitchen');
   const [ordersTab, setOrdersTab] = useState<'orders' | 'delivery'>('orders');
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -901,11 +901,11 @@ export function OrdersPage(props: {
       {/* Invoice Detail, Connections, Timeline & Refund Drawer */}
       <Drawer
         open={selectedOrder !== null}
-        title={`تفاصيل الفاتورة ${selectedOrder?.order_number ?? ''}`}
+        title={`${tx('تفاصيل الفاتورة', 'Invoice Details')} ${selectedOrder?.order_number ?? ''}`}
         subtitle={
           selectedOrder
             ? `${formatDateTime(selectedOrder.completed_at ?? selectedOrder.created_at)} · ${
-                ORDER_STATUS_AR[selectedOrder.status] ?? selectedOrder.status
+                lang === 'en' ? selectedOrder.status : (ORDER_STATUS_AR[selectedOrder.status] ?? selectedOrder.status)
               }`
             : undefined
         }
@@ -916,22 +916,26 @@ export function OrdersPage(props: {
           <div className="space-y-5 text-xs">
             <div className="grid gap-3 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3.5 sm:grid-cols-3">
               <div>
-                <span className="text-[var(--ink-muted)]">العميل:</span>
+                <span className="text-[var(--ink-muted)]">{tx('العميل:', 'Customer:')}</span>
                 <div className="mt-0.5 font-bold text-[var(--ink-primary)]">
-                  {selectedOrder.customer_name ?? 'عميل عابر'}
+                  {selectedOrder.customer_name ?? tx('عميل عابر', 'Walk-in')}
                 </div>
               </div>
               <div>
-                <span className="text-[var(--ink-muted)]">القناة:</span>
+                <span className="text-[var(--ink-muted)]">{tx('القناة:', 'Channel:')}</span>
                 <div className="mt-0.5 font-bold text-[var(--ink-primary)]">
-                  {ORDER_TYPE_AR[selectedOrder.order_type] ?? selectedOrder.order_type}
+                  {lang === 'en'
+                    ? selectedOrder.order_type
+                    : (ORDER_TYPE_AR[selectedOrder.order_type] ?? selectedOrder.order_type)}
                 </div>
               </div>
               <div>
-                <span className="text-[var(--ink-muted)]">الحالة:</span>
+                <span className="text-[var(--ink-muted)]">{tx('الحالة:', 'Status:')}</span>
                 <div className="mt-0.5">
                   <Badge tone={orderStatusTone(selectedOrder.status)}>
-                    {ORDER_STATUS_AR[selectedOrder.status] ?? selectedOrder.status}
+                    {lang === 'en'
+                      ? selectedOrder.status
+                      : (ORDER_STATUS_AR[selectedOrder.status] ?? selectedOrder.status)}
                   </Badge>
                 </div>
               </div>
@@ -940,7 +944,7 @@ export function OrdersPage(props: {
             {/* Document Connections */}
             {contextLoading ? (
               <div className="rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3 text-[var(--ink-muted)]">
-                جارٍ تحميل السجلات المرتبطة...
+                {tx('جارٍ تحميل السجلات المرتبطة...', 'Loading linked records...')}
               </div>
             ) : docContext ? (
               <ConnectionsBar
@@ -955,15 +959,15 @@ export function OrdersPage(props: {
 
             {/* Items */}
             <div>
-              <h4 className="mb-2 font-bold text-[var(--ink-primary)]">الأصناف</h4>
+              <h4 className="mb-2 font-bold text-[var(--ink-primary)]">{tx('الأصناف', 'Items')}</h4>
               <div className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--outline-subtle)]">
-                <table className="w-full text-right">
+                <table className={`w-full ${lang === 'en' ? 'text-left' : 'text-right'}`}>
                   <thead className="bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
                     <tr>
-                      <th className="px-3 py-2 font-semibold">الصنف</th>
-                      <th className="px-3 py-2 font-semibold">الكمية</th>
-                      <th className="px-3 py-2 font-semibold">السعر</th>
-                      <th className="px-3 py-2 font-semibold">الإجمالي</th>
+                      <th className="px-3 py-2 font-semibold">{tx('الصنف', 'Item')}</th>
+                      <th className="px-3 py-2 font-semibold">{tx('الكمية', 'Qty')}</th>
+                      <th className="px-3 py-2 font-semibold">{tx('السعر', 'Price')}</th>
+                      <th className="px-3 py-2 font-semibold">{tx('الإجمالي', 'Total')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--outline-subtle)]">
@@ -974,10 +978,10 @@ export function OrdersPage(props: {
                         </td>
                         <td className="px-3 py-2 tabular-nums">{it.quantity}</td>
                         <td className="px-3 py-2 tabular-nums">
-                          {formatEgp(it.unit_price_piasters)}
+                          {formatEgp(it.unit_price_piasters, lang)}
                         </td>
                         <td className="px-3 py-2 font-bold tabular-nums">
-                          {formatEgp(it.line_total_piasters)}
+                          {formatEgp(it.line_total_piasters, lang)}
                         </td>
                       </tr>
                     ))}
@@ -989,28 +993,28 @@ export function OrdersPage(props: {
             {/* Totals Breakdown */}
             <div className="space-y-1.5 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] p-3.5 tabular-nums">
               <div className="flex justify-between text-[var(--ink-secondary)]">
-                <span>صافي قبل الضريبة:</span>
-                <span>{formatEgp(selectedOrder.subtotal_piasters)}</span>
+                <span>{tx('صافي قبل الضريبة:', 'Subtotal:')}</span>
+                <span>{formatEgp(selectedOrder.subtotal_piasters, lang)}</span>
               </div>
               {selectedOrder.discount_piasters > 0 ? (
                 <div className="flex justify-between text-[var(--tone-danger-ink)]">
-                  <span>الخصم:</span>
-                  <span>-{formatEgp(selectedOrder.discount_piasters)}</span>
+                  <span>{tx('الخصم:', 'Discount:')}</span>
+                  <span>-{formatEgp(selectedOrder.discount_piasters, lang)}</span>
                 </div>
               ) : null}
               <div className="flex justify-between text-[var(--ink-secondary)]">
-                <span>ضريبة القيمة المضافة (14%):</span>
-                <span>{formatEgp(selectedOrder.tax_piasters)}</span>
+                <span>{tx('ضريبة القيمة المضافة:', 'VAT:')}</span>
+                <span>{formatEgp(selectedOrder.tax_piasters, lang)}</span>
               </div>
               <div className="flex justify-between border-t border-[var(--outline-subtle)] pt-2 text-sm font-extrabold text-[var(--ink-primary)]">
-                <span>الإجمالي النهائي:</span>
-                <span>{formatEgp(selectedOrder.total_piasters)}</span>
+                <span>{tx('الإجمالي النهائي:', 'Grand Total:')}</span>
+                <span>{formatEgp(selectedOrder.total_piasters, lang)}</span>
               </div>
             </div>
 
             {/* Payments */}
             <div>
-              <h4 className="mb-2 font-bold text-[var(--ink-primary)]">المدفوعات المسجلة</h4>
+              <h4 className="mb-2 font-bold text-[var(--ink-primary)]">{tx('المدفوعات المسجلة', 'Recorded Payments')}</h4>
               <div className="space-y-1.5">
                 {selectedOrder.payments.map((p) => (
                   <div
@@ -1019,14 +1023,14 @@ export function OrdersPage(props: {
                   >
                     <div className="flex items-center gap-2">
                       <Badge tone={p.payment_kind === 'refund' ? 'danger' : 'success'}>
-                        {p.payment_kind === 'refund' ? 'مرتجع' : 'تحصيل'}
+                        {p.payment_kind === 'refund' ? tx('مرتجع', 'Refund') : tx('تحصيل', 'Sale')}
                       </Badge>
                       <span className="font-semibold text-[var(--ink-primary)]">
-                        {PAYMENT_METHOD_AR[p.payment_method] ?? p.payment_method}
+                        {lang === 'en' ? p.payment_method : (PAYMENT_METHOD_AR[p.payment_method] ?? p.payment_method)}
                       </span>
                     </div>
                     <span className="font-bold text-[var(--ink-primary)] tabular-nums">
-                      {formatEgp(p.amount_piasters)}
+                      {formatEgp(p.amount_piasters, lang)}
                     </span>
                   </div>
                 ))}

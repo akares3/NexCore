@@ -219,6 +219,10 @@ export function translateError(raw: string, lang: LanguageCode = 'ar'): string {
     if (raw.includes('DEVICE_SHIFT_ALREADY_OPEN')) return 'A shift is already open on this device';
     if (raw.includes('LAST_ACTIVE_OWNER_PROTECTED')) return 'Cannot deactivate or demote the last active owner';
     if (raw.includes('LAST_ACTIVE_BRANCH_PROTECTED')) return 'Cannot deactivate the last active branch';
+    if (raw.includes('LICENSE_EXPIRED')) return 'Commercial license expired past grace period';
+    if (raw.includes('LICENSE_MACHINE_MISMATCH')) return 'License key is bound to another machine';
+    if (raw.includes('INVALID_LICENSE')) return 'Invalid license key';
+    if (raw.includes('PLUGIN_DISABLED')) return 'This module is disabled for the current branch';
     return raw;
   }
   if (!raw) return 'حدث خطأ غير متوقع';
@@ -254,6 +258,18 @@ export function translateError(raw: string, lang: LanguageCode = 'ar'): string {
   }
   if (raw.includes('LAST_ACTIVE_BRANCH_PROTECTED')) {
     return 'لا يمكن إيقاف آخر فرع نشط في النظام.';
+  }
+  if (raw.includes('LICENSE_EXPIRED')) {
+    return 'انتهت صلاحية الترخيص التجاري بعد انتهاء فترة السماح.';
+  }
+  if (raw.includes('LICENSE_MACHINE_MISMATCH')) {
+    return 'مفتاح الترخيص مخصص لجهاز آخر.';
+  }
+  if (raw.includes('INVALID_LICENSE')) {
+    return 'مفتاح الترخيص غير صالح.';
+  }
+  if (raw.includes('PLUGIN_DISABLED')) {
+    return 'هذه الوحدة معطّلة حالياً في هذا الفرع.';
   }
   return raw;
 }

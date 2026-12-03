@@ -1,0 +1,37 @@
+flowchart TB
+  subgraph Kernel["NexCore Kernel (@nexcore/database + @nexcore/core)"]
+    DB[(61 Immutable Tables + 16 Triggers)]
+    BR["branch-resolver.ts + CLI --list"]
+    PRT["Shared ESC/POS + TCP 9100 + USB Spooler"]
+    MCP["MCP JSON-RPC 2.0 + P2-1 Hardening"]
+  end
+
+  subgraph Harness["Business OS Runtime (@nexcore/plugin-harness)"]
+    LIC["OfflineEd25519LicenseProvider + Machine ID (7-Day Grace / core_free NexBooks)"]
+    MAN["Manifest-Driven Guard & Dynamic Presets"]
+    CHATSTORE["Per-Branch JSON Chat & Extensible Quick Prompts"]
+  end
+
+  subgraph Pilot["NexPilot Engine (@nexcore/nexpilot)"]
+    ACP["AcpCliProviderAdapter (OpenCode + Antigravity)"]
+    OLL["OllamaProviderAdapter (/api/tags + NDJSON Stream)"]
+    ORCH["NexPilotChatOrchestrator (role_ai_agent + Dry-Run)"]
+  end
+
+  subgraph Sync["Cloud Sync (@nexcore/sync-engine)"]
+    SUPA["Env-Only Supabase Config (fail-fast / offline_only)"]
+    SQL["supabase/schema.sql (UNIQUE idempotency_key + RLS)"]
+  end
+
+  subgraph WebShell["Decoupled Web Shell (Server + Client)"]
+    SRV["bootstrap.enrich + http.preauth + SSE Stream + 403 Gates"]
+    CAT["ClientPluginCatalog + ClientSlotRegistry (PluginErrorBoundary)"]
+    UI["4-Tab PilotPage + License Card + Printer Hardware + Zero AI-Slop AR/EN"]
+  end
+
+  Kernel --> Harness
+  Harness --> Pilot
+  Kernel --> Sync
+  Sync --> WebShell
+  Harness --> WebShell
+  Pilot --> WebShell

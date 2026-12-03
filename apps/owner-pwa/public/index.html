@@ -227,7 +227,7 @@
     }
 
     function fmtEgp(piasters) {
-      return (Number(piasters || 0) / 100).toFixed(2) + ' EGP';
+      return (Number(piasters || 0) / 100).toFixed(2) + (currentLang === 'en' ? ' EGP' : ' ج.م');
     }
 
     function applySnapshot(model) {

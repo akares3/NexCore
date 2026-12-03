@@ -1,4 +1,5 @@
 import type { BadgeTone, TimelineEntry } from '@nexcore/ui';
+import { clientPluginCatalog } from '../plugins/descriptors.js';
 import { formatEgp, formatNumber, ORDER_STATUS_AR } from './format.js';
 import type {
   BootstrapData,
@@ -321,35 +322,18 @@ export function isRouteEnabledForBootstrap(
   route: NavRoute,
   recordId?: string,
 ): boolean {
-  switch (route) {
-    case 'launcher':
-    case 'plugins':
-    case 'settings':
-      return true;
-    case 'dashboard':
-      return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexpulse');
-    case 'pos':
-    case 'orders':
-    case 'shifts':
-      return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexcash');
-    case 'kds':
-      return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexkitchen');
-    case 'catalog':
-    case 'stock':
-    case 'purchases':
-      return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexstock');
-    case 'customers':
-      return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexcrm');
-    case 'accounting':
-      return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexbooks');
-    case 'reports':
-      return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexreports');
-    case 'pilot':
-      return isBootstrapPluginEnabled(bootstrap, 'nexcore.plugin.nexpilot');
-    case 'plugin':
-      if (!recordId) return false;
-      return isBootstrapPluginEnabled(bootstrap, recordId);
+  if (route === 'launcher' || route === 'plugins' || route === 'settings') {
+    return true;
   }
+  if (route === 'plugin') {
+    if (!recordId) return false;
+    return isBootstrapPluginEnabled(bootstrap, recordId);
+  }
+  const ownerPluginId = clientPluginCatalog.getRouteOwnerPluginId(route);
+  if (!ownerPluginId) {
+    return false;
+  }
+  return isBootstrapPluginEnabled(bootstrap, ownerPluginId);
 }
 
 export function getEnabledNavRoutes(

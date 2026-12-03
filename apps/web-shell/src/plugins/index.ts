@@ -1,6 +1,9 @@
+import { NexPilotChatOrchestrator } from '@nexcore/nexpilot';
 import {
   NexCorePluginRuntime,
+  OfflineEd25519LicenseProvider,
   type NexCorePluginHarness,
+  type RuntimePluginDefinition,
 } from '@nexcore/plugin-harness';
 import {
   PluginRouteRegistry,
@@ -28,6 +31,17 @@ export {
   nexstockServerPlugin,
 };
 
+export const OFFICIAL_SERVER_PLUGINS: readonly RuntimePluginDefinition[] = [
+  nexbooksServerPlugin,
+  nexreportsServerPlugin,
+  nexstockServerPlugin,
+  nexcashServerPlugin,
+  nexcrmServerPlugin,
+  nexkitchenServerPlugin,
+  nexpulseServerPlugin,
+  nexpilotServerPlugin,
+];
+
 export interface BootstrappedWebShellRuntime {
   runtime: NexCorePluginRuntime;
   routeRegistry: PluginRouteRegistry;
@@ -38,8 +52,9 @@ export interface BootstrappedWebShellRuntime {
  * Composes the real Everything-is-a-Plugin runtime for the Web Shell server:
  * - Registers all 5 Capability Seam providers (`sessionStore`, `pluginEntitlement`,
  *   `cloudSyncTransport`, `printTransport`, `nexpilotProvider`)
- * - Loads all 7 official runtime plugins in topological dependency order
- * - Wires decoupled cross-plugin event hooks (`pos.order.completed`, `pos.order.firedToKitchen`)
+ * - Loads all 8 official runtime plugins in topological dependency order
+ * - Wires decoupled cross-plugin event hooks (`bootstrap.enrich`, `http.preauth`,
+ *   `pos.order.completed`, `pos.order.firedToKitchen`)
  */
 export function createWebShellPluginRuntime(
   harness: NexCorePluginHarness,
@@ -52,15 +67,26 @@ export function createWebShellPluginRuntime(
   runtime.provide('http.routes', routeRegistry);
   runtime.provide('plugin.registry', harness);
   runtime.provide('runtime.hookLog', hookLog);
+  runtime.provide(
+    'license.provider',
+    seams.licenseProvider ?? new OfflineEd25519LicenseProvider(),
+  );
+  runtime.provide(
+    'nexpilot.chatOrchestrator',
+    seams.chatOrchestrator ?? new NexPilotChatOrchestrator(),
+  );
 
   // Wire all 5 Capability Seams via registerProvider -> resolved via runtime.resolveProvider(...)
   runtime.registerProvider('sessionStore', 'in_memory_session_store', seams.sessionStore, {
     priority: 10,
   });
-  runtime.registerProvider('pluginEntitlement', 'local_developer_pin_gate', seams.pluginEntitlement, {
-    priority: 10,
-  });
-  runtime.registerProvider('cloudSyncTransport', 'in_memory_cloud_sync_transport', seams.cloudSyncTransport, {
+  runtime.registerProvider(
+    'pluginEntitlement',
+    seams.pluginEntitlement.id || 'local_developer_pin_gate',
+    seams.pluginEntitlement,
+    { priority: 10 },
+  );
+  runtime.registerProvider('cloudSyncTransport', 'configured_cloud_sync_transport', seams.cloudSyncTransport, {
     priority: 10,
   });
   runtime.registerProvider('printTransport', seams.printTransport.transportId, seams.printTransport, {
@@ -71,14 +97,9 @@ export function createWebShellPluginRuntime(
   });
 
   // Load all 8 official plugins in topological dependency order
-  runtime.use(nexbooksServerPlugin);
-  runtime.use(nexreportsServerPlugin);
-  runtime.use(nexstockServerPlugin);
-  runtime.use(nexcashServerPlugin);
-  runtime.use(nexcrmServerPlugin);
-  runtime.use(nexkitchenServerPlugin);
-  runtime.use(nexpulseServerPlugin);
-  runtime.use(nexpilotServerPlugin);
+  for (const plugin of OFFICIAL_SERVER_PLUGINS) {
+    runtime.use(plugin);
+  }
 
   return { runtime, routeRegistry, hookLog };
 }

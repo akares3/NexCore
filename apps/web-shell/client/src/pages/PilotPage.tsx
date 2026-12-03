@@ -1,15 +1,25 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  AlertCircle,
   Bot,
   CheckCircle2,
   Cpu,
+  Eye,
+  EyeOff,
   Hammer,
   Link2,
   Lock,
+  MessageSquarePlus,
+  Pencil,
   RefreshCw,
+  Send,
+  Settings2,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
+  Square,
   Terminal,
+  Trash2,
   Unlink,
   Wrench,
 } from 'lucide-react';
@@ -20,18 +30,183 @@ import {
   apiPost,
   buildCreatorPluginApi,
   connectPilotAgentApi,
+  deletePilotChatSessionApi,
+  deleteQuickPromptApi,
   disconnectPilotAgentApi,
   fetchPilotAgentsApi,
+  fetchPilotChatModelsApi,
+  getPilotChatSessionApi,
+  listPilotChatSessionsApi,
+  listQuickPromptsApi,
   previewCreatorPluginApi,
+  streamPilotChatTurnApi,
+  upsertQuickPromptApi,
+  type AntigravityTempCacheReportDto,
+  type PilotChatEngineId,
+  type PilotChatModelDto,
   type PilotConnectionDto,
   type PilotCreatorPreviewDto,
   type PilotScannedAgentDto,
 } from '../lib/api';
-import { PROPOSAL_STATUS_AR, formatDateTime, translateErrorAr } from '../lib/format';
+import { formatDateTime, formatNumber, translateError } from '../lib/format';
 import { useI18n } from '../lib/i18n';
-import type { AuthUser, BootstrapData, NavRoute, ProposalRecord } from '../lib/types';
+import type {
+  AuthUser,
+  BootstrapData,
+  NavRoute,
+  PilotChatSession,
+  PilotChatTurn,
+  PilotQuickPrompt,
+  ProposalRecord,
+  QuickPromptCategory,
+} from '../lib/types';
 
-export type PilotTabId = 'copilot' | 'studio';
+export type PilotTabId = 'copilot' | 'proposals' | 'config' | 'studio';
+
+interface ChatUiMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  createdAt: string;
+  engine?: string;
+  model?: string;
+  proposal?: ProposalRecord;
+  proposalRef?: {
+    proposal_id: string;
+    action_name: string;
+    summary_ar: string;
+    status: 'pending_approval' | 'executed' | 'rejected';
+  };
+}
+
+function isValidPilotTab(raw: string | undefined): raw is PilotTabId {
+  return raw === 'copilot' || raw === 'proposals' || raw === 'config' || raw === 'studio';
+}
+
+function formatBytesCompact(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function InlineChatProposalCard(props: {
+  proposalId: string;
+  summaryAr: string;
+  actionName: string;
+  status: 'pending_approval' | 'executed' | 'rejected' | 'failed';
+  activeDeviceId: string;
+  onRefresh: () => Promise<void>;
+  notify: (kind: 'success' | 'error' | 'info', text: string) => void;
+  onStatusChange: (proposalId: string, nextStatus: 'executed' | 'rejected') => void;
+}): JSX.Element {
+  const { lang, tx } = useI18n();
+  const [ownerPin, setOwnerPin] = useState<string>('');
+  const [busy, setBusy] = useState<boolean>(false);
+
+  const handleApproveInline = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!ownerPin.trim()) return;
+    setBusy(true);
+    try {
+      await apiPost('/api/proposals/approve', {
+        proposal_id: props.proposalId,
+        approver_pin: ownerPin.trim(),
+        device_id: props.activeDeviceId,
+        reason: 'موافق عليه من محادثة NexPilot',
+      });
+      setOwnerPin('');
+      props.onStatusChange(props.proposalId, 'executed');
+      props.notify('success', tx('تم تنفيذ المقترح بعد اعتماد PIN المالك', 'Proposal approved and executed'));
+      await props.onRefresh();
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRejectInline = async (): Promise<void> => {
+    setBusy(true);
+    try {
+      await apiPost('/api/proposals/reject', {
+        proposal_id: props.proposalId,
+        reason: 'رفض من محادثة NexPilot',
+      });
+      props.onStatusChange(props.proposalId, 'rejected');
+      props.notify('info', tx('تم رفض المقترح وتوثيق القرار', 'Proposal rejected'));
+      await props.onRefresh();
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      data-inline-proposal-id={props.proposalId}
+      className="mt-2.5 rounded-[var(--radius-card)] border border-[var(--outline-strong)] bg-[var(--surface-base)] p-3 text-xs space-y-2.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="font-bold text-[var(--ink-primary)]">{props.summaryAr}</div>
+        <Badge
+          tone={
+            props.status === 'executed'
+              ? 'success'
+              : props.status === 'rejected' || props.status === 'failed'
+                ? 'danger'
+                : 'warning'
+          }
+        >
+          {props.status === 'executed'
+            ? tx('تم التنفيذ', 'Executed')
+            : props.status === 'rejected'
+              ? tx('مرفوض', 'Rejected')
+              : props.status === 'failed'
+                ? tx('فشل', 'Failed')
+                : tx('بانتظار الاعتماد', 'Pending PIN')}
+        </Badge>
+      </div>
+
+      <div className="text-[11px] text-[var(--ink-muted)]">
+        {tx('العملية المقترحة:', 'Suggested action:')} <span className="font-semibold">{props.actionName}</span>
+      </div>
+
+      {props.status === 'pending_approval' ? (
+        <form onSubmit={(e) => void handleApproveInline(e)} className="flex flex-wrap items-center gap-2 pt-1">
+          <input
+            type="password"
+            inputMode="numeric"
+            value={ownerPin}
+            onChange={(e) => setOwnerPin(e.target.value)}
+            placeholder={tx('PIN المالك', 'Owner PIN')}
+            disabled={busy}
+            className="h-8 w-32 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-2.5 text-center text-xs font-bold tracking-widest text-[var(--ink-primary)] tabular-nums"
+          />
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            loading={busy}
+            disabled={busy || !ownerPin.trim()}
+          >
+            {tx('اعتماد وتنفيذ', 'Approve')}
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            disabled={busy}
+            onClick={() => void handleRejectInline()}
+          >
+            {tx('رفض', 'Reject')}
+          </Button>
+        </form>
+      ) : null}
+    </div>
+  );
+}
 
 export function PilotPage(props: {
   bootstrap: BootstrapData;
@@ -42,17 +217,46 @@ export function PilotPage(props: {
   onRefresh: () => Promise<void>;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
-  const { t, tx } = useI18n();
+  const { lang, t, tx } = useI18n();
   const [tab, setTab] = useState<PilotTabId>(
-    props.activeTab === 'studio' ? 'studio' : 'copilot',
+    isValidPilotTab(props.activeTab) ? props.activeTab : 'copilot',
   );
+
+  // Agents & Config tab state
   const [agents, setAgents] = useState<PilotScannedAgentDto[]>([]);
   const [connections, setConnections] = useState<PilotConnectionDto[]>([]);
+  const [tempCacheReport, setTempCacheReport] = useState<AntigravityTempCacheReportDto | null>(null);
   const [loadingAgents, setLoadingAgents] = useState<boolean>(false);
   const [connectBusyId, setConnectBusyId] = useState<string | null>(null);
   const [scopeAllBranches, setScopeAllBranches] = useState<boolean>(false);
 
-  // Proposal decision modals (Owner PIN)
+  // Embedded Chat state
+  const [sessions, setSessions] = useState<PilotChatSession[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatUiMessage[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState<boolean>(false);
+  const [engineId, setEngineId] = useState<PilotChatEngineId>('opencode');
+  const [models, setModels] = useState<PilotChatModelDto[]>([]);
+  const [selectedModel, setSelectedModel] = useState<string>('');
+  const [loadingModels, setLoadingModels] = useState<boolean>(false);
+  const [promptInput, setPromptInput] = useState<string>('');
+  const [streaming, setStreaming] = useState<boolean>(false);
+  const [offlineBannerReason, setOfflineBannerReason] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const chatBottomRef = useRef<HTMLDivElement | null>(null);
+
+  // Quick Prompts state
+  const [quickPrompts, setQuickPrompts] = useState<PilotQuickPrompt[]>([]);
+  const [allQuickPrompts, setAllQuickPrompts] = useState<PilotQuickPrompt[]>([]);
+  const [quickModalOpen, setQuickModalOpen] = useState<boolean>(false);
+  const [editingPromptId, setEditingPromptId] = useState<string | null>(null);
+  const [qpTitleAr, setQpTitleAr] = useState<string>('');
+  const [qpTitleEn, setQpTitleEn] = useState<string>('');
+  const [qpText, setQpText] = useState<string>('');
+  const [qpCategory, setQpCategory] = useState<QuickPromptCategory>('custom');
+  const [qpBusy, setQpBusy] = useState<boolean>(false);
+
+  // Proposal decision modals (Proposals tab)
   const [approvingProposal, setApprovingProposal] = useState<ProposalRecord | null>(null);
   const [rejectingProposal, setRejectingProposal] = useState<ProposalRecord | null>(null);
   const [rejectReason, setRejectReason] = useState<string>('مرفوض بعد المراجعة');
@@ -71,8 +275,14 @@ export function PilotPage(props: {
   const [devPin, setDevPin] = useState<string>('');
   const [creatorBusy, setCreatorBusy] = useState<boolean>(false);
 
+  const branchId = props.bootstrap.active_branch_id;
+  const activeDeviceId =
+    props.bootstrap.devices.find((d) => d.branch_id === branchId)?.id ??
+    props.bootstrap.devices[0]?.id ??
+    'device_srv_br1';
+
   useEffect(() => {
-    if (props.activeTab === 'studio' || props.activeTab === 'copilot') {
+    if (isValidPilotTab(props.activeTab)) {
       setTab(props.activeTab);
     }
   }, [props.activeTab]);
@@ -82,44 +292,324 @@ export function PilotPage(props: {
     props.onTabChange?.(next);
   };
 
-  const loadAgents = async (probe = false): Promise<void> => {
-    setLoadingAgents(true);
+  const mapSessionTurns = useCallback(
+    (turns: readonly PilotChatTurn[]): ChatUiMessage[] =>
+      turns.map((turn) => ({
+        id: turn.turn_id,
+        role: turn.role,
+        content: turn.content,
+        createdAt: turn.created_at,
+        engine: turn.engine,
+        model: turn.model,
+        proposalRef: turn.proposal,
+      })),
+    [],
+  );
+
+  const loadAgents = useCallback(
+    async (probe = false): Promise<void> => {
+      setLoadingAgents(true);
+      try {
+        const res = await fetchPilotAgentsApi(probe);
+        setAgents(res.agents);
+        setConnections(res.connections);
+        setTempCacheReport(res.antigravity_temp_cache ?? null);
+      } catch (err: unknown) {
+        props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+      } finally {
+        setLoadingAgents(false);
+      }
+    },
+    [lang, props],
+  );
+
+  const loadSessions = useCallback(async (): Promise<void> => {
+    setLoadingSessions(true);
     try {
-      const res = await fetchPilotAgentsApi(probe);
-      setAgents(res.agents);
-      setConnections(res.connections);
-    } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      const list = await listPilotChatSessionsApi(branchId, activeDeviceId);
+      setSessions(list);
+      setActiveSessionId(null);
+      setMessages([]);
+    } catch {
+      setSessions([]);
     } finally {
-      setLoadingAgents(false);
+      setLoadingSessions(false);
     }
-  };
+  }, [branchId, activeDeviceId]);
+
+  const loadQuickPrompts = useCallback(async (): Promise<void> => {
+    try {
+      const [visible, all] = await Promise.all([
+        listQuickPromptsApi(activeDeviceId, false),
+        listQuickPromptsApi(activeDeviceId, true),
+      ]);
+      setQuickPrompts(visible);
+      setAllQuickPrompts(all);
+    } catch {
+      // Non-fatal in case plugin disabled or offline
+    }
+  }, [activeDeviceId]);
+
+  const loadModels = useCallback(async (eng: PilotChatEngineId): Promise<void> => {
+    setLoadingModels(true);
+    try {
+      const res = await fetchPilotChatModelsApi(eng);
+      setModels(res.models);
+      if (res.antigravityTempCache) {
+        setTempCacheReport(res.antigravityTempCache);
+      }
+      const def = res.models.find((m) => m.isDefault) ?? res.models[0];
+      setSelectedModel(def?.id ?? '');
+    } catch {
+      setModels([]);
+      setSelectedModel('');
+    } finally {
+      setLoadingModels(false);
+    }
+  }, []);
 
   useEffect(() => {
     void loadAgents(false);
-  }, []);
+  }, [loadAgents]);
 
-  const activeDeviceId =
-    props.bootstrap.devices.find((d) => d.branch_id === props.bootstrap.active_branch_id)?.id ??
-    props.bootstrap.devices[0]?.id ??
-    'device_srv_br1';
+  useEffect(() => {
+    void loadSessions();
+    void loadQuickPrompts();
+  }, [loadSessions, loadQuickPrompts]);
+
+  useEffect(() => {
+    void loadModels(engineId);
+    setOfflineBannerReason(null);
+  }, [engineId, loadModels]);
+
+  const selectedAgentInfo = useMemo(
+    () => agents.find((a) => a.id === engineId) ?? null,
+    [agents, engineId],
+  );
+
+  const isSelectedEngineOffline = useMemo(() => {
+    if (offlineBannerReason) return true;
+    if (!selectedAgentInfo) return false;
+    return selectedAgentInfo.status === 'not_installed' || selectedAgentInfo.status === 'needs_login';
+  }, [offlineBannerReason, selectedAgentInfo]);
+
+  const handleSelectSession = async (session: PilotChatSession): Promise<void> => {
+    setActiveSessionId(session.session_id);
+    setMessages(mapSessionTurns(session.turns));
+    try {
+      const full = await getPilotChatSessionApi(branchId, session.session_id, activeDeviceId);
+      if (full) {
+        setMessages(mapSessionTurns(full.turns));
+      }
+    } catch {
+      // Keep cached session turns
+    }
+  };
+
+  const handleNewChat = (): void => {
+    if (streaming) {
+      abortRef.current?.abort();
+      setStreaming(false);
+    }
+    setActiveSessionId(null);
+    setMessages([]);
+    setOfflineBannerReason(null);
+  };
+
+  const handleDeleteSession = async (sessionId: string): Promise<void> => {
+    try {
+      await deletePilotChatSessionApi(branchId, sessionId, activeDeviceId);
+      setSessions((prev) => prev.filter((s) => s.session_id !== sessionId));
+      if (activeSessionId === sessionId) {
+        setActiveSessionId(null);
+        setMessages([]);
+      }
+      props.notify('info', tx('تم حذف المحادثة', 'Conversation deleted'));
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    }
+  };
+
+  const sendChatMessage = async (textOverride?: string): Promise<void> => {
+    const content = (textOverride ?? promptInput).trim();
+    if (!content || streaming) return;
+
+    if (!textOverride) {
+      setPromptInput('');
+    }
+    setOfflineBannerReason(null);
+
+    const userMsgId = `msg_u_${Date.now()}`;
+    const assistantMsgId = `msg_a_${Date.now() + 1}`;
+    const nowIso = new Date().toISOString();
+
+    const historySnapshot = messages
+      .filter((m): m is ChatUiMessage & { role: 'user' | 'assistant' } => m.role === 'user' || m.role === 'assistant')
+      .slice(-10)
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    setMessages((prev) => [
+      ...prev,
+      { id: userMsgId, role: 'user', content, createdAt: nowIso },
+      { id: assistantMsgId, role: 'assistant', content: '', createdAt: nowIso, engine: engineId, model: selectedModel },
+    ]);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setStreaming(true);
+
+    let resolvedSessionId = activeSessionId ?? undefined;
+
+    try {
+      await streamPilotChatTurnApi({
+        branchId,
+        sessionId: resolvedSessionId,
+        engineId,
+        model: selectedModel || undefined,
+        prompt: content,
+        history: historySnapshot,
+        signal: controller.signal,
+        onEvent: (ev) => {
+          if (ev.session_id && !resolvedSessionId) {
+            resolvedSessionId = ev.session_id;
+            setActiveSessionId(ev.session_id);
+          }
+          if (ev.type === 'delta' && ev.text) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantMsgId ? { ...m, content: `${m.content}${ev.text}` } : m,
+              ),
+            );
+          } else if (ev.type === 'proposal' && ev.proposal) {
+            const prop = ev.proposal;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantMsgId ? { ...m, proposal: prop } : m,
+              ),
+            );
+            void props.onRefresh();
+          } else if (ev.type === 'error') {
+            if (ev.offline_engine) {
+              setOfflineBannerReason(ev.error ?? 'ENGINE_OFFLINE');
+            }
+            if (ev.text) {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantMsgId
+                    ? { ...m, content: m.content ? `${m.content}\n${ev.text}` : ev.text ?? '' }
+                    : m,
+                ),
+              );
+            } else if (ev.error) {
+              props.notify('error', translateError(ev.error, lang));
+            }
+          } else if (ev.type === 'done') {
+            if (ev.offline_engine) {
+              setOfflineBannerReason(ev.error ?? 'ENGINE_OFFLINE');
+            }
+            void listPilotChatSessionsApi(branchId, activeDeviceId).then((list) => {
+              setSessions(list);
+            });
+          }
+        },
+      });
+    } catch (err: unknown) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        const msg = translateError(err instanceof Error ? err.message : String(err), lang);
+        props.notify('error', msg);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId && !m.content
+              ? { ...m, content: tx('تعذّر إكمال الرد. يمكنك مراجعة إعدادات المحرك.', 'Could not complete response. Check engine settings.') }
+              : m,
+          ),
+        );
+      }
+    } finally {
+      setStreaming(false);
+      abortRef.current = null;
+      window.setTimeout(() => chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
+    }
+  };
+
+  const handleSaveQuickPrompt = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!qpTitleAr.trim() || !qpText.trim()) return;
+    setQpBusy(true);
+    try {
+      await upsertQuickPromptApi(
+        {
+          id: editingPromptId ?? undefined,
+          title_ar: qpTitleAr.trim(),
+          title_en: qpTitleEn.trim() || qpTitleAr.trim(),
+          prompt_text: qpText.trim(),
+          category: qpCategory,
+        },
+        activeDeviceId,
+      );
+      setEditingPromptId(null);
+      setQpTitleAr('');
+      setQpTitleEn('');
+      setQpText('');
+      setQpCategory('custom');
+      await loadQuickPrompts();
+      props.notify('success', tx('تم حفظ الاختصار', 'Prompt saved'));
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setQpBusy(false);
+    }
+  };
+
+  const handleTogglePromptVisibility = async (qp: PilotQuickPrompt): Promise<void> => {
+    try {
+      await upsertQuickPromptApi(
+        {
+          id: qp.id,
+          title_ar: qp.title_ar,
+          title_en: qp.title_en,
+          prompt_text: qp.prompt_text,
+          category: qp.category,
+          is_hidden: !qp.is_hidden,
+          order: qp.order,
+        },
+        activeDeviceId,
+      );
+      await loadQuickPrompts();
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    }
+  };
+
+  const handleDeletePrompt = async (id: string): Promise<void> => {
+    try {
+      await deleteQuickPromptApi(id, activeDeviceId);
+      await loadQuickPrompts();
+      props.notify('info', tx('تم حذف الاختصار', 'Prompt deleted'));
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    }
+  };
 
   const handleConnect = async (agentId: string): Promise<void> => {
     setConnectBusyId(agentId);
     try {
       const res = await connectPilotAgentApi({
         agentId,
-        branchId: props.bootstrap.active_branch_id,
+        branchId,
         allBranches: scopeAllBranches,
       });
       setConnections(res.connections);
       props.notify(
         'success',
-        `تم ربط ${agentId} بضغطة زر مع أخذ نسخة احتياطية وإصدار توكن معزول (${res.connection.all_branches ? 'كل الفروع' : res.connection.branch_id}).`,
+        tx(
+          `تم ربط ${agentId} بنجاح (${res.connection.all_branches ? 'كل الفروع' : res.connection.branch_id}).`,
+          `Connected ${agentId} (${res.connection.all_branches ? 'all branches' : res.connection.branch_id}).`,
+        ),
       );
       await props.onRefresh();
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setConnectBusyId(null);
     }
@@ -130,10 +620,10 @@ export function PilotPage(props: {
     try {
       const res = await disconnectPilotAgentApi({ agentId });
       setConnections(res.connections);
-      props.notify('success', `تم فصل ${agentId} وإلغاء التوكن فوراً وتنظيف ملفات الربط.`);
+      props.notify('success', tx(`تم فصل ${agentId} بنجاح.`, `Disconnected ${agentId}.`));
       await props.onRefresh();
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setConnectBusyId(null);
     }
@@ -151,10 +641,10 @@ export function PilotPage(props: {
         reason: approval.reason || 'موافق عليه عبر NexPilot',
       });
       setApprovingProposal(null);
-      props.notify('success', 'تم تنفيذ المقترح بعد موافقة المالك برقم الـ PIN وتسجيله في المراجعة.');
+      props.notify('success', tx('تم تنفيذ المقترح بعد اعتماد المالك.', 'Proposal executed after Owner PIN approval.'));
       await props.onRefresh();
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setProposalBusy(false);
     }
@@ -171,10 +661,10 @@ export function PilotPage(props: {
       });
       setRejectingProposal(null);
       setRejectReason('مرفوض بعد المراجعة');
-      props.notify('info', 'تم رفض المقترح وتوثيق السبب في سجل الرقابة.');
+      props.notify('info', tx('تم رفض المقترح وتوثيق السبب.', 'Proposal rejected and logged.'));
       await props.onRefresh();
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setProposalBusy(false);
     }
@@ -185,7 +675,7 @@ export function PilotPage(props: {
     setCreatorBusy(true);
     try {
       const res = await previewCreatorPluginApi({
-        branchId: props.bootstrap.active_branch_id,
+        branchId,
         request: {
           slug,
           brand_name: brandName,
@@ -202,7 +692,7 @@ export function PilotPage(props: {
       setPreview(res);
       props.notify('info', res.recommendation.recommendation_ar);
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setCreatorBusy(false);
     }
@@ -210,13 +700,13 @@ export function PilotPage(props: {
 
   const handleBuildCreator = async (): Promise<void> => {
     if (!devPin.trim()) {
-      props.notify('error', 'توليد وتثبيت إضافة جديدة يتطلب رقم Developer PIN');
+      props.notify('error', tx('أدخل رقم PIN المطور أولاً', 'Developer PIN is required'));
       return;
     }
     setCreatorBusy(true);
     try {
       const res = await buildCreatorPluginApi({
-        branchId: props.bootstrap.active_branch_id,
+        branchId,
         developerPin: devPin.trim(),
         request: {
           slug,
@@ -235,16 +725,23 @@ export function PilotPage(props: {
       setDevPin('');
       props.notify(
         'success',
-        `تم توليد وفحص حدود الإضافة "${res.created.manifest.title_ar}" وتركيبها بنجاح!`,
+        tx(
+          `تم إنشاء وتركيب إضافة "${res.created.manifest.title_ar}" بنجاح.`,
+          `Created and installed "${res.created.manifest.brand_name}".`,
+        ),
       );
       await props.onRefresh();
       props.onNavigate({ route: 'plugin', recordId: res.created.id });
     } catch (err: unknown) {
-      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setCreatorBusy(false);
     }
   };
+
+  const pendingCount = props.bootstrap.proposals.filter(
+    (p) => p.status === 'pending_approval',
+  ).length;
 
   return (
     <div className="mx-auto max-w-6xl space-y-5">
@@ -271,7 +768,7 @@ export function PilotPage(props: {
         }
       />
 
-      {/* Tabs */}
+      {/* 4 Tabs */}
       <div className="flex flex-wrap items-center gap-2 border-b border-[var(--outline-subtle)] pb-2">
         <button
           type="button"
@@ -285,6 +782,38 @@ export function PilotPage(props: {
           <Bot className="h-3.5 w-3.5" strokeWidth={1.5} />
           <span>{t('pilotTabCopilot')}</span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => selectTab('proposals')}
+          className={`flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] px-3 text-xs font-semibold transition-colors ${
+            tab === 'proposals'
+              ? 'bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+              : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)]'
+          }`}
+        >
+          <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+          <span>{t('pilotTabProposals')}</span>
+          {pendingCount > 0 ? (
+            <Badge tone="warning" className="tabular-nums">
+              {pendingCount}
+            </Badge>
+          ) : null}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => selectTab('config')}
+          className={`flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] px-3 text-xs font-semibold transition-colors ${
+            tab === 'config'
+              ? 'bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+              : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)]'
+          }`}
+        >
+          <Settings2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+          <span>{t('pilotTabConfig')}</span>
+        </button>
+
         <button
           type="button"
           onClick={() => selectTab('studio')}
@@ -300,7 +829,398 @@ export function PilotPage(props: {
         </button>
       </div>
 
+      {/* Tab 1: Embedded Streaming Chat */}
       {tab === 'copilot' ? (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          {/* Branch-Isolated Saved Sessions Sidebar */}
+          <Card className="flex flex-col gap-3 p-3.5 lg:col-span-4 xl:col-span-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[var(--ink-primary)]">
+                {tx('المحادثات المحفوظة', 'Saved Chats')}
+              </span>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={handleNewChat}
+                icon={<MessageSquarePlus className="h-3.5 w-3.5" strokeWidth={1.5} />}
+              >
+                {tx('محادثة جديدة', 'New Chat')}
+              </Button>
+            </div>
+
+            <div className="max-h-[420px] space-y-1.5 overflow-y-auto">
+              {loadingSessions ? (
+                <div className="py-6 text-center text-xs text-[var(--ink-muted)]">
+                  {t('loading')}
+                </div>
+              ) : sessions.length === 0 ? (
+                <div className="rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
+                  {tx('لا توجد محادثات محفوظة لهذا الفرع بعد.', 'No saved chats for this branch yet.')}
+                </div>
+              ) : (
+                sessions.map((s) => {
+                  const isActive = activeSessionId === s.session_id;
+                  return (
+                    <div
+                      key={s.session_id}
+                      className={`flex items-center justify-between gap-1.5 rounded-[var(--radius-control)] border px-2.5 py-2 text-xs transition-colors ${
+                        isActive
+                          ? 'border-[var(--ink-primary)] bg-[var(--surface-subtle)]'
+                          : 'border-[var(--outline-subtle)] bg-[var(--surface-base)] hover:bg-[var(--surface-subtle)]/50'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void handleSelectSession(s)}
+                        className="min-w-0 flex-1 text-start"
+                      >
+                        <div className="truncate font-semibold text-[var(--ink-primary)]">
+                          {s.title}
+                        </div>
+                        <div className="mt-0.5 truncate text-[10px] text-[var(--ink-muted)] tabular-nums">
+                          {s.engine} · {formatDateTime(s.updated_at)}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t('delete')}
+                        onClick={() => void handleDeleteSession(s.session_id)}
+                        className="rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </Card>
+
+          {/* Main Streaming Chat Column */}
+          <Card className="flex min-h-[540px] flex-col justify-between p-4 lg:col-span-8 xl:col-span-9">
+            {/* Engine & Model Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--outline-subtle)] pb-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <label className="font-semibold text-[var(--ink-secondary)]">
+                  {tx('المحرك:', 'Engine:')}
+                </label>
+                <select
+                  value={engineId}
+                  onChange={(e) => setEngineId(e.target.value as PilotChatEngineId)}
+                  aria-label={tx('اختيار المحرك', 'Select engine')}
+                  className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs font-semibold text-[var(--ink-primary)]"
+                >
+                  <option value="opencode">OpenCode (ACP)</option>
+                  <option value="agy">Antigravity (ACP)</option>
+                  <option value="ollama">Ollama</option>
+                </select>
+
+                <label className="font-semibold text-[var(--ink-secondary)]">
+                  {tx('النموذج:', 'Model:')}
+                </label>
+                <select
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                  disabled={loadingModels || models.length === 0}
+                  aria-label={tx('اختيار النموذج', 'Select model')}
+                  className="h-8 min-w-[160px] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs font-semibold text-[var(--ink-primary)]"
+                >
+                  {models.length === 0 ? (
+                    <option value="">{tx('افتراضي', 'Default')}</option>
+                  ) : (
+                    models.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              <Badge tone="neutral">
+                {tx('قراءة فقط · اعتماد PIN', 'Read-only · Owner PIN')}
+              </Badge>
+            </div>
+
+            {/* Calm Inline Offline Banner (History stays readable) */}
+            {isSelectedEngineOffline ? (
+              <div
+                data-offline-engine-banner={engineId}
+                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3.5 py-2.5 text-xs text-[var(--tone-warning-ink)]"
+              >
+                <div className="flex items-center gap-2 font-medium">
+                  <AlertCircle className="h-4 w-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                  <span>
+                    {selectedAgentInfo?.status === 'needs_login'
+                      ? tx(
+                          'المحرك المختار يحتاج تسجيل دخول أولاً. يمكنك مراجعة محادثاتك السابقة أو فتح الإعدادات.',
+                          'Selected engine needs sign-in. Previous chats stay readable.',
+                        )
+                      : tx(
+                          'المحرك المختار غير متصل حالياً على هذا الجهاز. يمكنك تبديل المحرك أو فتح الإعدادات.',
+                          'Selected engine is currently offline. Switch engine or open Config.',
+                        )}
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => selectTab('config')}
+                >
+                  {tx('فتح الإعدادات', 'Open Config')}
+                </Button>
+              </div>
+            ) : null}
+
+            {/* Message Thread */}
+            <div className="my-3 flex-1 space-y-3 overflow-y-auto px-1">
+              {messages.length === 0 ? (
+                <div className="flex h-full min-h-[240px] flex-col items-center justify-center rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-6 text-center">
+                  <Bot className="mb-2 h-7 w-7 text-[var(--ink-muted)]" strokeWidth={1.5} />
+                  <div className="text-sm font-bold text-[var(--ink-primary)]">
+                    {tx('اسأل مساعد الأعمال الذكي', 'Ask your business assistant')}
+                  </div>
+                  <p className="mt-1 max-w-md text-xs text-[var(--ink-secondary)]">
+                    {tx(
+                      'اختر أحد الاختصارات الجاهزة بالأسفل أو اكتب سؤالك حول مبيعات الفرع والمخزون والعملاء.',
+                      'Pick a quick prompt below or ask about branch sales, stock, and customers.',
+                    )}
+                  </p>
+                </div>
+              ) : (
+                messages.map((msg) => {
+                  const propRefId = msg.proposal?.proposal_id ?? msg.proposalRef?.proposal_id;
+                  const liveBootstrapProposal = propRefId
+                    ? props.bootstrap.proposals.find((p) => p.proposal_id === propRefId)
+                    : undefined;
+                  const effectiveStatus =
+                    liveBootstrapProposal?.status ??
+                    msg.proposal?.status ??
+                    msg.proposalRef?.status ??
+                    'pending_approval';
+                  const propSummary =
+                    liveBootstrapProposal?.summary_ar ??
+                    msg.proposal?.summary_ar ??
+                    msg.proposalRef?.summary_ar ??
+                    '';
+                  const propActionName =
+                    liveBootstrapProposal?.action_name ??
+                    msg.proposal?.action_name ??
+                    msg.proposalRef?.action_name ??
+                    '';
+
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`flex flex-col ${
+                        msg.role === 'user' ? 'items-end' : 'items-start'
+                      }`}
+                    >
+                      <div
+                        className={`max-w-[88%] rounded-[var(--radius-card)] px-3.5 py-2.5 text-xs leading-relaxed ${
+                          msg.role === 'user'
+                            ? 'bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+                            : 'border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-primary)]'
+                        }`}
+                      >
+                        <div className="whitespace-pre-wrap">
+                          {msg.content || (streaming && msg.role === 'assistant' ? tx('جاري التفكير...', 'Thinking...') : '')}
+                        </div>
+
+                        {propRefId ? (
+                          <InlineChatProposalCard
+                            proposalId={propRefId}
+                            summaryAr={propSummary}
+                            actionName={propActionName}
+                            status={effectiveStatus}
+                            activeDeviceId={activeDeviceId}
+                            onRefresh={props.onRefresh}
+                            notify={props.notify}
+                            onStatusChange={(pid, nextSt) => {
+                              setMessages((prev) =>
+                                prev.map((item) => {
+                                  if (item.proposal?.proposal_id === pid) {
+                                    return {
+                                      ...item,
+                                      proposal: { ...item.proposal, status: nextSt },
+                                    };
+                                  }
+                                  if (item.proposalRef?.proposal_id === pid) {
+                                    return {
+                                      ...item,
+                                      proposalRef: { ...item.proposalRef, status: nextSt },
+                                    };
+                                  }
+                                  return item;
+                                }),
+                              );
+                            }}
+                          />
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+              <div ref={chatBottomRef} />
+            </div>
+
+            {/* Extensible Quick Prompts Bar + Customize Button */}
+            <div className="space-y-2.5 border-t border-[var(--outline-subtle)] pt-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {quickPrompts.map((qp) => (
+                  <button
+                    key={qp.id}
+                    type="button"
+                    disabled={streaming}
+                    onClick={() => void sendChatMessage(qp.prompt_text)}
+                    className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-pill)] border border-[var(--outline-strong)] bg-[var(--surface-subtle)] px-2.5 text-[11px] font-semibold text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                  >
+                    <Sparkles className="h-3 w-3 text-[var(--ink-muted)]" strokeWidth={1.5} />
+                    <span>{lang === 'en' ? qp.title_en : qp.title_ar}</span>
+                  </button>
+                ))}
+
+                <button
+                  type="button"
+                  onClick={() => setQuickModalOpen(true)}
+                  className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-pill)] border border-dashed border-[var(--outline-strong)] px-2.5 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)]"
+                >
+                  <SlidersHorizontal className="h-3 w-3" strokeWidth={1.5} />
+                  <span>{tx('تخصيص', 'Customize')}</span>
+                </button>
+              </div>
+
+              {/* Prompt Composer */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void sendChatMessage();
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={promptInput}
+                  onChange={(e) => setPromptInput(e.target.value)}
+                  disabled={streaming}
+                  placeholder={tx('اكتب رسالتك هنا...', 'Type a message...')}
+                  className="h-10 flex-1 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
+                />
+                {streaming ? (
+                  <Button
+                    type="button"
+                    variant="danger"
+                    size="sm"
+                    onClick={() => {
+                      abortRef.current?.abort();
+                      setStreaming(false);
+                    }}
+                    icon={<Square className="h-3.5 w-3.5" strokeWidth={1.5} />}
+                  >
+                    {tx('إيقاف', 'Stop')}
+                  </Button>
+                ) : (
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    disabled={!promptInput.trim()}
+                    icon={<Send className="h-3.5 w-3.5" strokeWidth={1.5} />}
+                  >
+                    {tx('إرسال', 'Send')}
+                  </Button>
+                )}
+              </form>
+            </div>
+          </Card>
+        </div>
+      ) : null}
+
+      {/* Tab 2: Pending & Decided Proposals Queue */}
+      {tab === 'proposals' ? (
+        <Card className="space-y-4 p-4">
+          <div>
+            <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+              {tx('مقترحات بانتظار موافقة المالك', 'Owner Proposals Queue')} ({formatNumber(props.bootstrap.proposals.length)})
+            </h3>
+            <p className="text-xs text-[var(--ink-muted)]">
+              {tx(
+                'تم التحقق المسبق من كل مقترح ولن يُنفّذ إلا بعد تأكيدك برمز المالك.',
+                'Each proposal is pre-validated and executes only after Owner PIN approval.',
+              )}
+            </p>
+          </div>
+
+          {props.bootstrap.proposals.length === 0 ? (
+            <div className="rounded-xl bg-[var(--surface-subtle)] p-6 text-center text-xs text-[var(--ink-muted)]">
+              {tx('لا توجد مقترحات معلّقة حالياً.', 'No pending proposals.')}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {props.bootstrap.proposals.map((p) => (
+                <div
+                  key={p.proposal_id}
+                  className="space-y-2 rounded-xl border border-[var(--outline-subtle)] bg-[var(--surface-base)] p-4 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-bold text-[var(--ink-primary)]">
+                        {p.summary_ar}
+                      </div>
+                      <div className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                        {tx('الأداة:', 'Action:')} {p.action_name} · {formatDateTime(p.created_at)}
+                      </div>
+                    </div>
+                    <Badge
+                      tone={
+                        p.status === 'executed'
+                          ? 'success'
+                          : p.status === 'rejected'
+                            ? 'danger'
+                            : 'warning'
+                      }
+                    >
+                      {p.status === 'executed'
+                        ? tx('تم التنفيذ', 'Executed')
+                        : p.status === 'rejected'
+                          ? tx('مرفوض', 'Rejected')
+                          : p.status === 'failed'
+                            ? tx('فشل', 'Failed')
+                            : tx('بانتظار الاعتماد', 'Pending PIN')}
+                    </Badge>
+                  </div>
+
+                  {p.status === 'pending_approval' ? (
+                    <div className="flex flex-wrap gap-2 pt-2">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => setApprovingProposal(p)}
+                        icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+                      >
+                        {t('pilotApprove')}
+                      </Button>
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        onClick={() => setRejectingProposal(p)}
+                      >
+                        {t('pilotReject')}
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      ) : null}
+
+      {/* Tab 3: Config (CLI Scanner, Connect/Disconnect, Antigravity Windows Temp Cache Notice) */}
+      {tab === 'config' ? (
         <div className="space-y-5">
           {/* Branch Scope Toggle */}
           <Card className="flex flex-wrap items-center justify-between gap-3 p-3.5">
@@ -334,7 +1254,30 @@ export function PilotPage(props: {
             ) : null}
           </Card>
 
-          {/* Local CLI Agents Cards */}
+          {/* Antigravity Windows Temp Cache Diagnostic Notice */}
+          {tempCacheReport && tempCacheReport.needs_cleanup_hint ? (
+            <Card className="border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3.5 text-xs text-[var(--tone-warning-ink)]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold">
+                  {tx(
+                    'فحص ذاكرة التشغيل المؤقتة لـ Antigravity (Windows Temp)',
+                    'Antigravity Windows Temp Cache Notice',
+                  )}
+                </div>
+                <Badge tone="warning" className="tabular-nums">
+                  {formatNumber(tempCacheReport.file_count)} {tx('ملف', 'files')} · {formatBytesCompact(tempCacheReport.total_bytes)}
+                </Badge>
+              </div>
+              <p className="mt-1 text-[11px]">
+                {tx(
+                  'تم رصد مجلدات مؤقتة قديمة داخل مجلد النظام المؤقت. عند بطء الاستجابة يُنصح بتنظيفها يدوياً بعد إغلاق الأداة.',
+                  'Temporary unpack folders detected in Windows temp directory. Manual cleanup after closing the tool is recommended if startup slows down.',
+                )}
+              </p>
+            </Card>
+          ) : null}
+
+          {/* Local CLI Agents & V2 Config Cards */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
             {agents.map((agent) => {
               const conn = connections.find((c) => c.agent_id === agent.id);
@@ -350,9 +1293,9 @@ export function PilotPage(props: {
                         </div>
                         <div>
                           <div className="text-sm font-bold text-[var(--ink-primary)]">
-                            {agent.displayNameAr}
+                            {lang === 'en' ? agent.displayName : agent.displayNameAr}
                           </div>
-                          <div className="text-[11px] text-[var(--ink-muted)]">
+                          <div className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                             {agent.displayName}
                             {agent.version ? ` · v${agent.version}` : ''}
                           </div>
@@ -447,182 +1390,115 @@ export function PilotPage(props: {
               </div>
             </Card>
           </div>
-
-          {/* Pending Owner-Approval Proposals */}
-          <Card className="space-y-4 p-4">
-            <div>
-              <h3 className="text-sm font-bold text-[var(--ink-primary)]">
-                {tx('مقترحات بانتظار موافقة المالك', 'Pending Owner Proposals')} ({props.bootstrap.proposals.length})
-              </h3>
-              <p className="text-xs text-[var(--ink-muted)]">
-                {tx(
-                  'تم التحقق المسبق من كل مقترح ولن يُنفّذ إلا بعد تأكيدك برمز المالك.',
-                  'Each proposal is pre-validated and executes only after Owner PIN approval.',
-                )}
-              </p>
-            </div>
-
-            {props.bootstrap.proposals.length === 0 ? (
-              <div className="rounded-xl bg-[var(--surface-subtle)] p-6 text-center text-xs text-[var(--ink-muted)]">
-                لا توجد مقترحات ذكاء اصطناعي معلّقة حالياً.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {props.bootstrap.proposals.map((p) => (
-                  <div
-                    key={p.proposal_id}
-                    className="rounded-xl border border-[var(--outline-subtle)] bg-[var(--surface-base)] p-4 text-xs space-y-2"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="font-bold text-sm text-[var(--ink-primary)]">
-                          {p.summary_ar}
-                        </div>
-                        <div className="text-[11px] text-[var(--ink-muted)]">
-                          الأداة: <code>{p.action_name}</code> · {formatDateTime(p.created_at)}
-                        </div>
-                      </div>
-                      <Badge
-                        tone={
-                          p.status === 'executed'
-                            ? 'success'
-                            : p.status === 'rejected'
-                              ? 'danger'
-                              : 'warning'
-                        }
-                      >
-                        {PROPOSAL_STATUS_AR[p.status] ?? p.status}
-                      </Badge>
-                    </div>
-
-                    {p.status === 'pending_approval' ? (
-                      <div className="flex flex-wrap gap-2 pt-2">
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          onClick={() => setApprovingProposal(p)}
-                          icon={<CheckCircle2 className="h-3.5 w-3.5" />}
-                        >
-                          موافقة وتنفيذ (Owner PIN)
-                        </Button>
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          onClick={() => setRejectingProposal(p)}
-                        >
-                          رفض وتوثيق
-                        </Button>
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
         </div>
       ) : null}
 
+      {/* Tab 4: Developer Studio */}
       {tab === 'studio' ? (
         <div className="space-y-6">
-          <Card className="p-4 border-amber-300 dark:border-amber-800 bg-amber-50/40 dark:bg-amber-950/20 flex items-center gap-3 text-xs text-amber-900 dark:text-amber-300">
-            <Lock className="h-5 w-5 shrink-0 text-amber-600" />
+          <Card className="flex items-center gap-3 border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-4 text-xs text-[var(--tone-warning-ink)]">
+            <Lock className="h-5 w-5 shrink-0" />
             <span>
-              <strong>استوديو المطور (Developer PIN):</strong> يقوم بفحص الكتالوج لمنع التكرار ← بناء بطاقة المعاينة ← فحص حدود الأمان (`boundary-guard`) ← تثبيت الإضافة في شاشة التطبيقات.
+              <strong>{tx('استوديو المطور:', 'Developer Studio:')}</strong>{' '}
+              {tx(
+                'يقوم بفحص التكرار ← بناء بطاقة المعاينة ← فحص حدود الأمان ← تثبيت الإضافة في شاشة التطبيقات.',
+                'Checks duplicates, previews card, verifies safety boundaries, and installs extension.',
+              )}
             </span>
           </Card>
 
-          <Card className="p-6 space-y-4">
+          <Card className="space-y-4 p-6">
             <form
               onSubmit={(e) => {
                 void handlePreviewCreator(e);
               }}
-              className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs"
+              className="grid grid-cols-1 gap-4 text-xs md:grid-cols-2"
             >
               <div>
-                <label className="block font-semibold mb-1">اسم العلامة (Brand Name)</label>
+                <label className="mb-1 block font-semibold">{tx('اسم العلامة', 'Brand Name')}</label>
                 <input
                   type="text"
                   value={brandName}
                   onChange={(e) => setBrandName(e.target.value)}
                   required
-                  className="w-full px-3 py-2 rounded-lg border border-[var(--outline-strong)] bg-[var(--surface-base)]"
+                  className="w-full rounded-lg border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2"
                 />
               </div>
               <div>
-                <label className="block font-semibold mb-1">المعرّف المختصر (Slug)</label>
+                <label className="mb-1 block font-semibold">{tx('المعرّف المختصر', 'Short Key')}</label>
                 <input
                   type="text"
                   value={slug}
                   onChange={(e) => setSlug(e.target.value)}
                   required
                   dir="ltr"
-                  className="w-full px-3 py-2 rounded-lg border border-[var(--outline-strong)] bg-[var(--surface-base)]"
+                  className="w-full rounded-lg border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2"
                 />
               </div>
               <div>
-                <label className="block font-semibold mb-1">العنوان بالعربية</label>
+                <label className="mb-1 block font-semibold">{tx('العنوان بالعربية', 'Title (Arabic)')}</label>
                 <input
                   type="text"
                   value={titleAr}
                   onChange={(e) => setTitleAr(e.target.value)}
                   required
-                  className="w-full px-3 py-2 rounded-lg border border-[var(--outline-strong)] bg-[var(--surface-base)]"
+                  className="w-full rounded-lg border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2"
                 />
               </div>
               <div>
-                <label className="block font-semibold mb-1">القطاع (Vertical)</label>
+                <label className="mb-1 block font-semibold">{tx('القطاع', 'Sector')}</label>
                 <select
                   value={vertical}
                   onChange={(e) => setVertical(e.target.value as PluginVertical)}
-                  className="w-full px-3 py-2 rounded-lg border border-[var(--outline-strong)] bg-[var(--surface-base)]"
+                  className="w-full rounded-lg border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2"
                 >
-                  <option value="manufacturing">تصنيع وورش (Manufacturing)</option>
-                  <option value="custody">عهد وخزائن (Custody)</option>
-                  <option value="contracting">مقاولات ومشاريع (Contracting)</option>
-                  <option value="custom">إضافة مخصصة (Custom)</option>
+                  <option value="manufacturing">{tx('تصنيع وورش', 'Manufacturing')}</option>
+                  <option value="custody">{tx('عهد وخزائن', 'Custody')}</option>
+                  <option value="contracting">{tx('مقاولات ومشاريع', 'Contracting')}</option>
+                  <option value="custom">{tx('إضافة مخصصة', 'Custom')}</option>
                 </select>
               </div>
               <div className="md:col-span-2">
-                <label className="block font-semibold mb-1">الوصف</label>
+                <label className="mb-1 block font-semibold">{tx('الوصف', 'Description')}</label>
                 <input
                   type="text"
                   value={descAr}
                   onChange={(e) => setDescAr(e.target.value)}
                   required
-                  className="w-full px-3 py-2 rounded-lg border border-[var(--outline-strong)] bg-[var(--surface-base)]"
+                  className="w-full rounded-lg border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2"
                 />
               </div>
 
-              <div className="md:col-span-2 flex flex-wrap items-center gap-4 pt-2 border-t border-[var(--outline-subtle)]">
+              <div className="flex flex-wrap items-center gap-4 border-t border-[var(--outline-subtle)] pt-2 md:col-span-2">
                 <label className="flex items-center gap-2 font-semibold">
                   <input
                     type="checkbox"
                     checked={glEnabled}
                     onChange={(e) => setGlEnabled(e.target.checked)}
                   />
-                  <span>ربط تلقائي بدفتر الأستاذ (NexBooks)</span>
+                  <span>{tx('ربط تلقائي بدفتر الأستاذ (NexBooks)', 'Auto-link with NexBooks Ledger')}</span>
                 </label>
                 {glEnabled ? (
                   <div className="flex items-center gap-2">
-                    <span>حساب مدين:</span>
+                    <span>{tx('حساب مدين:', 'Debit:')}</span>
                     <input
                       type="text"
                       value={debitCode}
                       onChange={(e) => setDebitCode(e.target.value)}
-                      className="w-20 px-2 py-1 rounded border border-[var(--outline-strong)] text-center"
+                      className="w-20 rounded border border-[var(--outline-strong)] px-2 py-1 text-center tabular-nums"
                     />
-                    <span>حساب دائن:</span>
+                    <span>{tx('حساب دائن:', 'Credit:')}</span>
                     <input
                       type="text"
                       value={creditCode}
                       onChange={(e) => setCreditCode(e.target.value)}
-                      className="w-20 px-2 py-1 rounded border border-[var(--outline-strong)] text-center"
+                      className="w-20 rounded border border-[var(--outline-strong)] px-2 py-1 text-center tabular-nums"
                     />
                   </div>
                 ) : null}
               </div>
 
-              <div className="md:col-span-2 flex justify-end">
+              <div className="flex justify-end md:col-span-2">
                 <Button
                   type="submit"
                   variant="secondary"
@@ -630,20 +1506,22 @@ export function PilotPage(props: {
                   disabled={creatorBusy}
                   icon={<Sparkles className="h-4 w-4" />}
                 >
-                  فحص التكرار وبناء بطاقة المعاينة
+                  {tx('فحص ومعاينة', 'Preview')}
                 </Button>
               </div>
             </form>
 
             {preview ? (
-              <div className="mt-4 p-4 rounded-xl bg-[var(--surface-subtle)] border border-[var(--outline-strong)] space-y-3 text-xs">
+              <div className="mt-4 space-y-3 rounded-xl border border-[var(--outline-strong)] bg-[var(--surface-subtle)] p-4 text-xs">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="font-bold text-[var(--ink-primary)] flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 font-bold text-[var(--ink-primary)]">
                     <Wrench className="h-4 w-4 text-[var(--ink-primary)]" strokeWidth={1.5} />
-                    <span>بطاقة التوليد: {preview.card.id}</span>
+                    <span>{tx('بطاقة التوليد:', 'Build Card:')} {preview.card.id}</span>
                   </div>
                   <Badge tone={preview.recommendation.has_exact_conflict ? 'warning' : 'success'}>
-                    {preview.recommendation.has_exact_conflict ? 'موجودة مسبقاً' : 'فريدة وجاهزة'}
+                    {preview.recommendation.has_exact_conflict
+                      ? tx('موجودة مسبقاً', 'Existing')
+                      : tx('فريدة وجاهزة', 'Ready')}
                   </Badge>
                 </div>
                 <p className="text-[var(--ink-secondary)]">
@@ -656,8 +1534,8 @@ export function PilotPage(props: {
                     inputMode="numeric"
                     value={devPin}
                     onChange={(e) => setDevPin(e.target.value)}
-                    placeholder="أدخل Developer PIN"
-                    className="px-3 py-2 rounded-lg border border-[var(--outline-strong)] bg-[var(--surface-base)] text-sm"
+                    placeholder={tx('PIN المطور', 'Developer PIN')}
+                    className="rounded-lg border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm tabular-nums"
                   />
                   <Button
                     variant="primary"
@@ -667,7 +1545,7 @@ export function PilotPage(props: {
                       void handleBuildCreator();
                     }}
                   >
-                    {creatorBusy ? 'جاري التوليد والفحص...' : 'توليد وفحص الحدود والتركيب'}
+                    {creatorBusy ? tx('جاري التركيب...', 'Installing...') : tx('توليد وتركيب', 'Build & Install')}
                   </Button>
                 </div>
               </div>
@@ -676,10 +1554,147 @@ export function PilotPage(props: {
         </div>
       ) : null}
 
+      {/* Quick Prompts Customization Modal */}
+      <Modal
+        open={quickModalOpen}
+        onClose={() => setQuickModalOpen(false)}
+        title={tx('تخصيص الاختصارات السريعة', 'Customize Quick Prompts')}
+      >
+        <div className="space-y-4 text-xs">
+          <form onSubmit={(e) => void handleSaveQuickPrompt(e)} className="grid gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('العنوان بالعربية', 'Arabic Title')}
+              </label>
+              <input
+                type="text"
+                value={qpTitleAr}
+                onChange={(e) => setQpTitleAr(e.target.value)}
+                required
+                className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('العنوان بالإنجليزية', 'English Title')}
+              </label>
+              <input
+                type="text"
+                value={qpTitleEn}
+                onChange={(e) => setQpTitleEn(e.target.value)}
+                className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('التصنيف', 'Category')}
+              </label>
+              <select
+                value={qpCategory}
+                onChange={(e) => setQpCategory(e.target.value as QuickPromptCategory)}
+                className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5"
+              >
+                <option value="sales">{tx('المبيعات', 'Sales')}</option>
+                <option value="inventory">{tx('المخزون', 'Inventory')}</option>
+                <option value="waste">{tx('الهالك', 'Waste')}</option>
+                <option value="crm">{tx('العملاء', 'CRM')}</option>
+                <option value="custom">{tx('مخصص', 'Custom')}</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('نص السؤال', 'Prompt Text')}
+              </label>
+              <input
+                type="text"
+                value={qpText}
+                onChange={(e) => setQpText(e.target.value)}
+                required
+                className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5"
+              />
+            </div>
+            <div className="flex justify-end gap-2 sm:col-span-2">
+              {editingPromptId ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setEditingPromptId(null);
+                    setQpTitleAr('');
+                    setQpTitleEn('');
+                    setQpText('');
+                    setQpCategory('custom');
+                  }}
+                >
+                  {t('cancel')}
+                </Button>
+              ) : null}
+              <Button type="submit" variant="primary" size="sm" loading={qpBusy}>
+                {editingPromptId ? t('save') : t('add')}
+              </Button>
+            </div>
+          </form>
+
+          <div className="max-h-64 space-y-2 overflow-y-auto border-t border-[var(--outline-subtle)] pt-3">
+            {allQuickPrompts.map((qp) => (
+              <div
+                key={qp.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-2.5"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 font-bold text-[var(--ink-primary)]">
+                    <span>{lang === 'en' ? qp.title_en : qp.title_ar}</span>
+                    {qp.is_hidden ? <Badge tone="neutral">{tx('مخفي', 'Hidden')}</Badge> : null}
+                  </div>
+                  <div className="truncate text-[11px] text-[var(--ink-muted)]">{qp.prompt_text}</div>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={t('edit')}
+                    onClick={() => {
+                      setEditingPromptId(qp.id);
+                      setQpTitleAr(qp.title_ar);
+                      setQpTitleEn(qp.title_en);
+                      setQpText(qp.prompt_text);
+                      setQpCategory(qp.category);
+                    }}
+                    className="rounded p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-base)]"
+                  >
+                    <Pencil className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={qp.is_hidden ? tx('إظهار', 'Show') : tx('إخفاء', 'Hide')}
+                    onClick={() => void handleTogglePromptVisibility(qp)}
+                    className="rounded p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-base)]"
+                  >
+                    {qp.is_hidden ? (
+                      <Eye className="h-3.5 w-3.5" strokeWidth={1.5} />
+                    ) : (
+                      <EyeOff className="h-3.5 w-3.5" strokeWidth={1.5} />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('delete')}
+                    onClick={() => void handleDeletePrompt(qp.id)}
+                    className="rounded p-1.5 text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-bg)]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </Modal>
+
       <ManagerPinModal
         open={approvingProposal !== null}
-        title="تأكيد تنفيذ مقترح NexPilot برقم Owner PIN"
-        description={approvingProposal?.summary_ar ?? 'يرجى إدخال رقم المدير/المالك لتنفيذ المقترح'}
+        title={tx('اعتماد تنفيذ المقترح', 'Approve Proposal Execution')}
+        description={approvingProposal?.summary_ar ?? tx('أدخل رمز PIN للمتابعة', 'Enter Owner PIN to continue')}
         users={props.bootstrap.users}
         requireReason={false}
         busy={proposalBusy}
@@ -689,7 +1704,7 @@ export function PilotPage(props: {
 
       <Modal
         open={rejectingProposal !== null}
-        title="تأكيد رفض مقترح NexPilot"
+        title={tx('رفض المقترح', 'Reject Proposal')}
         onClose={() => setRejectingProposal(null)}
       >
         <form
@@ -703,14 +1718,14 @@ export function PilotPage(props: {
             value={rejectReason}
             onChange={(e) => setRejectReason(e.target.value)}
             required
-            className="w-full px-3 py-2 rounded-lg border border-[var(--outline-strong)]"
+            className="w-full rounded-lg border border-[var(--outline-strong)] px-3 py-2"
           />
           <div className="flex justify-end gap-2">
             <Button variant="secondary" size="sm" onClick={() => setRejectingProposal(null)}>
-              إلغاء
+              {t('cancel')}
             </Button>
             <Button type="submit" variant="danger" size="sm" disabled={proposalBusy}>
-              تأكيد الرفض
+              {tx('تأكيد الرفض', 'Confirm Reject')}
             </Button>
           </div>
         </form>

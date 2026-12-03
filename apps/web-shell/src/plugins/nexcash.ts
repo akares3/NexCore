@@ -1,12 +1,31 @@
 import { executeRegisteredAction } from '@nexcore/core';
 import type { RuntimePluginDefinition } from '@nexcore/plugin-harness';
-import type { PluginRouteRegistry } from './route-context.js';
+import type { BootstrapEnrichContext, PluginRouteRegistry } from './route-context.js';
 
 export const nexcashServerPlugin: RuntimePluginDefinition = {
   id: 'nexcore.plugin.nexcash',
   inject: ['http.routes', 'nexcore.plugin.nexstock', 'nexcore.plugin.nexbooks'],
   setup(ctx) {
     const routes = ctx.get<PluginRouteRegistry>('http.routes');
+
+    const unregBootstrap = ctx.on<[BootstrapEnrichContext]>('bootstrap.enrich', (enrichCtx) => {
+      const enabled = enrichCtx.harness.isPluginEnabled(
+        enrichCtx.db,
+        enrichCtx.branchId,
+        'nexcore.plugin.nexcash',
+      );
+      if (!enabled) {
+        enrichCtx.payload['open_shift'] = null;
+        return;
+      }
+      const shiftRes = executeRegisteredAction(
+        'pos.shift.list',
+        { branch_id: enrichCtx.branchId, status: 'open', limit: 1, offset: 0 },
+        { db: enrichCtx.db, actorType: 'system', branchId: enrichCtx.branchId },
+      ).data as { open_shift: Record<string, unknown> | null };
+      enrichCtx.payload['open_shift'] = shiftRes.open_shift ?? null;
+    });
+    ctx.effect(unregBootstrap);
 
     const unreg = routes.register({
       pluginId: 'nexcore.plugin.nexcash',

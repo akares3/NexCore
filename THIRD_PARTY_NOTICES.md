@@ -12,8 +12,9 @@ NexCore includes clean-room TypeScript adaptations inspired by or derived from p
 - **`codegraph` (`D:\Brave Downloads\Gits\codegraph`) — MIT License** (Copyright (c) 2026 Colby Mchenry): Clean-room TypeScript pattern for standard MCP `JSON-RPC 2.0` (`StdioTransport` dual-framing + parent-PID watchdog in `packages/core/src/mcp-server.ts`) and local agent discovery.
 - **`twenty-agent-skills` inside `twenty` (`D:\Brave Downloads\Gits\twenty`) — MIT License** *(strictly separated from the AGPLv3 core server/front packages per root `twenty/LICENSE`)*: Clean-room skill manifest ergonomics for `packages/nexpilot/src/skills/nexcore-erp/` (`SKILL.md` + 4 Arabic/English ERP playbooks).
 - **`ponytail` (`D:\Brave Downloads\Gits\ponytail`) — MIT License** (Copyright (c) 2026 DietrichGebert): Clean-room TypeScript pattern for `packages/nexpilot/src/auto-connector.ts` multi-agent MCP/skill bundle auto-installation with timestamped config backups and clean disconnect/token revocation.
+- **`OpenMausBot` — Apache-2.0 License** *(strictly core architecture outside `enterprise/` ONLY — ZERO `OpenMausBot/enterprise/` code, modules, or trademarks are copied or referenced)*: Clean-room TypeScript architectural inspiration for `Phase 11` embedded `NexPilot` RTL chat UX, unified `ACP` (`OpenCode` + `Antigravity`) + `Ollama` provider streaming adapters, and `Config` tab local agent diagnostics (`packages/nexpilot/src/{acp-adapter.ts,ollama-adapter.ts,chat-orchestrator.ts}`, `apps/web-shell/client/src/pages/PilotPage.tsx`), implemented 100% from scratch in pure TypeScript.
 
-## 2. Planned Phase 10–12 Permissive Attributions (Reserved)
+## 2. Planned Phase 12 Permissive Attributions (Reserved)
 - Future `Phase 10–12` clean-room references (local training weights, e-invoicing adapters, hardware desktop bridge) will be logged here strictly under license separation.
 
 ## 3. Strict Non-Copied Clean-Room References Only (Copyleft Isolation)

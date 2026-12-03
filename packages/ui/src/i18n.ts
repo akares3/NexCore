@@ -72,6 +72,7 @@ export const UI_STRINGS = {
   navGroupSales: { ar: 'المبيعات', en: 'Sales' },
   navGroupInventory: { ar: 'المخزون', en: 'Inventory' },
   navGroupFinance: { ar: 'المالية والعملاء', en: 'CRM & Finance' },
+  navGroupAi: { ar: 'الذكاء الاصطناعي', en: 'AI' },
   navGroupExtensions: { ar: 'تطبيقات مضافة', en: 'Extensions' },
   navGroupSystem: { ar: 'النظام', en: 'System' },
 
@@ -177,11 +178,16 @@ export const UI_STRINGS = {
   pilotSubtitle: { ar: 'ربط المساعدين ومراجعة المقترحات', en: 'Connect AI assistants and review proposals' },
   pilotTabCopilot: { ar: 'المساعد الذكي', en: 'AI Assistants' },
   pilotTabProposals: { ar: 'المقترحات', en: 'Proposals' },
+  pilotTabConfig: { ar: 'الإعدادات', en: 'Config' },
   pilotTabStudio: { ar: 'إنشاء إضافة', en: 'Plugin Studio' },
   pilotConnect: { ar: 'ربط تلقائي', en: 'Connect' },
   pilotDisconnect: { ar: 'فصل الربط', en: 'Disconnect' },
   pilotApprove: { ar: 'اعتماد', en: 'Approve' },
   pilotReject: { ar: 'رفض', en: 'Reject' },
+  licenseActivate: { ar: 'تفعيل الترخيص', en: 'Activate' },
+  testPrintBtn: { ar: 'طباعة اختبارية', en: 'Test Print' },
+  retryBtn: { ar: 'إعادة المحاولة', en: 'Retry' },
+  syncNowBtn: { ar: 'مزامنة الآن', en: 'Sync Now' },
 
   // Settings & Print Templates
   settingsTitle: { ar: 'الإعدادات', en: 'Settings' },

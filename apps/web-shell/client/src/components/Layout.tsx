@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  Activity,
   BarChart3,
   Bot,
   Boxes,
@@ -9,6 +10,7 @@ import {
   Clock,
   FileText,
   Globe,
+  KeyRound,
   LayoutDashboard,
   LayoutGrid,
   LogOut,
@@ -39,8 +41,9 @@ import {
 } from '@nexcore/ui';
 import { useI18n } from '../lib/i18n';
 import type { AuthUser, BootstrapData, NavRoute } from '../lib/types';
-import { isBootstrapPluginEnabled } from '../lib/uxHelpers';
-import { Breadcrumbs } from './UiPrimitives';
+import { isRouteEnabledForBootstrap } from '../lib/uxHelpers';
+import { clientPluginCatalog, type ClientNavGroupId } from '../plugins/descriptors';
+import { Breadcrumbs, Button } from './UiPrimitives';
 
 interface NavGroup {
   title: string;
@@ -53,6 +56,40 @@ interface NavGroup {
     badge?: string | number;
     hidden?: boolean;
   }>;
+}
+
+function renderSidebarIcon(iconName: string): ReactNode {
+  const cls = 'h-[18px] w-[18px]';
+  switch (iconName) {
+    case 'dashboard':
+      return <LayoutDashboard className={cls} strokeWidth={1.5} aria-hidden="true" />;
+    case 'cashier':
+      return <ShoppingBag className={cls} strokeWidth={1.5} aria-hidden="true" />;
+    case 'orders':
+      return <FileText className={cls} strokeWidth={1.5} aria-hidden="true" />;
+    case 'shifts':
+      return <Clock className={cls} strokeWidth={1.5} aria-hidden="true" />;
+    case 'utensils':
+      return <ChefHat className={cls} strokeWidth={1.5} aria-hidden="true" />;
+    case 'catalog':
+      return <Package className={cls} strokeWidth={1.5} aria-hidden="true" />;
+    case 'inventory':
+      return <Boxes className={cls} strokeWidth={1.5} aria-hidden="true" />;
+    case 'purchases':
+      return <Truck className={cls} strokeWidth={1.5} aria-hidden="true" />;
+    case 'users':
+      return <Users className={cls} strokeWidth={1.5} aria-hidden="true" />;
+    case 'ledger':
+      return <BarChart3 className={cls} strokeWidth={1.5} aria-hidden="true" />;
+    case 'bar-chart':
+      return <SlidersHorizontal className={cls} strokeWidth={1.5} aria-hidden="true" />;
+    case 'bot':
+      return <Bot className={cls} strokeWidth={1.5} aria-hidden="true" />;
+    case 'activity':
+      return <Activity className={cls} strokeWidth={1.5} aria-hidden="true" />;
+    default:
+      return <Puzzle className={cls} strokeWidth={1.5} aria-hidden="true" />;
+  }
 }
 
 const RAIL_STORAGE_KEY = 'nexcore.rail_expanded';
@@ -83,7 +120,7 @@ export function AppLayout(props: {
   onLogout: () => void;
   children: ReactNode;
 }): JSX.Element {
-  const { lang, setLang, t } = useI18n();
+  const { lang, setLang, t, tx } = useI18n();
   const [railExpanded, setRailExpanded] = useState<boolean>(readInitialRailExpanded);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [userMenuOpen, setUserMenuOpen] = useState<boolean>(false);
@@ -123,15 +160,7 @@ export function AppLayout(props: {
     });
   };
 
-  const isPulseEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexpulse');
-  const isCashEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexcash');
-  const isKitchenEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexkitchen');
-  const isStockEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexstock');
-  const isCrmEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexcrm');
-  const isBooksEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexbooks');
-  const isReportsEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexreports');
-  const isPilotEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexpilot');
-
+  const enabledPlugins = clientPluginCatalog.getEnabledPlugins(props.bootstrap);
   const externalPlugins = (props.bootstrap.catalog ?? []).filter(
     (c) => c.is_external && c.is_installed && !c.is_removed && c.is_enabled,
   );
@@ -141,112 +170,78 @@ export function AppLayout(props: {
   ).length;
   const inTransitCount = props.bootstrap.stock_matrix.in_transit_transfers_count;
 
+  const routeLabelForNav = (r: NavRoute, fallbackAr: string, fallbackEn: string): string => {
+    switch (r) {
+      case 'dashboard':
+        return t('routeDashboard');
+      case 'pos':
+        return t('routePos');
+      case 'orders':
+        return t('routeOrders');
+      case 'shifts':
+        return t('routeShifts');
+      case 'kds':
+        return t('routeKds');
+      case 'catalog':
+        return t('routeCatalog');
+      case 'stock':
+        return t('routeStock');
+      case 'purchases':
+        return t('routePurchases');
+      case 'customers':
+        return t('routeCustomers');
+      case 'accounting':
+        return t('routeAccounting');
+      case 'reports':
+        return t('routeReports');
+      case 'pilot':
+        return t('routePilot');
+      default:
+        return lang === 'en' ? fallbackEn : fallbackAr;
+    }
+  };
+
+  const buildGroupItems = (groupId: ClientNavGroupId): NavGroup['items'] => {
+    const out: NavGroup['items'] = [];
+    for (const plugin of enabledPlugins) {
+      if (plugin.navGroup !== groupId) continue;
+      for (const r of plugin.routes) {
+        let badge: string | number | undefined;
+        if (r.badgeKind === 'open_shift' && props.bootstrap.open_shift) {
+          badge = '●';
+        } else if (r.badgeKind === 'in_transit' && inTransitCount > 0) {
+          badge = inTransitCount;
+        } else if (r.badgeKind === 'pending_proposals' && pendingProposals > 0) {
+          badge = pendingProposals;
+        }
+        out.push({
+          key: r.route,
+          route: r.route,
+          label: routeLabelForNav(r.route, r.labelAr, r.labelEn),
+          icon: renderSidebarIcon(r.icon),
+          badge,
+        });
+      }
+    }
+    return out;
+  };
+
+  const homeItems: NavGroup['items'] = [
+    {
+      key: 'launcher',
+      route: 'launcher',
+      label: t('routeLauncher'),
+      icon: <LayoutGrid className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
+    },
+    ...buildGroupItems('home'),
+  ];
+
+  const aiItems = buildGroupItems('ai');
   const groups: NavGroup[] = [
-    {
-      title: t('navGroupHome'),
-      items: [
-        {
-          key: 'launcher',
-          route: 'launcher',
-          label: t('routeLauncher'),
-          icon: <LayoutGrid className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
-        },
-        {
-          key: 'dashboard',
-          route: 'dashboard',
-          label: t('routeDashboard'),
-          icon: <LayoutDashboard className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
-          hidden: !isPulseEnabled,
-        },
-      ],
-    },
-    {
-      title: t('navGroupSales'),
-      items: [
-        {
-          key: 'pos',
-          route: 'pos',
-          label: t('routePos'),
-          icon: <ShoppingBag className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
-          hidden: !isCashEnabled,
-        },
-        {
-          key: 'orders',
-          route: 'orders',
-          label: t('routeOrders'),
-          icon: <FileText className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
-          hidden: !isCashEnabled,
-        },
-        {
-          key: 'shifts',
-          route: 'shifts',
-          label: t('routeShifts'),
-          icon: <Clock className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
-          badge: props.bootstrap.open_shift ? '●' : undefined,
-          hidden: !isCashEnabled,
-        },
-        {
-          key: 'kds',
-          route: 'kds',
-          label: t('routeKds'),
-          icon: <ChefHat className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
-          hidden: !isKitchenEnabled,
-        },
-      ],
-    },
-    {
-      title: t('navGroupInventory'),
-      items: [
-        {
-          key: 'catalog',
-          route: 'catalog',
-          label: t('routeCatalog'),
-          icon: <Package className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
-          hidden: !isStockEnabled,
-        },
-        {
-          key: 'stock',
-          route: 'stock',
-          label: t('routeStock'),
-          icon: <Boxes className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
-          badge: inTransitCount > 0 ? inTransitCount : undefined,
-          hidden: !isStockEnabled,
-        },
-        {
-          key: 'purchases',
-          route: 'purchases',
-          label: t('routePurchases'),
-          icon: <Truck className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
-          hidden: !isStockEnabled,
-        },
-      ],
-    },
-    {
-      title: t('navGroupFinance'),
-      items: [
-        {
-          key: 'customers',
-          route: 'customers',
-          label: t('routeCustomers'),
-          icon: <Users className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
-          hidden: !isCrmEnabled,
-        },
-        {
-          key: 'accounting',
-          route: 'accounting',
-          label: t('routeAccounting'),
-          icon: <BarChart3 className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
-          hidden: !isBooksEnabled,
-        },
-        {
-          key: 'reports',
-          route: 'reports',
-          label: t('routeReports'),
-          icon: <SlidersHorizontal className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
-          hidden: !isReportsEnabled,
-        },
-      ],
-    },
+    { title: t('navGroupHome'), items: homeItems },
+    { title: t('navGroupSales'), items: buildGroupItems('sales') },
+    { title: t('navGroupInventory'), items: buildGroupItems('inventory') },
+    { title: t('navGroupFinance'), items: buildGroupItems('finance') },
     ...(externalPlugins.length > 0
       ? [
           {
@@ -270,14 +265,7 @@ export function AppLayout(props: {
           label: t('routePlugins'),
           icon: <Store className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
         },
-        {
-          key: 'pilot',
-          route: 'pilot',
-          label: t('routePilot'),
-          icon: <Bot className="h-[18px] w-[18px]" strokeWidth={1.5} aria-hidden="true" />,
-          badge: pendingProposals > 0 ? pendingProposals : undefined,
-          hidden: !isPilotEnabled,
-        },
+        ...aiItems,
         {
           key: 'settings',
           route: 'settings',
@@ -641,7 +629,7 @@ export function AppLayout(props: {
                   </div>
 
                   <div className="space-y-0.5 py-1">
-                    {isCashEnabled ? (
+                    {isRouteEnabledForBootstrap(props.bootstrap, 'shifts') ? (
                       <button
                         type="button"
                         role="menuitem"
@@ -740,6 +728,44 @@ export function AppLayout(props: {
           dir={lang === 'ar' ? 'rtl' : 'ltr'}
           className="flex-1 overflow-y-auto p-4 lg:p-5"
         >
+          {props.user.role_code === 'owner' &&
+          props.bootstrap.license_status &&
+          (props.bootstrap.license_status.state === 'in_grace' ||
+            props.bootstrap.license_status.state === 'expired' ||
+            props.bootstrap.license_status.state === 'invalid' ||
+            props.bootstrap.license_status.state === 'machine_mismatch') ? (
+            <div
+              data-license-banner={props.bootstrap.license_status.state}
+              className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border px-4 py-2.5 text-xs ${
+                props.bootstrap.license_status.state === 'in_grace'
+                  ? 'border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]'
+                  : 'border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]'
+              }`}
+            >
+              <div className="flex items-center gap-2 font-semibold">
+                <KeyRound className="h-4 w-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                <span>
+                  {props.bootstrap.license_status.state === 'in_grace'
+                    ? tx(
+                        `تنبيه الترخيص: متبقي ${props.bootstrap.license_status.grace_days_remaining ?? 0} يوم من فترة السماح.`,
+                        `License notice: ${props.bootstrap.license_status.grace_days_remaining ?? 0} grace days remaining.`,
+                      )
+                    : tx(
+                        'الترخيص التجاري منتهٍ أو غير مطابق: الوحدات التجارية متوقفة مؤقتاً بينما الحسابات والنسخ الاحتياطي متاحة.',
+                        'Commercial license inactive: paid modules are locked while accounting and backups stay available.',
+                      )}
+                </span>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => props.onNavigate('plugins')}
+              >
+                {tx('تفعيل الترخيص', 'Activate')}
+              </Button>
+            </div>
+          ) : null}
           {props.children}
         </main>
       </div>

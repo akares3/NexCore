@@ -75,6 +75,64 @@ class McpGuardError extends Error {
   }
 }
 
+const MCP_FORBIDDEN_ERROR_PREFIXES = [
+  'PLUGIN_DISABLED',
+  'RBAC_DENIED',
+  'LICENSE_EXPIRED',
+  'INVALID_LICENSE_SIGNATURE',
+  'LICENSE_MACHINE_MISMATCH',
+] as const;
+
+function classifyMcpError(err: unknown): {
+  httpStatus: number;
+  rpcCode: number;
+  errorCode: string | undefined;
+  message: string;
+} {
+  const message = err instanceof Error ? err.message : String(err);
+  if (err instanceof McpGuardError) {
+    return {
+      httpStatus: err.httpStatus,
+      rpcCode: err.rpcCode,
+      errorCode: err.errorCode,
+      message,
+    };
+  }
+  for (const prefix of MCP_FORBIDDEN_ERROR_PREFIXES) {
+    if (message.startsWith(`${prefix}:`)) {
+      return {
+        httpStatus: 403,
+        rpcCode: -32003,
+        errorCode: prefix,
+        message,
+      };
+    }
+  }
+  return {
+    httpStatus: 400,
+    rpcCode: -32603,
+    errorCode: undefined,
+    message,
+  };
+}
+
+function assertNoMcpReportsDirOverride(name: string, rawArgs: Record<string, unknown>): void {
+  if (
+    name.startsWith('reports.') &&
+    'reports_dir' in rawArgs &&
+    rawArgs['reports_dir'] !== undefined &&
+    rawArgs['reports_dir'] !== null &&
+    (typeof rawArgs['reports_dir'] !== 'string' || rawArgs['reports_dir'].trim() !== '')
+  ) {
+    throw new McpGuardError(
+      'REPORTS_DIR_OVERRIDE_FORBIDDEN',
+      'External reports_dir override is forbidden over MCP',
+      403,
+      -32003,
+    );
+  }
+}
+
 function timingSafeTokenMatch(provided: string, expectedToken: string): boolean {
   const expectedBuf = Buffer.from(expectedToken, 'utf8');
   const providedBuf = Buffer.from(provided, 'utf8');
@@ -754,20 +812,7 @@ export function handleMcpJsonRpcRequest(
         : {};
 
     try {
-      if (
-        name.startsWith('reports.') &&
-        'reports_dir' in rawArgs &&
-        rawArgs['reports_dir'] !== undefined &&
-        rawArgs['reports_dir'] !== null &&
-        (typeof rawArgs['reports_dir'] !== 'string' || rawArgs['reports_dir'].trim() !== '')
-      ) {
-        throw new McpGuardError(
-          'REPORTS_DIR_OVERRIDE_FORBIDDEN',
-          'External reports_dir override is forbidden over MCP',
-          403,
-          -32003,
-        );
-      }
+      assertNoMcpReportsDirOverride(name, rawArgs);
       const scopedArgs = normalizeBranchScopedArgs(ctx.auth, rawArgs, name, ctx.db);
 
       if (name === 'nexpilot.proposal.propose' || name === 'nexpilot.proposal.create') {
@@ -821,47 +866,17 @@ export function handleMcpJsonRpcRequest(
         },
       };
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (err instanceof McpGuardError) {
-        return {
-          jsonrpc: '2.0',
-          id,
-          error: {
-            code: err.rpcCode,
-            message,
-            data: { httpStatus: err.httpStatus, error: err.errorCode },
-          },
-        };
-      }
-      if (message.startsWith('PLUGIN_DISABLED:')) {
-        return {
-          jsonrpc: '2.0',
-          id,
-          error: {
-            code: -32003,
-            message,
-            data: { httpStatus: 403, error: 'PLUGIN_DISABLED' },
-          },
-        };
-      }
-      if (message.startsWith('RBAC_DENIED:')) {
-        return {
-          jsonrpc: '2.0',
-          id,
-          error: {
-            code: -32003,
-            message,
-            data: { httpStatus: 403, error: 'RBAC_DENIED' },
-          },
-        };
-      }
+      const classified = classifyMcpError(err);
       return {
         jsonrpc: '2.0',
         id,
         error: {
-          code: -32603,
-          message,
-          data: { httpStatus: 400 },
+          code: classified.rpcCode,
+          message: classified.message,
+          data: {
+            httpStatus: classified.httpStatus,
+            ...(classified.errorCode ? { error: classified.errorCode } : {}),
+          },
         },
       };
     }
@@ -1238,6 +1253,7 @@ export function createMcpHttpServer(options: McpServeOptions): http.Server {
               ? (body['arguments'] as Record<string, unknown>)
               : {};
 
+          assertNoMcpReportsDirOverride(name, rawArgs);
           const scopedArgs = normalizeBranchScopedArgs(auth, rawArgs, name, db);
 
           if (name === 'nexpilot.proposal.propose' || name === 'nexpilot.proposal.create') {
@@ -1269,19 +1285,17 @@ export function createMcpHttpServer(options: McpServeOptions): http.Server {
           sendJson(res, 200, result);
         })
         .catch((err: unknown) => {
-          const message = err instanceof Error ? err.message : String(err);
-          const status =
-            err instanceof McpGuardError
-              ? err.httpStatus
-              : message.startsWith('RBAC_DENIED:') || message.startsWith('PLUGIN_DISABLED:')
-                ? 403
-                : 400;
-          const code = message.startsWith('PLUGIN_DISABLED:')
-            ? 'PLUGIN_DISABLED'
-            : message.startsWith('RBAC_DENIED:')
-              ? 'RBAC_DENIED'
-              : undefined;
-          sendJson(res, status, { ok: false, ...(code ? { code } : {}), error: message }, status === 413);
+          const classified = classifyMcpError(err);
+          sendJson(
+            res,
+            classified.httpStatus,
+            {
+              ok: false,
+              ...(classified.errorCode ? { code: classified.errorCode } : {}),
+              error: classified.message,
+            },
+            classified.httpStatus === 413,
+          );
         });
       return;
     }

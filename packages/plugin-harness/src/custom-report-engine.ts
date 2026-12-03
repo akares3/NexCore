@@ -451,12 +451,10 @@ export function resolveDefaultReportsDir(nexcoreHome?: string): string {
 
 export function getAllowedReportsDirs(): string[] {
   const homeDir = path.resolve(process.env['NEXCORE_HOME'] || path.join(os.homedir(), '.nexcore'));
-  const candidates = [
-    resolveDefaultReportsDir(),
-    homeDir,
-    os.tmpdir(),
-    process.cwd(),
-  ];
+  const candidates = [resolveDefaultReportsDir(), homeDir];
+  if (process.env['VITEST'] === 'true' || process.env['NODE_ENV'] === 'test') {
+    candidates.push(os.tmpdir(), process.cwd());
+  }
   return Array.from(new Set(candidates.map((d) => path.resolve(d))));
 }
 

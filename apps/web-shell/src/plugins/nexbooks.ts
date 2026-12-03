@@ -4,13 +4,46 @@ import os from 'node:os';
 import path from 'node:path';
 import { executeRegisteredAction } from '@nexcore/core';
 import type { RuntimePluginDefinition } from '@nexcore/plugin-harness';
-import type { PluginRouteRegistry } from './route-context.js';
+import type { BootstrapEnrichContext, PluginRouteRegistry } from './route-context.js';
 
 export const nexbooksServerPlugin: RuntimePluginDefinition = {
   id: 'nexcore.plugin.nexbooks',
   inject: ['http.routes'],
   setup(ctx) {
     const routes = ctx.get<PluginRouteRegistry>('http.routes');
+
+    const unregBootstrap = ctx.on<[BootstrapEnrichContext]>('bootstrap.enrich', (enrichCtx) => {
+      const enabled = enrichCtx.harness.isPluginEnabled(
+        enrichCtx.db,
+        enrichCtx.branchId,
+        'nexcore.plugin.nexbooks',
+      );
+      if (!enabled) {
+        enrichCtx.payload['expense_categories'] = [];
+        enrichCtx.payload['accounts'] = [];
+        return;
+      }
+      const expenseCategories = enrichCtx.db
+        .prepare(
+          `SELECT ec.id, ec.name, ec.account_id, a.code AS account_code, a.name AS account_name
+           FROM expense_categories ec
+           JOIN accounts a ON a.id = ec.account_id
+           WHERE ec.is_active = 1
+           ORDER BY ec.name ASC`,
+        )
+        .all() as unknown as Array<Record<string, unknown>>;
+      const accounts = enrichCtx.db
+        .prepare(
+          `SELECT id, code, name, account_type, system_role
+           FROM accounts
+           WHERE is_active = 1
+           ORDER BY code ASC`,
+        )
+        .all() as unknown as Array<Record<string, unknown>>;
+      enrichCtx.payload['expense_categories'] = expenseCategories;
+      enrichCtx.payload['accounts'] = accounts;
+    });
+    ctx.effect(unregBootstrap);
 
     const unreg = routes.register({
       pluginId: 'nexcore.plugin.nexbooks',

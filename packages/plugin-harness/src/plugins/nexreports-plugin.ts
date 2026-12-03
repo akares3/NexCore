@@ -14,6 +14,7 @@ import {
   COMMON_FILTER_SPECS,
   CustomReportStore,
   executeCustomReportBlueprint,
+  resolveDefaultReportsDir,
   resolveSafeReportsDir,
   toCustomReportCatalogEntry,
 } from '../custom-report-engine.js';
@@ -2038,7 +2039,7 @@ export const reportsExportGenerateAction = defineAction<
       }),
     );
 
-    const allowedRoots = [os.tmpdir(), process.cwd()];
+    const allowedRoots = [resolveDefaultReportsDir(), os.tmpdir()];
     const defaultOutPath = path.join(
       os.tmpdir(),
       `nexcore-report-${input.report_id}-${crypto.randomUUID().slice(0, 8)}.${input.format}`,

@@ -9,29 +9,41 @@ import '@nexcore/accounting';
 import '@nexcore/inventory';
 import '@nexcore/pos';
 import {
+  dispatchQueuedPrintJob,
   executeRegisteredAction,
+  formatEscPosDocument,
+  resolveBranchDeviceId,
+  resolveEffectiveBranchId,
+  resolveHardwarePrintConfig,
   restoreEncryptedBackup,
   verifyPinOrPassword,
+  type PrintJobRow,
+  type PrinterTestPrintOutput,
 } from '@nexcore/core';
 import { openDatabase } from '@nexcore/database';
-import type { StockTransferRecord } from '@nexcore/inventory';
 import {
+  AcpCliProviderAdapter,
   AgentAutoConnector,
   LocalAgentScanner,
   LocalTrainedModelAdapter,
+  NexPilotChatOrchestrator,
   NexPilotPluginCreator,
   NexPilotProviderRegistry,
   NexPilotReportCreator,
+  OllamaProviderAdapter,
 } from '@nexcore/nexpilot';
 import {
+  CompositePluginEntitlementProvider,
   CustomReportStore,
   LocalDeveloperPinProvider,
   NexCorePluginHarness,
   NexCorePluginManager,
+  OfflineEd25519LicenseProvider,
   VERTICAL_PRESET_DEFINITIONS,
   getBranchActivePreset,
+  getSharedActionLicenseProvider,
   isVerticalPresetName,
-  listProposals,
+  setSharedActionLicenseProvider,
   type ExternalPluginManifest,
   type NexCorePluginRuntime,
   type PluginEntitlementProvider,
@@ -39,13 +51,20 @@ import {
 } from '@nexcore/plugin-harness';
 import {
   CloudSyncEngine,
-  InMemoryCloudSyncTransport,
+  createConfiguredCloudSyncTransport,
+  resolveSupabaseEnvConfig,
+  sanitizeSyncStatusSnapshot,
+  type CloudSyncTransport,
+  type SupabaseResolvedConfig,
 } from '@nexcore/sync-engine';
 import { seedCairoDemoDatabase, seedFreshCompanyDatabase } from './demo-seed.js';
 import {
   LocalPrintTransportProvider,
   PluginDisabledHttpError,
+  PluginLicenseHttpError,
   createWebShellPluginRuntime,
+  resolvePrintConfig,
+  type BootstrapEnrichContext,
   type PrintTransportProvider,
   type WebShellHookLogEntry,
 } from './plugins/index.js';
@@ -90,6 +109,11 @@ export interface WebShellServerOptions {
   pluginCreator?: NexPilotPluginCreator;
   reportsDir?: string;
   ownerPwaPublicDir?: string;
+  licenseProvider?: OfflineEd25519LicenseProvider;
+  requireLicense?: boolean;
+  nexcoreHome?: string;
+  chatOrchestrator?: NexPilotChatOrchestrator;
+  supabaseEnv?: Record<string, string | undefined>;
 }
 
 export interface RunningWebShellServer {
@@ -374,6 +398,9 @@ function mapErrorToHttpStatus(message: string): number {
   if (
     message.includes('FORBIDDEN') ||
     message.includes('PLUGIN_DISABLED') ||
+    message.includes('LICENSE_EXPIRED') ||
+    message.includes('INVALID_LICENSE_SIGNATURE') ||
+    message.includes('LICENSE_MACHINE_MISMATCH') ||
     message.includes('RBAC_DENIED') ||
     message.includes('DEVELOPER_PIN_REQUIRED') ||
     message.includes('DEVELOPER_PIN_LOCKED_OUT') ||
@@ -450,26 +477,6 @@ function parseDataMode(db: DatabaseSync): 'demo' | 'fresh' {
     .prepare("SELECT key FROM settings WHERE key = 'demo:cairo_studio_seeded_v1'")
     .get() as unknown as { key: string } | undefined;
   return demoMarker ? 'demo' : 'fresh';
-}
-
-function resolveEffectiveBranchId(db: DatabaseSync, requestedBranchId: string): string {
-  const exists = db
-    .prepare('SELECT id FROM branches WHERE id = ? AND is_active = 1')
-    .get(requestedBranchId) as { id: string } | undefined;
-  if (exists) {
-    return exists.id;
-  }
-  const first = db
-    .prepare('SELECT id FROM branches WHERE is_active = 1 ORDER BY is_local_server DESC, created_at ASC LIMIT 1')
-    .get() as { id: string } | undefined;
-  return first?.id ?? requestedBranchId;
-}
-
-function resolveBranchDeviceId(db: DatabaseSync, branchId: string, fallbackDeviceId: string): string {
-  const dev = db
-    .prepare('SELECT id FROM devices WHERE branch_id = ? AND is_active = 1 ORDER BY created_at ASC LIMIT 1')
-    .get(branchId) as { id: string } | undefined;
-  return dev?.id ?? fallbackDeviceId;
 }
 
 function verifyManagerPinIfProvided(
@@ -554,7 +561,13 @@ function buildBootstrapState(
   requestedBranchId: string,
   pluginManager?: NexCorePluginManager,
   runtime?: NexCorePluginRuntime,
-  session?: { roleCode: string; branchId: string | null },
+  session?: { roleCode: string; branchId: string | null; userId?: string },
+  extras?: {
+    licenseProvider?: OfflineEd25519LicenseProvider;
+    supabaseConfig?: SupabaseResolvedConfig;
+    syncEngine?: CloudSyncEngine;
+    lastSyncError?: string | null;
+  },
 ): Record<string, unknown> {
   const branchId = resolveEffectiveBranchId(db, requestedBranchId);
 
@@ -720,74 +733,6 @@ function buildBootstrapState(
     }
   }
 
-  const openShift = db
-    .prepare(
-      `SELECT s.id, s.branch_id, s.device_id, s.cashier_user_id, u.name AS cashier_name,
-              s.tax_policy_id, s.status, s.opened_at, s.opening_float_piasters,
-              COALESCE(
-                (SELECT SUM(o.discount_piasters)
-                 FROM orders o
-                 WHERE o.shift_id = s.id
-                   AND o.status NOT IN ('split_parent', 'merged', 'voided_before_prep', 'voided_after_prep')),
-                0
-              ) AS used_discount_piasters
-       FROM shifts s
-       JOIN users u ON u.id = s.cashier_user_id
-       WHERE s.branch_id = ? AND s.status = 'open'
-       ORDER BY s.opened_at DESC
-       LIMIT 1`,
-    )
-    .get(branchId) as unknown as
-    | {
-        id: string;
-        branch_id: string;
-        device_id: string;
-        cashier_user_id: string;
-        cashier_name: string;
-        tax_policy_id: string;
-        status: string;
-        opened_at: string;
-        opening_float_piasters: number;
-        used_discount_piasters: number;
-      }
-    | undefined;
-
-  const activeTaxPolicyId =
-    openShift?.tax_policy_id ??
-    allBranches.find((b) => b.id === branchId)?.tax_policy_id ??
-    'tax_policy_br1_v1';
-  const activeTaxPolicy = db
-    .prepare(
-      `SELECT id, tax_rate_bps, service_charge_bps, price_includes_tax
-       FROM branch_tax_policies
-       WHERE id = ?`,
-    )
-    .get(activeTaxPolicyId) as unknown as
-    | {
-        id: string;
-        tax_rate_bps: number;
-        service_charge_bps: number;
-        price_includes_tax: number;
-      }
-    | undefined;
-
-  const tables = db
-    .prepare(
-      `SELECT id, branch_id, table_code, section_name, capacity, status, current_order_id
-       FROM dining_tables
-       WHERE branch_id = ?
-       ORDER BY table_code ASC`,
-    )
-    .all(branchId) as unknown as Array<{
-    id: string;
-    branch_id: string;
-    table_code: string;
-    section_name: string;
-    capacity: number;
-    status: string;
-    current_order_id: string | null;
-  }>;
-
   // Never expose pin hashes
   const users = db
     .prepare(
@@ -821,74 +766,75 @@ function buildBootstrapState(
     max_order_discount_bps: number;
   }>;
 
-  const suppliers = db
-    .prepare('SELECT id, name, phone, tax_id, payment_terms FROM suppliers WHERE is_active = 1 ORDER BY name ASC')
-    .all() as unknown as Array<{
-    id: string;
-    name: string;
-    phone: string | null;
-    tax_id: string | null;
-    payment_terms: string | null;
-  }>;
-
-  const expenseCategories = db
-    .prepare(
-      `SELECT ec.id, ec.name, ec.account_id, a.code AS account_code, a.name AS account_name
-       FROM expense_categories ec
-       JOIN accounts a ON a.id = ec.account_id
-       WHERE ec.is_active = 1
-       ORDER BY ec.name ASC`,
-    )
-    .all() as unknown as Array<{
-    id: string;
-    name: string;
-    account_id: string;
-    account_code: string;
-    account_name: string;
-  }>;
-
-  const accounts = db
-    .prepare(
-      `SELECT id, code, name, account_type, system_role
-       FROM accounts
-       WHERE is_active = 1
-       ORDER BY code ASC`,
-    )
-    .all() as unknown as Array<{
-    id: string;
-    code: string;
-    name: string;
-    account_type: string;
-    system_role: string | null;
-  }>;
-
   const plugins = harness.listPlugins(db, branchId);
   const uiSlots = harness.getActiveUiSlots(db, branchId);
   const activePreset: VerticalPresetName = getBranchActivePreset(db, branchId);
 
-  const roleCode = session?.roleCode ?? 'owner';
-  const canBackOffice =
-    roleCode === 'owner' || roleCode === 'manager' || roleCode === 'accountant';
-  const isCashEnabled = harness.isPluginEnabled(db, branchId, 'nexcore.plugin.nexcash');
-  const isKitchenEnabled = harness.isPluginEnabled(db, branchId, 'nexcore.plugin.nexkitchen');
-  const isStockEnabled = harness.isPluginEnabled(db, branchId, 'nexcore.plugin.nexstock');
-  const isBooksEnabled = harness.isPluginEnabled(db, branchId, 'nexcore.plugin.nexbooks');
-  const isPilotEnabled = harness.isPluginEnabled(db, branchId, 'nexcore.plugin.nexpilot');
+  const printProvider = runtime?.tryResolveProvider<PrintTransportProvider>('printTransport');
+  const printConfig = printProvider
+    ? printProvider.getBranchPrintConfig(db, branchId)
+    : resolvePrintConfig(db, branchId);
+  const hardwarePrintConfig = printProvider
+    ? printProvider.getHardwareConfig(db, branchId)
+    : resolveHardwarePrintConfig(db, branchId);
 
-  const transferRows =
-    canBackOffice && isStockEnabled
-      ? (db
-          .prepare("SELECT value_json FROM settings WHERE key LIKE 'stock_transfer:%' ORDER BY updated_at DESC")
-          .all() as unknown as Array<{ value_json: string }>)
-      : [];
-  const allTransfers = transferRows.map((r) => JSON.parse(r.value_json) as StockTransferRecord);
-  const transfers =
-    roleCode === 'owner'
-      ? allTransfers
-      : allTransfers.filter((t) => t.from_branch_id === branchId || t.to_branch_id === branchId);
+  const licenseStatus = extras?.licenseProvider
+    ? extras.licenseProvider.getStatus()
+    : new OfflineEd25519LicenseProvider().getStatus();
 
-  const proposals = isPilotEnabled ? listProposals(db, { branchId }) : [];
+  const supabaseConfig = extras?.supabaseConfig ?? {
+    configured: false as const,
+    mode: 'offline_only' as const,
+    host: null,
+  };
+  const outboxCounts = extras?.syncEngine
+    ? extras.syncEngine.getOutboxCounts()
+    : { pending: 0, synced: 0, failed: 0, total: 0 };
+  const lastSyncedRow = db
+    .prepare("SELECT MAX(synced_at) AS last_synced_at FROM sync_outbox WHERE status = 'synced'")
+    .get() as { last_synced_at: string | null } | undefined;
+  const cloudSyncStatus = sanitizeSyncStatusSnapshot(
+    supabaseConfig,
+    outboxCounts,
+    lastSyncedRow?.last_synced_at ?? null,
+    extras?.lastSyncError ?? null,
+  );
 
+  const openShiftTaxRow = db
+    .prepare(
+      `SELECT tax_policy_id
+       FROM shifts
+       WHERE branch_id = ? AND status = 'open'
+       ORDER BY opened_at DESC
+       LIMIT 1`,
+    )
+    .get(branchId) as { tax_policy_id: string } | undefined;
+  const activeTaxPolicyId =
+    openShiftTaxRow?.tax_policy_id ??
+    allBranches.find((b) => b.id === branchId)?.tax_policy_id ??
+    'tax_policy_br1_v1';
+  const activeTaxPolicy = db
+    .prepare(
+      `SELECT id, tax_rate_bps, service_charge_bps, price_includes_tax
+       FROM branch_tax_policies
+       WHERE id = ?`,
+    )
+    .get(activeTaxPolicyId) as unknown as
+    | {
+        id: string;
+        tax_rate_bps: number;
+        service_charge_bps: number;
+        price_includes_tax: number;
+      }
+    | undefined;
+
+  const suppliersCnt = Number(
+    (
+      db.prepare('SELECT COUNT(*) AS cnt FROM suppliers WHERE is_active = 1').get() as
+        | { cnt: number }
+        | undefined
+    )?.cnt ?? 0,
+  );
   const purchasesCnt = Number(
     (
       db.prepare("SELECT COUNT(*) AS cnt FROM purchase_invoices WHERE status <> 'reversed'").get() as
@@ -908,15 +854,7 @@ function buildBootstrapState(
       0,
   );
 
-  const printConfig = runtime
-    ? runtime.resolveProvider<PrintTransportProvider>('printTransport').getBranchPrintConfig(db, branchId)
-    : executeRegisteredAction(
-        'core.printTemplate.list',
-        { branch_id: branchId },
-        { db, actorType: 'system' },
-      ).data;
-
-  return {
+  const bootstrapPayload: Record<string, unknown> = {
     organization: org ?? { id: 'org_default', name: 'NexSolutions', default_currency: 'EGP' },
     data_mode: parseDataMode(db),
     active_branch_id: branchId,
@@ -925,43 +863,60 @@ function buildBootstrapState(
     warehouses,
     all_warehouses: allWarehouses,
     print_config: printConfig,
+    hardware_print_config: hardwarePrintConfig,
+    license_status: licenseStatus,
+    cloud_sync_status: cloudSyncStatus,
     devices,
     categories,
     stock_matrix: matrixResult,
     item_metadata: metaByItemId,
     item_swatches: itemSwatches,
-    open_shift: isCashEnabled ? (openShift ?? null) : null,
+    open_shift: null,
     tax_policy: activeTaxPolicy ?? {
       id: activeTaxPolicyId,
       tax_rate_bps: 1400,
       service_charge_bps: 1200,
       price_includes_tax: 1,
     },
-    tables: isCashEnabled && isKitchenEnabled ? tables : [],
+    tables: [],
     users,
     roles,
-    suppliers: isStockEnabled ? suppliers : [],
-    expense_categories: isBooksEnabled ? expenseCategories : [],
-    accounts: isBooksEnabled ? accounts : [],
+    suppliers: [],
+    expense_categories: [],
+    accounts: [],
     plugins,
     catalog: pluginManager ? pluginManager.listCatalogWithStatus(db, branchId) : [],
     ui_slots: uiSlots,
     active_preset: activePreset,
     available_presets: Object.values(VERTICAL_PRESET_DEFINITIONS),
     runtime_loaded_plugins: runtime ? runtime.listLoadedPlugins() : [],
-    transfers,
-    proposals,
+    transfers: [],
+    proposals: [],
     setup_progress: {
       branches_count: branches.length,
       warehouses_count: warehouses.length,
-      suppliers_count: suppliers.length,
+      suppliers_count: suppliersCnt,
       items_count: matrixResult.items.length,
       purchases_count: purchasesCnt,
       orders_count: ordersCnt,
       customers_count: customersCnt,
-      has_open_shift: Boolean(openShift),
+      has_open_shift: Boolean(openShiftTaxRow),
     },
   };
+
+  if (runtime) {
+    const enrichCtx: BootstrapEnrichContext = {
+      db,
+      branchId,
+      session,
+      harness,
+      runtime,
+      payload: bootstrapPayload,
+    };
+    runtime.emit('bootstrap.enrich', enrichCtx);
+  }
+
+  return bootstrapPayload;
 }
 
 
@@ -993,7 +948,19 @@ export async function startWebShellServer(
       ? path.resolve(path.dirname(options.dbPath), 'reports')
       : path.join(os.tmpdir(), `nexcore-reports-${crypto.randomUUID().slice(0, 8)}`));
 
+  const nexcoreHome =
+    options.nexcoreHome ??
+    (options.dbPath && options.dbPath !== ':memory:'
+      ? path.dirname(path.resolve(options.dbPath))
+      : undefined);
+
+  // Fail fast if NEXCORE_SUPABASE_URL / NEXCORE_SUPABASE_KEY are partially or invalidly configured;
+  // stay cleanly in silent offline_only mode when both are unset.
+  const supabaseConfig = resolveSupabaseEnvConfig(options.supabaseEnv ?? process.env);
+
   const dbRef: { current: DatabaseSync } = { current: options.db };
+  let serverClosed = false;
+  let lastSyncError: string | null = null;
   const initialSessionStore = options.sessionStore ?? new InMemorySessionStore();
   const harness = new NexCorePluginHarness();
   const pluginsDir =
@@ -1008,14 +975,28 @@ export async function startWebShellServer(
       harness,
     });
   pluginManager.loadAllInstalledToHarness();
-  const initialEntitlementProvider: PluginEntitlementProvider =
-    options.developerPinProvider ??
-    new LocalDeveloperPinProvider({
-      nexcoreHome:
-        options.dbPath && options.dbPath !== ':memory:'
-          ? path.dirname(path.resolve(options.dbPath))
-          : undefined,
+
+  const licenseProvider =
+    options.licenseProvider ??
+    new OfflineEd25519LicenseProvider({
+      nexcoreHome,
+      requireLicense: options.requireLicense ?? false,
     });
+  const previousSharedLicenseProvider = getSharedActionLicenseProvider();
+  setSharedActionLicenseProvider(licenseProvider);
+
+  const pinProvider =
+    options.developerPinProvider instanceof LocalDeveloperPinProvider
+      ? options.developerPinProvider
+      : new LocalDeveloperPinProvider({ nexcoreHome });
+  const initialEntitlementProvider: PluginEntitlementProvider =
+    options.developerPinProvider && !(options.developerPinProvider instanceof LocalDeveloperPinProvider)
+      ? options.developerPinProvider
+      : new CompositePluginEntitlementProvider({
+          pinProvider,
+          licenseProvider,
+          harness,
+        });
   const enforceDeveloperPin = options.enforceDeveloperPin ?? true;
   const agentScanner = options.agentScanner ?? new LocalAgentScanner();
   const autoConnector =
@@ -1030,17 +1011,39 @@ export async function startWebShellServer(
           ? path.resolve(options.dbPath)
           : undefined,
     });
-  const initialCloudTransport = new InMemoryCloudSyncTransport();
-  const nexpilotProviderRegistry = new NexPilotProviderRegistry([new LocalTrainedModelAdapter()]);
+  const initialCloudTransport: CloudSyncTransport = createConfiguredCloudSyncTransport({
+    config: supabaseConfig,
+    branchId: defaultBranchId,
+  });
+  const openCodeAdapter = new AcpCliProviderAdapter('opencode');
+  const agyAdapter = new AcpCliProviderAdapter('agy');
+  const ollamaAdapter = new OllamaProviderAdapter();
+  const nexpilotProviderRegistry = new NexPilotProviderRegistry([
+    openCodeAdapter,
+    agyAdapter,
+    ollamaAdapter,
+    new LocalTrainedModelAdapter(),
+  ]);
+  const chatOrchestrator =
+    options.chatOrchestrator ??
+    new NexPilotChatOrchestrator({
+      adapters: {
+        opencode: openCodeAdapter,
+        agy: agyAdapter,
+        ollama: ollamaAdapter,
+      },
+    });
   const printTransportProvider = new LocalPrintTransportProvider();
 
-  // Wire the real Everything-is-a-Plugin Runtime with all 5 Capability Seams & 7 official server plugins
+  // Wire the real Everything-is-a-Plugin Runtime with all 5 Capability Seams & 8 official server plugins
   const { runtime, routeRegistry, hookLog } = createWebShellPluginRuntime(harness, {
     sessionStore: initialSessionStore,
     pluginEntitlement: initialEntitlementProvider,
     cloudSyncTransport: initialCloudTransport,
     printTransport: printTransportProvider,
     nexpilotProvider: nexpilotProviderRegistry,
+    licenseProvider,
+    chatOrchestrator,
   });
 
   const sessionStore = runtime.resolveProvider<InMemorySessionStore>('sessionStore');
@@ -1057,7 +1060,7 @@ export async function startWebShellServer(
   });
   let syncEngine = new CloudSyncEngine({
     db: dbRef.current,
-    transport: runtime.resolveProvider<InMemoryCloudSyncTransport>('cloudSyncTransport'),
+    transport: runtime.resolveProvider<CloudSyncTransport>('cloudSyncTransport'),
     batchSize: 500,
   });
   let disposeActiveCloudTransportSeam: (() => void) | null = null;
@@ -1105,21 +1108,25 @@ export async function startWebShellServer(
     }
 
     dbRef.current = nextDb;
-    const nextCloudTransport = new InMemoryCloudSyncTransport();
+    const nextCloudTransport = createConfiguredCloudSyncTransport({
+      config: supabaseConfig,
+      branchId: defaultBranchId,
+    });
     if (disposeActiveCloudTransportSeam) {
       disposeActiveCloudTransportSeam();
     }
     disposeActiveCloudTransportSeam = runtime.registerProvider(
       'cloudSyncTransport',
-      `in_memory_cloud_sync_transport_${crypto.randomUUID().slice(0, 8)}`,
+      `configured_cloud_sync_transport_${crypto.randomUUID().slice(0, 8)}`,
       nextCloudTransport,
       { priority: 20 },
     );
     syncEngine = new CloudSyncEngine({
       db: dbRef.current,
-      transport: runtime.resolveProvider<InMemoryCloudSyncTransport>('cloudSyncTransport'),
+      transport: runtime.resolveProvider<CloudSyncTransport>('cloudSyncTransport'),
       batchSize: 500,
     });
+    lastSyncError = null;
     return nextDb;
   };
 
@@ -1136,30 +1143,20 @@ export async function startWebShellServer(
         return;
       }
 
-      // 0. Live Owner-Only Mobile PWA Hosting (/pulse & /pulse/* — offline assets before SPA fallback & auth gate)
-      if (method === 'GET' && (pathname === '/pulse' || pathname.startsWith('/pulse/'))) {
-        if (!harness.isPluginEnabled(db, defaultBranchId, 'nexcore.plugin.nexpulse')) {
-          sendJson(res, 403, {
-            ok: false,
-            code: 'PLUGIN_DISABLED',
-            plugin_id: 'nexcore.plugin.nexpulse',
-            branch_id: defaultBranchId,
-            error: `PLUGIN_DISABLED: plugin 'NexPulse' (nexcore.plugin.nexpulse) is disabled for branch '${defaultBranchId}'`,
-          });
-          return;
-        }
-        const subPath = pathname === '/pulse' || pathname === '/pulse/' ? 'index.html' : pathname.slice('/pulse/'.length);
-        const safeSub = subPath === '' ? 'index.html' : subPath;
-        const resolvedPulseAsset = path.resolve(ownerPwaDir, safeSub);
-        if (
-          (resolvedPulseAsset === ownerPwaDir || resolvedPulseAsset.startsWith(ownerPwaDir + path.sep)) &&
-          fs.existsSync(resolvedPulseAsset) &&
-          fs.statSync(resolvedPulseAsset).isFile()
-        ) {
-          sendStaticFile(res, resolvedPulseAsset);
-          return;
-        }
-        sendJson(res, 404, { ok: false, error: 'Pulse asset not found' });
+      // 0. Pre-Auth Plugin Hook (e.g. Owner-Only Mobile PWA static hosting on /pulse)
+      const handledPreauth = runtime.bail<boolean>('http.preauth', {
+        req,
+        res,
+        method,
+        pathname,
+        db,
+        defaultBranchId,
+        harness,
+        ownerPwaDir,
+        sendJson,
+        sendStaticFile,
+      });
+      if (handledPreauth) {
         return;
       }
 
@@ -1459,7 +1456,12 @@ export async function startWebShellServer(
         assertBranchAccess(session, branchId);
         sendJson(res, 200, {
           ok: true,
-          data: buildBootstrapState(db, harness, branchId, pluginManager, runtime, session),
+          data: buildBootstrapState(db, harness, branchId, pluginManager, runtime, session, {
+            licenseProvider,
+            supabaseConfig,
+            syncEngine,
+            lastSyncError,
+          }),
         });
         return;
       }
@@ -1750,6 +1752,17 @@ export async function startWebShellServer(
                 totalPiasters: Number(ordRow.total_piasters),
                 actorId,
               });
+              const hwConfig = printTransportProvider.getHardwareConfig(db, ordRow.branch_id);
+              if (hwConfig.auto_print_receipt && hwConfig.transport_mode !== 'browser_preview') {
+                setImmediate(() => {
+                  if (serverClosed || dbRef.current !== db) {
+                    return;
+                  }
+                  void printTransportProvider.dispatchQueuedJobs(db, ordRow.branch_id).catch(() => {
+                    // Non-blocking background print: jobs remain safely queued/retried in print_jobs
+                  });
+                });
+              }
             }
           }
         } else if (actionName === 'pos.order.fireItems') {
@@ -2199,21 +2212,25 @@ export async function startWebShellServer(
           }
 
           dbRef.current = nextDb;
-          const nextCloudTransport = new InMemoryCloudSyncTransport();
+          const nextCloudTransport = createConfiguredCloudSyncTransport({
+            config: supabaseConfig,
+            branchId: defaultBranchId,
+          });
           if (disposeActiveCloudTransportSeam) {
             disposeActiveCloudTransportSeam();
           }
           disposeActiveCloudTransportSeam = runtime.registerProvider(
             'cloudSyncTransport',
-            `in_memory_cloud_sync_transport_${crypto.randomUUID().slice(0, 8)}`,
+            `configured_cloud_sync_transport_${crypto.randomUUID().slice(0, 8)}`,
             nextCloudTransport,
             { priority: 20 },
           );
           syncEngine = new CloudSyncEngine({
             db: dbRef.current,
-            transport: runtime.resolveProvider<InMemoryCloudSyncTransport>('cloudSyncTransport'),
+            transport: runtime.resolveProvider<CloudSyncTransport>('cloudSyncTransport'),
             batchSize: 500,
           });
+          lastSyncError = null;
           sessionStore.clearAll();
 
           sendJson(
@@ -2327,25 +2344,6 @@ export async function startWebShellServer(
             : session.branchId ?? defaultBranchId,
         );
         assertBranchAccess(session, branchId);
-        if (enforceDeveloperPin) {
-          const developerPin =
-            typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
-          const entitlement = await entitlementProvider.verifyEntitlement({
-            branchId,
-            developerPin,
-            actorId: session.userId,
-            allowTestBypass: options.allowLegacyTestBypass,
-          });
-          if (!entitlement.allowed) {
-            sendJson(res, 403, {
-              ok: false,
-              error: entitlement.reason || 'DEVELOPER_PIN_REQUIRED',
-              message_ar: 'تفعيل أو تعديل الإضافات يتطلب رقم PIN المطور الخاص بـ NexSolutions',
-              lockout_remaining_ms: entitlement.lockoutRemainingMs,
-            });
-            return;
-          }
-        }
         const presetRaw = typeof body['preset'] === 'string' ? body['preset'].trim() : '';
         if (!isVerticalPresetName(presetRaw)) {
           sendJson(res, 400, {
@@ -2353,6 +2351,51 @@ export async function startWebShellServer(
             error: 'preset must be retail, fnb, services, contracting, furniture, or hybrid',
           });
           return;
+        }
+        const presetDef = VERTICAL_PRESET_DEFINITIONS[presetRaw];
+        const developerPin =
+          typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
+        if (enforceDeveloperPin && !options.allowLegacyTestBypass) {
+          const entitlement = await entitlementProvider.verifyEntitlement({
+            branchId,
+            pluginId: `preset:${presetRaw}`,
+            operation: 'enable',
+            developerPin,
+            actorId: session.userId,
+            allowTestBypass: options.allowLegacyTestBypass,
+          });
+          if (!entitlement.allowed) {
+            const code = entitlement.reason?.includes('LICENSE_EXPIRED')
+              ? 'LICENSE_EXPIRED'
+              : entitlement.reason?.includes('LICENSE_MACHINE_MISMATCH')
+                ? 'LICENSE_MACHINE_MISMATCH'
+                : entitlement.reason?.includes('INVALID_LICENSE_SIGNATURE')
+                  ? 'INVALID_LICENSE_SIGNATURE'
+                  : undefined;
+            sendJson(res, 403, {
+              ok: false,
+              ...(code ? { code } : {}),
+              error: entitlement.reason || 'DEVELOPER_PIN_REQUIRED',
+              message_ar: 'تفعيل أو تعديل الإضافات يتطلب رقم PIN المطور الخاص بـ NexSolutions',
+              lockout_remaining_ms: entitlement.lockoutRemainingMs,
+            });
+            return;
+          }
+        }
+        for (const pid of presetDef.enabled_plugins) {
+          const licenseCheck = licenseProvider.checkPluginEntitlement(
+            pid,
+            harness.getManifest(pid),
+          );
+          if (!licenseCheck.allowed) {
+            sendJson(res, 403, {
+              ok: false,
+              code: licenseCheck.errorCode ?? 'LICENSE_EXPIRED',
+              plugin_id: pid,
+              error: licenseCheck.reason ?? 'LICENSE_EXPIRED',
+            });
+            return;
+          }
         }
         const actorId = session.userId;
         const deviceId =
@@ -2391,25 +2434,32 @@ export async function startWebShellServer(
           sendJson(res, 400, { ok: false, error: 'plugin_id is required' });
           return;
         }
-        if (enforceDeveloperPin) {
-          const developerPin =
-            typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
-          const entitlement = await entitlementProvider.verifyEntitlement({
-            branchId,
-            pluginId,
-            developerPin,
-            actorId: session.userId,
-            allowTestBypass: options.allowLegacyTestBypass,
+        const developerPin =
+          typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
+        const entitlement = await entitlementProvider.verifyEntitlement({
+          branchId,
+          pluginId,
+          operation: enabled ? 'enable' : 'disable',
+          developerPin,
+          actorId: session.userId,
+          allowTestBypass: Boolean(options.allowLegacyTestBypass || !enforceDeveloperPin),
+        });
+        if (!entitlement.allowed) {
+          const code = entitlement.reason?.includes('LICENSE_EXPIRED')
+            ? 'LICENSE_EXPIRED'
+            : entitlement.reason?.includes('LICENSE_MACHINE_MISMATCH')
+              ? 'LICENSE_MACHINE_MISMATCH'
+              : entitlement.reason?.includes('INVALID_LICENSE_SIGNATURE')
+                ? 'INVALID_LICENSE_SIGNATURE'
+                : undefined;
+          sendJson(res, 403, {
+            ok: false,
+            ...(code ? { code } : {}),
+            error: entitlement.reason || 'DEVELOPER_PIN_REQUIRED',
+            message_ar: 'تفعيل أو تعديل الإضافات يتطلب رقم PIN المطور الخاص بـ NexSolutions',
+            lockout_remaining_ms: entitlement.lockoutRemainingMs,
           });
-          if (!entitlement.allowed) {
-            sendJson(res, 403, {
-              ok: false,
-              error: entitlement.reason || 'DEVELOPER_PIN_REQUIRED',
-              message_ar: 'تفعيل أو تعديل الإضافات يتطلب رقم PIN المطور الخاص بـ NexSolutions',
-              lockout_remaining_ms: entitlement.lockoutRemainingMs,
-            });
-            return;
-          }
+          return;
         }
         const actorId = session.userId;
         const deviceId =
@@ -2760,7 +2810,262 @@ export async function startWebShellServer(
         return;
       }
 
-      // 12. Dispatch to Registered Official Runtime Plugins (with real 403 PLUGIN_DISABLED enforcement)
+      // 11c. Core Kernel Licensing & Thermal Printing Hardware Routes
+      if (method === 'GET' && pathname === '/api/license/status') {
+        const branchId = resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+        const actionStatus = executeRegisteredAction(
+          'core.license.status',
+          {
+            ...(nexcoreHome ? { nexcore_home: nexcoreHome } : {}),
+            license_file_path: licenseProvider.getLicenseFilePath(),
+          },
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: resolveBranchDeviceId(db, branchId, defaultDeviceId),
+            branchId,
+          },
+        ).data;
+        const effectiveStatus = options.licenseProvider
+          ? licenseProvider.getStatus()
+          : actionStatus;
+        sendJson(res, 200, { ok: true, status: effectiveStatus });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/license/activate') {
+        requireRole(session.roleCode, ['owner', 'manager']);
+        const body = await readJsonBody(req);
+        const branchId = resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+        const activated = executeRegisteredAction(
+          'core.license.activate',
+          {
+            license_key: body['license_key'],
+            ...(nexcoreHome ? { nexcore_home: nexcoreHome } : {}),
+            license_file_path: licenseProvider.getLicenseFilePath(),
+          },
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: resolveBranchDeviceId(db, branchId, defaultDeviceId),
+            branchId,
+          },
+        ).data as Record<string, unknown>;
+        sendJson(res, 200, { ok: true, ...activated });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/printer/hardware') {
+        const branchId = resolveEffectiveBranchId(
+          db,
+          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+        );
+        assertBranchAccess(session, branchId);
+        const config = executeRegisteredAction(
+          'core.printer.getHardwareConfig',
+          { branch_id: branchId },
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: resolveBranchDeviceId(db, branchId, defaultDeviceId),
+            branchId,
+          },
+        ).data;
+        sendJson(res, 200, { ok: true, config });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/printer/hardware') {
+        requireRole(session.roleCode, ['owner', 'manager']);
+        const body = await readJsonBody(req);
+        const branchId = resolveEffectiveBranchId(
+          db,
+          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+            ? body['branch_id'].trim()
+            : session.branchId ?? defaultBranchId,
+        );
+        assertBranchAccess(session, branchId);
+        const config = executeRegisteredAction(
+          'core.printer.saveHardwareConfig',
+          { ...body, branch_id: branchId },
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: resolveBranchDeviceId(db, branchId, defaultDeviceId),
+            branchId,
+          },
+        ).data;
+        sendJson(res, 200, { ok: true, config });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/printer/test-print') {
+        const body = await readJsonBody(req);
+        const branchId = resolveEffectiveBranchId(
+          db,
+          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+            ? body['branch_id'].trim()
+            : session.branchId ?? defaultBranchId,
+        );
+        assertBranchAccess(session, branchId);
+        const testRes = executeRegisteredAction(
+          'core.printer.testPrint',
+          { ...body, branch_id: branchId },
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: resolveBranchDeviceId(db, branchId, defaultDeviceId),
+            branchId,
+          },
+        ).data as PrinterTestPrintOutput;
+
+        let finalResult: PrinterTestPrintOutput = testRes;
+        if (testRes.status === 'queued') {
+          if (testRes.enqueued_in_db) {
+            try {
+              const runRes = await dispatchQueuedPrintJob(db, {
+                branchId,
+                transport: printTransportProvider.createTransport(
+                  printTransportProvider.getHardwareConfig(db, branchId),
+                ),
+              });
+              const updatedRow = db
+                .prepare('SELECT status, error FROM print_jobs WHERE id = ?')
+                .get(testRes.job_id) as { status: 'queued' | 'printed' | 'failed'; error: string | null } | undefined;
+              finalResult = {
+                ...testRes,
+                dispatched: runRes.printed > 0 || updatedRow?.status === 'printed',
+                status: updatedRow?.status ?? (runRes.printed > 0 ? 'printed' : 'failed'),
+                error: updatedRow?.error ?? testRes.error,
+              };
+            } catch (dispatchErr: unknown) {
+              finalResult = {
+                ...testRes,
+                dispatched: false,
+                status: 'failed',
+                error: dispatchErr instanceof Error ? dispatchErr.message : String(dispatchErr),
+              };
+            }
+          } else {
+            const hwConfig = printTransportProvider.getHardwareConfig(db, branchId);
+            const transport = printTransportProvider.createTransport(hwConfig);
+            const syntheticRow: PrintJobRow = {
+              id: testRes.job_id,
+              order_id: null,
+              ticket_id: null,
+              round_number: 1,
+              printer_name:
+                hwConfig.transport_mode === 'windows_spooler'
+                  ? hwConfig.windows_printer_name
+                  : 'receipt_printer_1',
+              document_type: 'reprint',
+              payload_json: JSON.stringify({ test: true, branch_id: branchId }),
+              status: 'queued',
+              attempts: 1,
+              error: null,
+              source_print_job_id: null,
+              idempotency_key: testRes.job_id,
+              created_by: session.userId,
+              printing_started_at: new Date().toISOString(),
+              printed_at: null,
+              created_at: new Date().toISOString(),
+            };
+            try {
+              const escPosBytes =
+                testRes.escpos_bytes_base64.length > 0
+                  ? Buffer.from(testRes.escpos_bytes_base64, 'base64')
+                  : formatEscPosDocument(syntheticRow, {
+                      paperWidth: hwConfig.paper_width,
+                      openCashDrawer: hwConfig.open_cash_drawer,
+                    });
+              await Promise.resolve(transport.send(syntheticRow, escPosBytes));
+              finalResult = { ...testRes, dispatched: true, status: 'printed', error: null };
+            } catch (sendErr: unknown) {
+              finalResult = {
+                ...testRes,
+                dispatched: false,
+                status: 'failed',
+                error: sendErr instanceof Error ? sendErr.message : String(sendErr),
+              };
+            }
+          }
+        }
+
+        sendJson(res, 200, { ok: true, result: finalResult });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/printer/queue') {
+        const branchId = resolveEffectiveBranchId(
+          db,
+          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+        );
+        assertBranchAccess(session, branchId);
+        const statusParam = reqUrl.searchParams.get('status')?.trim();
+        const limitRaw = reqUrl.searchParams.get('limit');
+        const limitVal = limitRaw !== null ? Number.parseInt(limitRaw, 10) : undefined;
+        const queueRes = executeRegisteredAction(
+          'core.printer.queueList',
+          {
+            branch_id: branchId,
+            ...(statusParam ? { status: statusParam } : {}),
+            ...(limitVal !== undefined && Number.isInteger(limitVal) ? { limit: limitVal } : {}),
+          },
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: resolveBranchDeviceId(db, branchId, defaultDeviceId),
+            branchId,
+          },
+        ).data as Record<string, unknown>;
+        sendJson(res, 200, { ok: true, ...queueRes });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/printer/retry') {
+        const body = await readJsonBody(req);
+        const branchId = resolveEffectiveBranchId(
+          db,
+          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+            ? body['branch_id'].trim()
+            : session.branchId ?? defaultBranchId,
+        );
+        assertBranchAccess(session, branchId);
+        const retryRes = executeRegisteredAction(
+          'core.printer.retryFailed',
+          { ...body, branch_id: branchId },
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: resolveBranchDeviceId(db, branchId, defaultDeviceId),
+            branchId,
+          },
+        ).data as { retried_count: number; retried_job_ids: string[] };
+
+        let workerResult: unknown = null;
+        if (retryRes.retried_count > 0) {
+          try {
+            workerResult = await printTransportProvider.dispatchQueuedJobs(db, branchId);
+          } catch {
+            workerResult = null;
+          }
+        }
+        sendJson(res, 200, {
+          ok: true,
+          ...retryRes,
+          ...(workerResult ? { worker_result: workerResult } : {}),
+        });
+        return;
+      }
+
+      // 12. Dispatch to Registered Official Runtime Plugins (with real 403 PLUGIN_DISABLED & license enforcement)
       const handledByPlugin = await routeRegistry.dispatch({
         req,
         res,
@@ -2774,6 +3079,7 @@ export async function startWebShellServer(
         harness,
         pluginManager,
         runtime,
+        licenseProvider,
         agentScanner,
         autoConnector,
         pluginCreator,
@@ -2782,6 +3088,12 @@ export async function startWebShellServer(
         enforceDeveloperPin,
         allowLegacyTestBypass: Boolean(options.allowLegacyTestBypass),
         getSyncEngine: () => syncEngine,
+        getSupabaseConfig: () => supabaseConfig,
+        getLastSyncError: () => lastSyncError,
+        setLastSyncError: (nextErr) => {
+          lastSyncError = nextErr;
+        },
+        getChatOrchestrator: () => chatOrchestrator,
         readJsonBody,
         sendJson,
         requireRole,
@@ -2806,13 +3118,30 @@ export async function startWebShellServer(
         });
         return;
       }
+      if (err instanceof PluginLicenseHttpError) {
+        sendJson(res, err.statusCode, {
+          ok: false,
+          code: err.code,
+          plugin_id: err.pluginId,
+          error: err.message,
+        });
+        return;
+      }
       if (err instanceof HttpError) {
         sendJson(res, err.statusCode, { ok: false, error: err.message });
         return;
       }
       const msg = err instanceof Error ? err.message : 'INTERNAL_ERROR';
       const status = mapErrorToHttpStatus(msg);
-      const code = msg.includes('PLUGIN_DISABLED') ? 'PLUGIN_DISABLED' : undefined;
+      const code = msg.includes('PLUGIN_DISABLED')
+        ? 'PLUGIN_DISABLED'
+        : msg.includes('LICENSE_EXPIRED')
+          ? 'LICENSE_EXPIRED'
+          : msg.includes('LICENSE_MACHINE_MISMATCH')
+            ? 'LICENSE_MACHINE_MISMATCH'
+            : msg.includes('INVALID_LICENSE_SIGNATURE')
+              ? 'INVALID_LICENSE_SIGNATURE'
+              : undefined;
       sendJson(res, status, { ok: false, ...(code ? { code } : {}), error: msg });
     });
   });
@@ -2838,6 +3167,10 @@ export async function startWebShellServer(
     hookLog,
     close: () =>
       new Promise<void>((resolve, reject) => {
+        serverClosed = true;
+        if (getSharedActionLicenseProvider() === licenseProvider) {
+          setSharedActionLicenseProvider(previousSharedLicenseProvider);
+        }
         server.closeAllConnections?.();
         server.close((err) => {
           if (dbRef.current !== options.db) {

@@ -10,99 +10,119 @@ import type {
   VerticalPresetName,
 } from './types.js';
 
-export const VERTICAL_PRESET_DEFINITIONS: Readonly<Record<VerticalPresetName, VerticalPresetDefinition>> = {
-  retail: {
+interface VerticalPresetMetadata {
+  id: VerticalPresetName;
+  label_ar: string;
+  label_en: string;
+  description_ar: string;
+  nexcash_mode?: string;
+}
+
+const VERTICAL_PRESET_METADATA: readonly VerticalPresetMetadata[] = [
+  {
     id: 'retail',
     label_ar: 'التجزئة والمحلات',
     label_en: 'Retail',
     description_ar: 'كاشير سريع بالباركود، مخازن متعددة الفروع، محاسبة موحدة، تقارير ديناميكية، عملاء، ولوحة مالك.',
-    enabled_plugins: [
-      'nexcore.plugin.nexstock',
-      'nexcore.plugin.nexbooks',
-      'nexcore.plugin.nexreports',
-      'nexcore.plugin.nexcash',
-      'nexcore.plugin.nexcrm',
-      'nexcore.plugin.nexpulse',
-      'nexcore.plugin.nexpilot',
-    ],
     nexcash_mode: 'retail',
   },
-  fnb: {
+  {
     id: 'fnb',
     label_ar: 'المطاعم والكافيهات',
     label_en: 'Food & Beverage',
     description_ar: 'كاشير مطاعم مع شاشة مطبخ وبار (KDS)، طاولات، وصفات، مخازن، تقارير، ومحاسبة موحدة.',
-    enabled_plugins: [
-      'nexcore.plugin.nexstock',
-      'nexcore.plugin.nexbooks',
-      'nexcore.plugin.nexreports',
-      'nexcore.plugin.nexcash',
-      'nexcore.plugin.nexkitchen',
-      'nexcore.plugin.nexcrm',
-      'nexcore.plugin.nexpulse',
-      'nexcore.plugin.nexpilot',
-    ],
     nexcash_mode: 'fnb',
   },
-  services: {
+  {
     id: 'services',
     label_ar: 'شركات الخدمات والمكاتب',
     label_en: 'Services',
     description_ar: 'محاسبة موحدة وتقارير ديناميكية وعملاء ولوحة مالك بدون كاشير أو مطبخ (مع مرونة تشغيل أي إضافة لاحقاً).',
-    enabled_plugins: [
-      'nexcore.plugin.nexbooks',
-      'nexcore.plugin.nexreports',
-      'nexcore.plugin.nexcrm',
-      'nexcore.plugin.nexpulse',
-      'nexcore.plugin.nexpilot',
-    ],
   },
-  contracting: {
+  {
     id: 'contracting',
     label_ar: 'المقاولات والمشاريع',
     label_en: 'Contracting',
-    description_ar: 'محاسبة موحدة وتقارير ومخازن خامات وعملاء بدون كاشير (جاهز لإضافة المقاولات في المرحلة 12).',
-    enabled_plugins: [
-      'nexcore.plugin.nexstock',
-      'nexcore.plugin.nexbooks',
-      'nexcore.plugin.nexreports',
-      'nexcore.plugin.nexcrm',
-      'nexcore.plugin.nexpulse',
-      'nexcore.plugin.nexpilot',
-    ],
+    description_ar: 'محاسبة موحدة وتقارير ومخازن خامات وعملاء بدون كاشير، مع مرونة تشغيل أي إضافة لاحقاً.',
   },
-  furniture: {
+  {
     id: 'furniture',
     label_ar: 'الموبيليا والتصنيع',
     label_en: 'Furniture & Manufacturing',
-    description_ar: 'محاسبة موحدة وتقارير ومخازن خامات ومعارض وعملاء بدون كاشير (جاهز لإضافة الموبيليا في المرحلة 12).',
-    enabled_plugins: [
-      'nexcore.plugin.nexstock',
-      'nexcore.plugin.nexbooks',
-      'nexcore.plugin.nexreports',
-      'nexcore.plugin.nexcrm',
-      'nexcore.plugin.nexpulse',
-      'nexcore.plugin.nexpilot',
-    ],
+    description_ar: 'محاسبة موحدة وتقارير ومخازن خامات ومعارض وعملاء بدون كاشير، مع مرونة تشغيل أي إضافة لاحقاً.',
   },
-  hybrid: {
+  {
     id: 'hybrid',
     label_ar: 'نشاط مختلط (تجزئة + كافيه)',
     label_en: 'Hybrid',
     description_ar: 'يجمع بين نقطة بيع التجزئة وشاشة المطبخ والكافيه وتقارير ذكية على دفتر مالي واحد.',
-    enabled_plugins: [
-      'nexcore.plugin.nexstock',
-      'nexcore.plugin.nexbooks',
-      'nexcore.plugin.nexreports',
-      'nexcore.plugin.nexcash',
-      'nexcore.plugin.nexkitchen',
-      'nexcore.plugin.nexcrm',
-      'nexcore.plugin.nexpulse',
-      'nexcore.plugin.nexpilot',
-    ],
     nexcash_mode: 'hybrid',
   },
-};
+];
+
+function sortManifestsTopologically(
+  manifests: readonly NexCorePluginManifest[],
+): NexCorePluginManifest[] {
+  const byId = new Map(manifests.map((m) => [m.id, m]));
+  const visited = new Set<string>();
+  const visiting = new Set<string>();
+  const ordered: NexCorePluginManifest[] = [];
+
+  const visit = (manifest: NexCorePluginManifest): void => {
+    if (visited.has(manifest.id) || visiting.has(manifest.id)) {
+      return;
+    }
+    visiting.add(manifest.id);
+    for (const reqId of manifest.requires) {
+      const req = byId.get(reqId);
+      if (req) {
+        visit(req);
+      }
+    }
+    visiting.delete(manifest.id);
+    visited.add(manifest.id);
+    ordered.push(manifest);
+  };
+
+  for (const manifest of manifests) {
+    visit(manifest);
+  }
+  return ordered;
+}
+
+export function buildVerticalPresets(
+  manifests: readonly NexCorePluginManifest[] = BUILTIN_NEXCORE_PLUGINS,
+): Readonly<Record<VerticalPresetName, VerticalPresetDefinition>> {
+  const orderedManifests = sortManifestsTopologically(
+    manifests.filter((m) => m.availability !== 'coming_soon'),
+  );
+  const result = {} as Record<VerticalPresetName, VerticalPresetDefinition>;
+
+  for (const meta of VERTICAL_PRESET_METADATA) {
+    const tagged = orderedManifests.filter((m) => m.preset_tags?.includes(meta.id));
+    const taggedSet = new Set(tagged.map((m) => m.id));
+    for (const manifest of tagged) {
+      for (const reqId of manifest.requires) {
+        if (!taggedSet.has(reqId)) {
+          throw new Error(
+            `PRESET_MISSING_DEPENDENCY: preset '${meta.id}' enables '${manifest.id}' without required '${reqId}'`,
+          );
+        }
+      }
+    }
+
+    result[meta.id] = {
+      id: meta.id,
+      label_ar: meta.label_ar,
+      label_en: meta.label_en,
+      description_ar: meta.description_ar,
+      enabled_plugins: tagged.map((m) => m.id),
+      ...(meta.nexcash_mode ? { nexcash_mode: meta.nexcash_mode } : {}),
+    };
+  }
+
+  return result;
+}
 
 export function isVerticalPresetName(raw: string): raw is VerticalPresetName {
   return Object.prototype.hasOwnProperty.call(VERTICAL_PRESET_DEFINITIONS, raw);
@@ -152,6 +172,7 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     description_ar: 'بيع سريع بالباركود والصور، قفل الأسعار ومنع البيع تحت التكلفة، والتقفيل الأعمى للوردية.',
     version: '1.0.0',
     vertical: 'retail',
+    billing_tier: 'commercial',
     kernel_module: 'pos',
     requires: ['nexcore.plugin.nexstock', 'nexcore.plugin.nexbooks'],
     actions: [
@@ -166,6 +187,9 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       'pos.item.lookupByBarcode',
       'pos.shift.zReportSummary',
     ],
+    action_prefixes: ['pos.'],
+    explicit_actions: [],
+    preset_tags: ['retail', 'fnb', 'hybrid'],
     ui_slots: [
       {
         slot_id: 'nexcash.pos.screen',
@@ -196,6 +220,7 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     description_ar: 'مصفوفة أرصدة كل الفروع بالقطعة، تحويلات بين الفروع بخطوتين (إرسال←استلام)، ومشتريات الموردين.',
     version: '1.0.0',
     vertical: 'core',
+    billing_tier: 'commercial',
     kernel_module: 'inventory',
     requires: [],
     actions: [
@@ -213,6 +238,9 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       'inventory.modifier.attachToItem',
       'inventory.duplicateGuard.check',
     ],
+    action_prefixes: ['inventory.'],
+    explicit_actions: [],
+    preset_tags: ['retail', 'fnb', 'contracting', 'furniture', 'hybrid'],
     ui_slots: [
       {
         slot_id: 'nexstock.matrix.screen',
@@ -241,6 +269,7 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     description_ar: 'شجرة الـ 35 حساب، القيود التلقائية، ضريبة القيمة المضافة، المصروفات، وتصدير Excel أوفلاين.',
     version: '1.0.0',
     vertical: 'core',
+    billing_tier: 'core_free',
     kernel_module: 'accounting',
     requires: [],
     actions: [
@@ -253,6 +282,9 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       'accounting.period.close',
       'accounting.ledgerPreview',
     ],
+    action_prefixes: ['accounting.'],
+    explicit_actions: [],
+    preset_tags: ['retail', 'fnb', 'services', 'contracting', 'furniture', 'hybrid'],
     ui_slots: [
       {
         slot_id: 'nexbooks.reports.screen',
@@ -274,6 +306,7 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     description_ar: 'تقارير الميزانية والأستاذ العام وأعمار الديون والربحية ومطابقة المخزون مع بناء تقارير مخصصة بالفلاتر.',
     version: '1.0.0',
     vertical: 'reports',
+    billing_tier: 'commercial',
     requires: ['nexcore.plugin.nexbooks'],
     actions: [
       'reports.catalog.list',
@@ -286,6 +319,9 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       'reports.custom.run',
       'reports.export.generate',
     ],
+    action_prefixes: ['reports.'],
+    explicit_actions: [],
+    preset_tags: ['retail', 'fnb', 'services', 'contracting', 'furniture', 'hybrid'],
     ui_slots: [
       {
         slot_id: 'nexreports.reports.screen',
@@ -307,8 +343,12 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     description_ar: 'بحث بآخر 4 أرقام موبايل، سجل المشتريات، تصنيف VIP، نقاط الولاء، وإرسال الفاتورة عبر WhatsApp.',
     version: '1.0.0',
     vertical: 'crm',
+    billing_tier: 'commercial',
     requires: [],
     actions: ['crm.customer.upsert', 'crm.customer.lookup', 'crm.customer.list', 'crm.customer.orders'],
+    action_prefixes: ['crm.'],
+    explicit_actions: [],
+    preset_tags: ['retail', 'fnb', 'services', 'contracting', 'furniture', 'hybrid'],
     ui_slots: [
       {
         slot_id: 'nexcrm.customers.screen',
@@ -337,6 +377,7 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     description_ar: 'إدارة الطاولات، شاشة تحضير المطبخ والبار (KDS)، الريسبي، وعهدة طيارين الدليفري (COD).',
     version: '1.0.0',
     vertical: 'fnb',
+    billing_tier: 'commercial',
     kernel_module: 'kds',
     requires: ['nexcore.plugin.nexcash'],
     actions: [
@@ -352,6 +393,16 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
       'pos.table.list',
       'pos.table.upsert',
     ],
+    action_prefixes: ['kds.', 'pos.delivery.', 'pos.aggregator.', 'pos.table.'],
+    explicit_actions: [
+      'pos.order.fireItems',
+      'pos.order.refirePrep',
+      'pos.order.transferTable',
+      'pos.order.mergeTables',
+      'pos.item.set86',
+      'pos.item.openOrdersImpact',
+    ],
+    preset_tags: ['fnb', 'hybrid'],
     ui_slots: [
       {
         slot_id: 'nexkitchen.kds.screen',
@@ -380,8 +431,12 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     description_ar: 'متابعة المبيعات والورديات والضريبة وأرصدة الفروع بالقرش أوفلاين وأونلاين.',
     version: '1.0.0',
     vertical: 'owner',
+    billing_tier: 'commercial',
     requires: ['nexcore.plugin.nexbooks'],
-    actions: ['pulse.owner.summary'],
+    actions: ['pulse.owner.summary', 'pulse.sync.status', 'pulse.sync.triggerNow'],
+    action_prefixes: ['pulse.'],
+    explicit_actions: [],
+    preset_tags: ['retail', 'fnb', 'services', 'contracting', 'furniture', 'hybrid'],
     ui_slots: [
       {
         slot_id: 'nexpulse.owner.screen',
@@ -390,6 +445,13 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
         label_ar: 'لوحة المالك',
         label_en: 'NexPulse',
         order: 60,
+      },
+      {
+        slot_id: 'nexpulse.cloud_sync.status',
+        kind: 'settings_panel',
+        label_ar: 'حالة المزامنة السحابية',
+        label_en: 'Cloud Sync Status',
+        order: 20,
       },
     ],
     default_enabled: true,
@@ -403,13 +465,24 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     description_ar: 'تحليلات قراءة فقط + مسودات اقتراحات Dry-Run لا تُنفّذ إلا بعد موافقة + PIN المالك.',
     version: '1.0.0',
     vertical: 'ai',
+    billing_tier: 'commercial',
     requires: [],
     actions: [
       'nexpilot.proposal.create',
       'nexpilot.proposal.reject',
       'nexpilot.proposal.propose',
       'nexpilot.proposal.list',
+      'nexpilot.chat.listSessions',
+      'nexpilot.chat.getSession',
+      'nexpilot.chat.appendTurn',
+      'nexpilot.chat.deleteSession',
+      'nexpilot.quickPrompt.list',
+      'nexpilot.quickPrompt.upsert',
+      'nexpilot.quickPrompt.delete',
     ],
+    action_prefixes: ['nexpilot.'],
+    explicit_actions: [],
+    preset_tags: ['retail', 'fnb', 'services', 'contracting', 'furniture', 'hybrid'],
     ui_slots: [
       {
         slot_id: 'nexpilot.proposals.screen',
@@ -431,8 +504,12 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     description_ar: 'إدارة العهد الشخصية والخزائن الرئيسية والفرعية وتسويات الموردين والخدمات (مستوحى من TheBridgeACC).',
     version: '0.1.0',
     vertical: 'custody',
+    billing_tier: 'commercial',
     requires: ['nexcore.plugin.nexbooks'],
     actions: [],
+    action_prefixes: [],
+    explicit_actions: [],
+    preset_tags: [],
     ui_slots: [],
     default_enabled: false,
     availability: 'coming_soon',
@@ -445,8 +522,12 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     description_ar: 'مستخلصات المقاولين، مقاولي الباطن، عهد المهندسين، ومتابعة تكاليف المشاريع ومراكز التكلفة.',
     version: '0.1.0',
     vertical: 'contracting',
+    billing_tier: 'commercial',
     requires: ['nexcore.plugin.nexbooks'],
     actions: [],
+    action_prefixes: [],
+    explicit_actions: [],
+    preset_tags: [],
     ui_slots: [],
     default_enabled: false,
     availability: 'coming_soon',
@@ -459,14 +540,21 @@ export const BUILTIN_NEXCORE_PLUGINS: readonly NexCorePluginManifest[] = [
     description_ar: 'أوامر تشغيل الورش، خامات الأخشاب والأقمشة، تسليمات المعارض، والربط المخزني والمالي بالقطعة.',
     version: '0.1.0',
     vertical: 'manufacturing',
+    billing_tier: 'commercial',
     requires: ['nexcore.plugin.nexstock', 'nexcore.plugin.nexbooks'],
     actions: [],
+    action_prefixes: [],
+    explicit_actions: [],
+    preset_tags: [],
     ui_slots: [],
     default_enabled: false,
     availability: 'coming_soon',
     icon: 'hammer',
   },
 ];
+
+export const VERTICAL_PRESET_DEFINITIONS: Readonly<Record<VerticalPresetName, VerticalPresetDefinition>> =
+  buildVerticalPresets(BUILTIN_NEXCORE_PLUGINS);
 
 export interface StoredPluginState {
   is_enabled: boolean;
@@ -775,16 +863,13 @@ export class NexCorePluginHarness {
     }
     const desiredSet = new Set<string>(def.enabled_plugins);
 
-    // 1. Disable non-desired builtin plugins in reverse dependency order (dependents first)
-    const disableOrder = [
-      'nexcore.plugin.nexkitchen',
-      'nexcore.plugin.nexcash',
-      'nexcore.plugin.nexpulse',
-      'nexcore.plugin.nexreports',
-      'nexcore.plugin.nexcrm',
-      'nexcore.plugin.nexpilot',
-      'nexcore.plugin.nexstock',
-    ];
+    // 1. Disable non-desired plugins in reverse topological dependency order (dependents first)
+    const activeOrdered = sortManifestsTopologically(
+      Array.from(this.manifests.values()).filter((m) => m.availability !== 'coming_soon'),
+    );
+    const enableOrder = activeOrdered.map((m) => m.id);
+    const disableOrder = [...enableOrder].reverse();
+
     for (const pluginId of disableOrder) {
       if (!desiredSet.has(pluginId) && this.manifests.has(pluginId)) {
         this.setPluginEnabled(
@@ -802,17 +887,7 @@ export class NexCorePluginHarness {
       }
     }
 
-    // 2. Enable desired builtin plugins in topological dependency order (prerequisites first)
-    const enableOrder = [
-      'nexcore.plugin.nexbooks',
-      'nexcore.plugin.nexreports',
-      'nexcore.plugin.nexstock',
-      'nexcore.plugin.nexcash',
-      'nexcore.plugin.nexkitchen',
-      'nexcore.plugin.nexcrm',
-      'nexcore.plugin.nexpulse',
-      'nexcore.plugin.nexpilot',
-    ];
+    // 2. Enable desired plugins in topological dependency order (prerequisites first)
     for (const pluginId of enableOrder) {
       if (desiredSet.has(pluginId) && this.manifests.has(pluginId)) {
         this.setPluginEnabled(

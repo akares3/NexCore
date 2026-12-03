@@ -36,6 +36,8 @@ export {
 export {
   ROUTE_LABELS_AR,
   ROUTE_LABELS_EN,
+  PILOT_TAB_LABELS_AR,
+  PILOT_TAB_LABELS_EN,
   getRouteLabel,
   parseAppUrl,
   buildAppUrl,

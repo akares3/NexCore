@@ -1,5 +1,8 @@
-import type { BootstrapData, NavRoute } from '../lib/types.js';
+import type { TranslationKey } from '@nexcore/ui';
+import type { BootstrapData, NavRoute, PluginUiSlotKind } from '../lib/types.js';
 import { isBootstrapPluginEnabled } from '../lib/uxHelpers.js';
+
+export type ClientNavGroupId = 'home' | 'sales' | 'inventory' | 'finance' | 'ai';
 
 export interface ClientPluginShortcut {
   id: string;
@@ -15,6 +18,26 @@ export interface ClientPluginRouteMeta {
   route: NavRoute;
   labelAr: string;
   labelEn: string;
+  icon: string;
+  badgeKind?: 'open_shift' | 'in_transit' | 'pending_proposals';
+}
+
+export interface ClientPluginTileMeta {
+  id: string;
+  route: NavRoute;
+  titleKey: TranslationKey;
+  descriptionKey: TranslationKey;
+  icon: string;
+  logoUrl?: string;
+  badgeKind?: 'open_shift' | 'in_transit';
+}
+
+export interface ClientPluginSlotMeta {
+  slotId: string;
+  kind: PluginUiSlotKind;
+  labelAr: string;
+  labelEn: string;
+  order: number;
 }
 
 export interface ClientPluginMetadata {
@@ -24,12 +47,51 @@ export interface ClientPluginMetadata {
   titleEn: string;
   icon: string;
   logoUrl?: string;
+  navGroup: ClientNavGroupId;
   availability: 'builtin' | 'coming_soon' | 'external';
   routes: readonly ClientPluginRouteMeta[];
+  tiles: readonly ClientPluginTileMeta[];
+  uiSlots: readonly ClientPluginSlotMeta[];
   shortcuts: readonly ClientPluginShortcut[];
 }
 
 export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = [
+  {
+    pluginId: 'nexcore.plugin.nexpulse',
+    brandName: 'NexPulse',
+    titleAr: 'لوحة المالك',
+    titleEn: 'NexPulse',
+    icon: 'activity',
+    navGroup: 'home',
+    availability: 'builtin',
+    routes: [
+      {
+        route: 'dashboard',
+        labelAr: 'نظرة عامة',
+        labelEn: 'Overview',
+        icon: 'dashboard',
+      },
+    ],
+    tiles: [],
+    uiSlots: [
+      {
+        slotId: 'nexpulse.cloud_sync.status',
+        kind: 'settings_panel',
+        labelAr: 'حالة المزامنة السحابية',
+        labelEn: 'Cloud Sync Status',
+        order: 10,
+      },
+    ],
+    shortcuts: [
+      {
+        id: 'nexpulse.dashboard',
+        labelAr: 'لوحة المالك',
+        labelEn: 'Owner Pulse',
+        keywords: ['pulse', 'مالك', 'لوحة'],
+        route: 'dashboard',
+      },
+    ],
+  },
   {
     pluginId: 'nexcore.plugin.nexcash',
     brandName: 'NexCash',
@@ -37,16 +99,60 @@ export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = 
     titleEn: 'NexCash POS',
     icon: 'cashier',
     logoUrl: '/brand/nc-icon.png',
+    navGroup: 'sales',
     availability: 'builtin',
     routes: [
-      { route: 'pos', labelAr: 'الكاشير', labelEn: 'POS' },
-      { route: 'orders', labelAr: 'الفواتير', labelEn: 'Orders' },
-      { route: 'shifts', labelAr: 'الورديات', labelEn: 'Shifts' },
+      { route: 'pos', labelAr: 'الكاشير', labelEn: 'POS', icon: 'cashier' },
+      { route: 'orders', labelAr: 'الفواتير', labelEn: 'Invoices', icon: 'orders' },
+      {
+        route: 'shifts',
+        labelAr: 'الورديات',
+        labelEn: 'Shifts',
+        icon: 'shifts',
+        badgeKind: 'open_shift',
+      },
     ],
+    tiles: [
+      {
+        id: 'nexcash-pos',
+        route: 'pos',
+        titleKey: 'routePos',
+        descriptionKey: 'launcherDescPos',
+        icon: 'cashier',
+        logoUrl: '/brand/nc-icon.png',
+        badgeKind: 'open_shift',
+      },
+      {
+        id: 'nexcash-shifts',
+        route: 'shifts',
+        titleKey: 'routeShifts',
+        descriptionKey: 'launcherDescShifts',
+        icon: 'shifts',
+      },
+    ],
+    uiSlots: [],
     shortcuts: [
-      { id: 'nexcash.open_pos', labelAr: 'فتح الكاشير', labelEn: 'Open POS', keywords: ['pos', 'كاشير', 'بيع'], route: 'pos' },
-      { id: 'nexcash.orders', labelAr: 'سجل الفواتير', labelEn: 'Orders', keywords: ['orders', 'فواتير'], route: 'orders' },
-      { id: 'nexcash.shifts', labelAr: 'الورديات والتقفيل', labelEn: 'Shifts', keywords: ['shifts', 'وردية'], route: 'shifts' },
+      {
+        id: 'nexcash.open_pos',
+        labelAr: 'فتح الكاشير',
+        labelEn: 'Open POS',
+        keywords: ['pos', 'كاشير', 'بيع'],
+        route: 'pos',
+      },
+      {
+        id: 'nexcash.orders',
+        labelAr: 'سجل الفواتير',
+        labelEn: 'Orders',
+        keywords: ['orders', 'فواتير'],
+        route: 'orders',
+      },
+      {
+        id: 'nexcash.shifts',
+        labelAr: 'الورديات والتقفيل',
+        labelEn: 'Shifts',
+        keywords: ['shifts', 'وردية'],
+        route: 'shifts',
+      },
     ],
   },
   {
@@ -55,10 +161,27 @@ export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = 
     titleAr: 'المطبخ والبار',
     titleEn: 'NexKitchen',
     icon: 'utensils',
+    navGroup: 'sales',
     availability: 'builtin',
-    routes: [{ route: 'kds', labelAr: 'المطبخ', labelEn: 'KDS' }],
+    routes: [{ route: 'kds', labelAr: 'المطبخ', labelEn: 'Kitchen', icon: 'utensils' }],
+    tiles: [
+      {
+        id: 'nexkitchen-kds',
+        route: 'kds',
+        titleKey: 'routeKds',
+        descriptionKey: 'launcherDescKds',
+        icon: 'utensils',
+      },
+    ],
+    uiSlots: [],
     shortcuts: [
-      { id: 'nexkitchen.kds', labelAr: 'شاشة المطبخ', labelEn: 'Kitchen Display', keywords: ['kds', 'مطبخ'], route: 'kds' },
+      {
+        id: 'nexkitchen.kds',
+        labelAr: 'شاشة المطبخ',
+        labelEn: 'Kitchen Display',
+        keywords: ['kds', 'مطبخ'],
+        route: 'kds',
+      },
     ],
   },
   {
@@ -67,14 +190,60 @@ export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = 
     titleAr: 'المخازن والفروع',
     titleEn: 'NexStock',
     icon: 'inventory',
+    navGroup: 'inventory',
     availability: 'builtin',
     routes: [
-      { route: 'catalog', labelAr: 'الأصناف', labelEn: 'Catalog' },
-      { route: 'stock', labelAr: 'المخازن', labelEn: 'Stock' },
-      { route: 'purchases', labelAr: 'المشتريات', labelEn: 'Purchases' },
+      { route: 'catalog', labelAr: 'الأصناف', labelEn: 'Items', icon: 'catalog' },
+      {
+        route: 'stock',
+        labelAr: 'المخازن',
+        labelEn: 'Stock',
+        icon: 'inventory',
+        badgeKind: 'in_transit',
+      },
+      { route: 'purchases', labelAr: 'المشتريات', labelEn: 'Purchases', icon: 'purchases' },
+    ],
+    tiles: [
+      {
+        id: 'nexstock-items',
+        route: 'catalog',
+        titleKey: 'routeCatalog',
+        descriptionKey: 'launcherDescCatalog',
+        icon: 'catalog',
+      },
+      {
+        id: 'nexstock-warehouses',
+        route: 'stock',
+        titleKey: 'routeStock',
+        descriptionKey: 'launcherDescStock',
+        icon: 'inventory',
+        badgeKind: 'in_transit',
+      },
+      {
+        id: 'nexstock-purchases',
+        route: 'purchases',
+        titleKey: 'routePurchases',
+        descriptionKey: 'launcherDescPurchases',
+        icon: 'purchases',
+      },
+    ],
+    uiSlots: [
+      {
+        slotId: 'nexstock.lowstock.widget',
+        kind: 'dashboard_widget',
+        labelAr: 'تنبيهات نواقص المخزون',
+        labelEn: 'Low Stock Alerts',
+        order: 20,
+      },
     ],
     shortcuts: [
-      { id: 'nexstock.matrix', labelAr: 'أرصدة المخازن', labelEn: 'Stock Matrix', keywords: ['stock', 'مخزون'], route: 'stock' },
+      {
+        id: 'nexstock.matrix',
+        labelAr: 'أرصدة المخازن',
+        labelEn: 'Stock Matrix',
+        keywords: ['stock', 'مخزون'],
+        route: 'stock',
+      },
       {
         id: 'nexstock.new_purchase',
         labelAr: 'فاتورة مشتريات',
@@ -92,8 +261,27 @@ export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = 
     titleAr: 'العملاء والولاء',
     titleEn: 'NexCRM',
     icon: 'users',
+    navGroup: 'finance',
     availability: 'builtin',
-    routes: [{ route: 'customers', labelAr: 'العملاء', labelEn: 'Customers' }],
+    routes: [{ route: 'customers', labelAr: 'العملاء', labelEn: 'Customers', icon: 'users' }],
+    tiles: [
+      {
+        id: 'nexcrm-customers',
+        route: 'customers',
+        titleKey: 'routeCustomers',
+        descriptionKey: 'launcherDescCustomers',
+        icon: 'users',
+      },
+    ],
+    uiSlots: [
+      {
+        slotId: 'nexcrm.pos.quick_customer',
+        kind: 'pos_toolbar',
+        labelAr: 'اختيار عميل',
+        labelEn: 'Customer Lookup',
+        order: 10,
+      },
+    ],
     shortcuts: [
       {
         id: 'nexcrm.new_customer',
@@ -111,8 +299,19 @@ export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = 
     titleAr: 'المحاسبة والضرائب',
     titleEn: 'NexBooks',
     icon: 'ledger',
+    navGroup: 'finance',
     availability: 'builtin',
-    routes: [{ route: 'accounting', labelAr: 'المحاسبة', labelEn: 'Accounting' }],
+    routes: [{ route: 'accounting', labelAr: 'الحسابات', labelEn: 'Accounting', icon: 'ledger' }],
+    tiles: [
+      {
+        id: 'nexbooks-accounting',
+        route: 'accounting',
+        titleKey: 'routeAccounting',
+        descriptionKey: 'launcherDescAccounting',
+        icon: 'ledger',
+      },
+    ],
+    uiSlots: [],
     shortcuts: [
       {
         id: 'nexbooks.accounting',
@@ -130,8 +329,19 @@ export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = 
     titleAr: 'مركز التقارير الديناميكية',
     titleEn: 'NexReports',
     icon: 'bar-chart',
+    navGroup: 'finance',
     availability: 'builtin',
-    routes: [{ route: 'reports', labelAr: 'التقارير', labelEn: 'Reports' }],
+    routes: [{ route: 'reports', labelAr: 'التقارير', labelEn: 'Reports', icon: 'bar-chart' }],
+    tiles: [
+      {
+        id: 'nexreports-hub',
+        route: 'reports',
+        titleKey: 'routeReports',
+        descriptionKey: 'launcherDescReports',
+        icon: 'bar-chart',
+      },
+    ],
+    uiSlots: [],
     shortcuts: [
       {
         id: 'nexreports.hub',
@@ -144,27 +354,40 @@ export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = 
     ],
   },
   {
-    pluginId: 'nexcore.plugin.nexpulse',
-    brandName: 'NexPulse',
-    titleAr: 'لوحة المالك',
-    titleEn: 'NexPulse',
-    icon: 'activity',
-    availability: 'builtin',
-    routes: [{ route: 'dashboard', labelAr: 'لوحة المالك', labelEn: 'Owner Pulse' }],
-    shortcuts: [
-      { id: 'nexpulse.dashboard', labelAr: 'لوحة المالك', labelEn: 'Owner Pulse', keywords: ['pulse', 'مالك', 'لوحة'], route: 'dashboard' },
-    ],
-  },
-  {
     pluginId: 'nexcore.plugin.nexpilot',
     brandName: 'NexPilot',
     titleAr: 'المساعد الذكي',
     titleEn: 'NexPilot',
     icon: 'bot',
+    navGroup: 'ai',
     availability: 'builtin',
-    routes: [{ route: 'pilot', labelAr: 'المساعد الذكي', labelEn: 'NexPilot' }],
+    routes: [
+      {
+        route: 'pilot',
+        labelAr: 'NexPilot',
+        labelEn: 'NexPilot',
+        icon: 'bot',
+        badgeKind: 'pending_proposals',
+      },
+    ],
+    tiles: [
+      {
+        id: 'core-nexpilot',
+        route: 'pilot',
+        titleKey: 'routePilot',
+        descriptionKey: 'launcherDescPilot',
+        icon: 'bot',
+      },
+    ],
+    uiSlots: [],
     shortcuts: [
-      { id: 'nexpilot.open', labelAr: 'مساعد المالك', labelEn: 'NexPilot AI', keywords: ['pilot', 'ai', 'مساعد'], route: 'pilot' },
+      {
+        id: 'nexpilot.open',
+        labelAr: 'مساعد المالك',
+        labelEn: 'NexPilot AI',
+        keywords: ['pilot', 'ai', 'مساعد'],
+        route: 'pilot',
+      },
     ],
   },
   {
@@ -173,8 +396,11 @@ export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = 
     titleAr: 'العهد والخزائن',
     titleEn: 'NexCustody',
     icon: 'wallet',
+    navGroup: 'finance',
     availability: 'coming_soon',
     routes: [],
+    tiles: [],
+    uiSlots: [],
     shortcuts: [],
   },
   {
@@ -183,8 +409,11 @@ export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = 
     titleAr: 'المقاولات والمشاريع',
     titleEn: 'NexContracting',
     icon: 'building',
+    navGroup: 'finance',
     availability: 'coming_soon',
     routes: [],
+    tiles: [],
+    uiSlots: [],
     shortcuts: [],
   },
   {
@@ -193,8 +422,11 @@ export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = 
     titleAr: 'الموبيليا والتصنيع',
     titleEn: 'NexFurniture',
     icon: 'layers',
+    navGroup: 'inventory',
     availability: 'coming_soon',
     routes: [],
+    tiles: [],
+    uiSlots: [],
     shortcuts: [],
   },
 ];
@@ -224,7 +456,7 @@ export class ClientPluginCatalog {
     return this.routeOwner.get(route) ?? null;
   }
 
-  public getEnabledPlugins(bootstrap: BootstrapData): ClientPluginMetadata[] {
+  public getEnabledPlugins(bootstrap: Pick<BootstrapData, 'plugins' | 'catalog' | 'ui_slots'>): ClientPluginMetadata[] {
     return this.listAll().filter(
       (desc) =>
         desc.availability === 'builtin' && isBootstrapPluginEnabled(bootstrap, desc.pluginId),

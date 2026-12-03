@@ -53,13 +53,62 @@ export interface PluginUiSchema {
   primary_table_name?: string;
 }
 
+export type PluginBillingTier = 'core_free' | 'commercial';
+
+export type PluginEntitlementOperation =
+  | 'enable'
+  | 'disable'
+  | 'install'
+  | 'uninstall'
+  | 'restore'
+  | 'action';
+
 export interface PluginEntitlementContext {
   branchId: string;
   pluginId?: string;
+  actionName?: string;
+  operation?: PluginEntitlementOperation;
   developerPin?: string;
   deviceId?: string;
   actorId?: string;
   allowTestBypass?: boolean;
+}
+
+export type LicenseVerificationState =
+  | 'unconfigured'
+  | 'valid'
+  | 'in_grace'
+  | 'expired'
+  | 'invalid'
+  | 'machine_mismatch';
+
+export interface NexCoreLicensePayload {
+  machine_id: string;
+  licensed_plugins: readonly string[];
+  issued_at: string;
+  expires_at: string | null;
+  license_id?: string;
+  customer_name?: string;
+  tier?: string;
+  notes?: string;
+}
+
+export interface LicenseStatusSnapshot {
+  state: LicenseVerificationState;
+  machine_id: string;
+  source: 'none' | 'env' | 'file';
+  license_file_path: string;
+  configured: boolean;
+  allowed_commercial: boolean;
+  licensed_plugins: readonly string[];
+  issued_at: string | null;
+  expires_at: string | null;
+  grace_days: number;
+  grace_days_remaining: number | null;
+  error_code: string | null;
+  message_ar: string;
+  message_en: string;
+  payload: NexCoreLicensePayload | null;
 }
 
 export interface PluginEntitlementResult {
@@ -94,9 +143,13 @@ export interface NexCorePluginManifest {
   description_ar: string;
   version: string;
   vertical: PluginVertical;
+  billing_tier?: PluginBillingTier;
   kernel_module?: KernelModuleId;
   requires: readonly string[];
   actions: readonly string[];
+  action_prefixes?: readonly string[];
+  explicit_actions?: readonly string[];
+  preset_tags?: readonly VerticalPresetName[];
   ui_slots: readonly PluginUiSlotDescriptor[];
   default_enabled: boolean;
   availability?: PluginAvailability;

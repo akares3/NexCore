@@ -48,7 +48,7 @@ export function ShiftsPage(props: {
   onRefresh: () => Promise<void>;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
-  const { t, tx } = useI18n();
+  const { lang, t, tx } = useI18n();
   const [shifts, setShifts] = useState<ShiftRecord[]>([]);
   const [printJob, setPrintJob] = useState<PrintJobSpec | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -900,29 +900,32 @@ export function ShiftsPage(props: {
       {/* Closed Shifts Audit Table */}
       <div className="space-y-3">
         <h3 className="text-sm font-bold text-[var(--ink-primary)]">
-          سجل الورديات السابقة وفروق الجرد
+          {tx('سجل الورديات السابقة وفروق الجرد', 'Shift History & Variance Log')}
         </h3>
         <DataTable
           columns={shiftColumns}
           rows={shifts}
           getRowKey={(s) => s.id}
-          caption="سجل الورديات والتقفيل"
-          emptyTitle="لا توجد ورديات مسجلة بعد"
-          emptyDescription="افتح وردية جديدة لتبدأ في تسجيل المبيعات."
+          caption={tx('سجل الورديات والتقفيل', 'Shifts and closing log')}
+          emptyTitle={tx('لا توجد ورديات مسجلة بعد', 'No shifts recorded yet')}
+          emptyDescription={tx('افتح وردية جديدة لتبدأ في تسجيل المبيعات.', 'Open a new shift to begin recording sales.')}
         />
       </div>
 
       {/* Discrepancy Resolution PIN Modal */}
       <ManagerPinModal
         open={resolveShift !== null}
-        title="اعتماد تسوية فرق جرد الوردية"
-        description={`الفرق بالدرج: ${formatEgp(resolveShift?.variance_cash_piasters)}. اختر طريقة المعالجة المحاسبية ثم أدخل الـ PIN للمتابعة.`}
+        title={tx('اعتماد تسوية فرق جرد الوردية', 'Approve Shift Variance Resolution')}
+        description={tx(
+          `الفرق بالدرج: ${formatEgp(resolveShift?.variance_cash_piasters, lang)}. اختر طريقة المعالجة ثم أدخل الرمز للمتابعة.`,
+          `Drawer variance: ${formatEgp(resolveShift?.variance_cash_piasters, lang)}. Select resolution and enter PIN to continue.`,
+        )}
         users={props.bootstrap.users}
-        defaultReason="اعتماد تسوية فرق الوردية"
+        defaultReason={tx('اعتماد تسوية فرق الوردية', 'Shift variance resolution')}
         extraContent={
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]">
-              قرار التسوية المحاسبية
+              {tx('قرار التسوية المحاسبية', 'Resolution Action')}
             </label>
             <select
               value={resolveChoice}
@@ -933,9 +936,9 @@ export function ShiftsPage(props: {
               }
               className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-xs font-semibold text-[var(--ink-primary)]"
             >
-              <option value="write_off_to_shop">إقفال وتحميل على حساب المحل</option>
-              <option value="charge_to_cashier">تسجيل العجز ذمة على الكاشير</option>
-              <option value="recount_requested">طلب إعادة العد</option>
+              <option value="write_off_to_shop">{tx('تحميل على حساب المحل', 'Write Off to Store')}</option>
+              <option value="charge_to_cashier">{tx('تسجيل العجز ذمة على الكاشير', 'Charge to Cashier')}</option>
+              <option value="recount_requested">{tx('طلب إعادة العد', 'Request Recount')}</option>
             </select>
           </div>
         }

@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexCore Business OS — معمارية المرحلة 11 (جاهزية V1.0 الكاملة)</title>
+  <style>
+    :root {
+      --surface-canvas: #f8f8f8;
+      --surface-base: #ffffff;
+      --surface-subtle: #f3f3f3;
+      --outline-subtle: #ededed;
+      --outline-strong: #d4d4d4;
+      --ink-primary: #171717;
+      --ink-secondary: #525252;
+      --ink-muted: #737373;
+      --ok-bg: #f0faf3;
+      --ok-fg: #146c43;
+      --warn-bg: #fdf8ed;
+      --warn-fg: #9a3412;
+      --info-bg: #f1f8fe;
+      --info-fg: #0369a1;
+      --shadow: 0 6px 20px rgba(23, 23, 23, 0.06);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif;
+      background: var(--surface-canvas);
+      color: var(--ink-primary);
+      line-height: 1.6;
+    }
+    .container { max-width: 1120px; margin: 0 auto; }
+    .card {
+      background: var(--surface-base);
+      border: 1px solid var(--outline-subtle);
+      border-radius: 14px;
+      padding: 18px 22px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow);
+    }
+    .header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+    h1 { margin: 0 0 4px; font-size: 20px; }
+    h2 { margin: 0 0 10px; font-size: 16px; }
+    .subtitle { margin: 0; color: var(--ink-secondary); font-size: 13px; }
+    .pill {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: var(--ok-bg);
+      color: var(--ok-fg);
+      border: 1px solid #bbf7d0;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+    }
+    .box {
+      background: var(--surface-subtle);
+      border: 1px solid var(--outline-strong);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .box h3 { margin: 0 0 6px; font-size: 14px; }
+    .box p, .box li { margin: 0; font-size: 12.5px; color: var(--ink-secondary); }
+    .box ul { margin: 6px 0 0; padding-right: 18px; }
+    .kpi-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+    .kpi {
+      background: var(--info-bg);
+      color: var(--info-fg);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    @media print {
+      body { background: #fff; padding: 0; }
+      .card { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card header">
+      <div>
+        <h1>NexCore Business OS — معمارية المرحلة 11 (جاهزية V1.0 الكاملة)</h1>
+        <p class="subtitle">فك ربط الـ 5 مناطق + الترخيص الأوفلاين Ed25519 + شات NexPilot المدمج (ACP + Ollama) + الطابعة الحرارية + Supabase + بوابة الجودة</p>
+      </div>
+      <div>
+        <span class="pill">أوفلاين 100% · صفر CDN · 61 جدول ثابتة</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>الخريطة التنفيذية (ADR-022)</h2>
+      <div class="grid">
+        <div class="box">
+          <h3>1. فك الـ 5 مناطق وإغلاق P2</h3>
+          <ul>
+            <li>توحيد <code>resolveBranch*</code> داخل النواة + أمر <code>nexcore --list</code></li>
+            <li>فك <code>resolvePluginIdForAction</code>، الباقات، <code>bootstrap.enrich</code>، و<code>ClientPluginCatalog</code></li>
+            <li>فتحات <code>ClientSlotRegistry</code> معزولة بـ <code>PluginErrorBoundary</code></li>
+          </ul>
+        </div>
+        <div class="box">
+          <h3>2. الترخيص الأوفلاين ببصمة الجهاز</h3>
+          <ul>
+            <li>توقيع <code>Ed25519</code> + بصمة <code>NC-XXXX-XXXX-XXXX-XXXX</code></li>
+            <li>دعم الدائم والمؤقت + <strong>فترة سماح 7 أيام</strong></li>
+            <li>قفل الإضافات المدفوعة فقط بعد الانتهاء مع بقاء <code>NexBooks</code> والنسخ الاحتياطي</li>
+          </ul>
+        </div>
+        <div class="box">
+          <h3>3. شات NexPilot المدمج (4 تبويبات)</h3>
+          <ul>
+            <li>بث حي <code>SSE</code> لمحرك <code>ACP</code> (<code>OpenCode</code>/<code>Antigravity</code>) و<code>Ollama</code></li>
+            <li>محادثات محلية معزولة لكل فرع + أزرار سريعة قابلة للتخصيص</li>
+            <li>كارت اعتماد <code>Owner PIN</code> جوه الشات بضمان <code>role_ai_agent</code></li>
+          </ul>
+        </div>
+        <div class="box">
+          <h3>4. الطباعة الحرارية وSupabase والجودة</h3>
+          <ul>
+            <li><code>ESC/POS</code> (<code>80mm</code>/<code>58mm</code>) عبر <code>TCP 9100</code> و<code>USB Spooler</code></li>
+            <li>طابور طباعة غير معطِّل للبيع + <code>Test Print</code> وإعادة المحاولة</li>
+            <li><code>Supabase</code> عبر متغيرات السيرفر فقط + <code>DESIGN.md</code> + <code>Mutation Checks</code></li>
+          </ul>
+        </div>
+      </div>
+      <div class="kpi-row">
+        <span class="kpi">P11-T01 .. P11-T10</span>
+        <span class="kpi">5/5 Mutants Killed</span>
+        <span class="kpi">Zero AI-Slop AR/EN</span>
+        <span class="kpi">Fixed 52px Rail</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

@@ -36,6 +36,7 @@ import {
 } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { buildHeldCartsStorageKey, computePosCartTotals } from '../lib/uxHelpers';
+import { PluginSlotHost } from '../plugins/slot-registry';
 import type {
   AuthUser,
   BootstrapData,
@@ -1193,6 +1194,19 @@ export function PosPage(props: {
             </div>
           </div>
         </Card>
+
+        {/* Plugin POS Toolbar Widgets Slot Host */}
+        <PluginSlotHost
+          slotKind="pos_toolbar"
+          context={{
+            bootstrap: props.bootstrap,
+            user: props.user,
+            onNavigate: (target) => props.onNavigate(typeof target === 'string' ? target : target.route),
+            onRefresh: props.onRefresh,
+            notify: props.notify,
+            onSelectCustomer: (cust) => setAttachedCustomer(cust),
+          }}
+        />
 
         {/* Held / Parked Carts Resume Strip */}
         {heldCarts.length > 0 ? (

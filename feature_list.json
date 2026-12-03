@@ -283,6 +283,51 @@
           "description": "Client & UX Parity Gates — Lazy ReportsPage via ClientPluginRegistry, PosPage Hold Cart F4 (max 10 & clear on shift close) + 18h Aged-Shift Warning + Auto-Fill Remaining + Scan-Mode Reconcile, full AR/EN i18n with zero code jargon and fixed 52px rail"
         }
       ]
+    },
+    "11": {
+      "name": "Phase 11 — Complete V1.0 Readiness (5-Zone Plugin Decoupling, Offline Ed25519 + Machine ID Licensing, NexPilot Embedded ACP/Ollama Chat, Dual-Transport ESC/POS Printing, Env-Only Supabase Sync, DESIGN.md & Quality Tooling)",
+      "tests": [
+        {
+          "test_id": "P11-T01",
+          "description": "Unified @nexcore/core branch resolvers, dead PluginErrorBoundary.tsx removal, CLI --list (--json & --module), and Phase 10 P2-1 (/tools/call 403 REPORTS_DIR_OVERRIDE_FORBIDDEN & narrowed production report roots) and P2-2 (upfront nexpilot.proposal.create guard) closure"
+        },
+        {
+          "test_id": "P11-T02",
+          "description": "5-zone plugin decoupling: manifest-driven action routing preserving nexkitchen > nexcash precedence, dynamic vertical presets, zero hardcoded nexcore.plugin.* checks in server.ts via bootstrap.enrich & http.preauth, and metadata-driven ClientPluginCatalog preserving legacy aliases"
+        },
+        {
+          "test_id": "P11-T03",
+          "description": "Live ClientSlotRegistry & PluginSlotHost isolation rendering enabled dashboard_widget, pos_toolbar, and settings_panel widgets inside PluginErrorBoundary and unmounting immediately when disabled"
+        },
+        {
+          "test_id": "P11-T04",
+          "description": "Offline Ed25519 + Machine ID commercial licensing: deterministic machine fingerprint, perpetual & expiring tokens, 7-day grace period, post-grace 403 LICENSE_EXPIRED (HTTP & MCP -32003) locking commercial plugins while preserving core_free NexBooks & backups, and Developer PIN coexistence"
+        },
+        {
+          "test_id": "P11-T05",
+          "description": "NexPilot Clean-Room ACP (OpenCode + Antigravity) & Ollama streaming SSE chat, dynamic model discovery, branch-isolated local JSON chat history (zero SQLite DDL changes), calm offline-engine banner fallback, and read-only Antigravity Windows temp cache diagnostic"
+        },
+        {
+          "test_id": "P11-T06",
+          "description": "NexPilot extensible Quick Prompts (4 business defaults + add/edit/delete/hide) & inline Owner PIN Proposal Approval Card inside chat enforcing strict role_ai_agent read-only Dry-Run isolation"
+        },
+        {
+          "test_id": "P11-T07",
+          "description": "Shared ESC/POS dual-transport thermal printing (80mm/58mm with leading ESC @, cash drawer kick, TcpThermalPrintTransport, WindowsSpoolerPrintTransport injection guard, /api/printer/* hardware config & test-print, non-blocking POS checkout & idempotent retry)"
+        },
+        {
+          "test_id": "P11-T08",
+          "description": "Production Supabase Cloud Sync pack: env-only resolveSupabaseEnvConfig fail-fast on partial/invalid config, silent offline_only fallback, supabase/schema.sql UNIQUE(idempotency_key) & RLS, cloudSyncTransport seam wiring, and zero NEXCORE_SUPABASE_KEY leakage"
+        },
+        {
+          "test_id": "P11-T09",
+          "description": "Authoritative DESIGN.md, Zero AI-Slop & Phase 10 P2-3 full AR/EN bilingual parity across Web Shell & /pulse PWA, concise 1-3 word actions, fixed 52px left icon rail, zero innerHTML, and zero external CDNs"
+        },
+        {
+          "test_id": "P11-T10",
+          "description": "Quality gate tooling verification: report-only scripts/scan-dead-code.mjs, scripts/weigh-dist.mjs offline bundle budget checks, and isolated scripts/mutation-check.mjs killing 5/5 critical financial & security mutants without mutating repo files"
+        }
+      ]
     }
   }
 }

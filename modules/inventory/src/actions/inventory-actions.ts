@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { defineAction } from '@nexcore/core';
+import { defineAction, resolveBranchForWarehouse } from '@nexcore/core';
 import {
   computeAvailableToSell,
   rebuildItemCostProjection,
@@ -77,19 +77,6 @@ function parseArrayInput(raw: unknown, field: string, actionName: string): unkno
     }
   }
   throw new Error(`${actionName}.${field} must be an array`);
-}
-
-function resolveBranchForWarehouse(
-  db: Parameters<typeof computeAvailableToSell>[0],
-  warehouseId: string,
-): string {
-  const wh = db
-    .prepare('SELECT branch_id FROM warehouses WHERE id = ?')
-    .get(warehouseId) as { branch_id: string } | undefined;
-  if (!wh) {
-    throw new Error(`Warehouse not found: ${warehouseId}`);
-  }
-  return wh.branch_id;
 }
 
 // 19. inventory.supplier.create
