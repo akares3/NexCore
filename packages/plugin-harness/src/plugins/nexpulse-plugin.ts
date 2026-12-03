@@ -23,8 +23,17 @@ export interface PulseOwnerSummaryInput {
   outbox_counts?: unknown;
 }
 
+export interface PulseBranchSnapshot {
+  branch_id: string;
+  branch_name: string;
+  summary: OwnerBranchSummary;
+  parity: OwnerParityReport;
+}
+
 export interface PulseOwnerSummaryOutput {
   branch_id: string;
+  branch_name: string;
+  branches: PulseBranchSnapshot[];
   sync_report: unknown;
   outbox_counts: unknown;
   summary: OwnerBranchSummary;
@@ -156,20 +165,29 @@ export const pulseOwnerSummaryAction = defineAction<
   handler(ctx, input) {
     const roleCode = resolveActorRoleCode(ctx.db, ctx.actorType, ctx.actorId);
     const records = input.cloud_records ?? loadSyncedRecordsFromOutbox(ctx.db);
-    const localSummary = computeLocalOwnerBranchSummary(ctx.db, input.branch_id);
-    const hasBranchCloudData = records.some((r) => {
-      try {
-        const payload = JSON.parse(r.payload_json) as { branch_id?: string };
-        return payload.branch_id === input.branch_id;
-      } catch {
-        return false;
-      }
-    });
-    const cloudSummary =
-      input.cloud_records || hasBranchCloudData
-        ? computeCloudOwnerBranchSummary(records, input.branch_id)
-        : localSummary;
-    const parity = verifyOwnerDashboardParity(localSummary, cloudSummary);
+
+    const buildBranchSnapshot = (branchId: string, branchName: string): PulseBranchSnapshot => {
+      const localSummary = computeLocalOwnerBranchSummary(ctx.db, branchId);
+      const hasBranchCloudData = records.some((r) => {
+        try {
+          const payload = JSON.parse(r.payload_json) as { branch_id?: string };
+          return payload.branch_id === branchId;
+        } catch {
+          return false;
+        }
+      });
+      const cloudSummary =
+        input.cloud_records || hasBranchCloudData
+          ? computeCloudOwnerBranchSummary(records, branchId)
+          : localSummary;
+      const parity = verifyOwnerDashboardParity(localSummary, cloudSummary);
+      return {
+        branch_id: branchId,
+        branch_name: branchName,
+        summary: cloudSummary,
+        parity,
+      };
+    };
 
     const rawStockMatrix = computeCloudBranchStockMatrix(records);
     const canSeeAllBranches =
@@ -180,13 +198,33 @@ export const pulseOwnerSummaryAction = defineAction<
       : scopeStockMatrixToBranch(rawStockMatrix, input.branch_id);
     const stockParity = verifyBranchStockMatrixParity(ctx.db, stockMatrix);
 
+    const activeBranchRows = ctx.db
+      .prepare('SELECT id, name FROM branches WHERE is_active = 1 ORDER BY rowid ASC')
+      .all() as Array<{ id: string; name: string }>;
+    const requestedMeta = activeBranchRows.find((b) => b.id === input.branch_id);
+    const activeSnapshot = buildBranchSnapshot(
+      input.branch_id,
+      requestedMeta?.name ?? input.branch_id,
+    );
+    const branches: PulseBranchSnapshot[] = canSeeAllBranches
+      ? (activeBranchRows.some((b) => b.id === input.branch_id)
+          ? activeBranchRows.map((b) => buildBranchSnapshot(b.id, b.name))
+          : [activeSnapshot, ...activeBranchRows.map((b) => buildBranchSnapshot(b.id, b.name))])
+      : [activeSnapshot];
+
     const canSeeProposals =
       isActionVisibleForBranch(ctx.db, 'nexpilot.proposal.list', input.branch_id) &&
       (ctx.actorType === 'system' ||
         ctx.actorType === 'ai_agent' ||
         roleCode === 'owner' ||
         roleCode === 'manager');
-    const proposals = canSeeProposals ? listProposals(ctx.db, { branchId: input.branch_id }) : [];
+    const proposals = canSeeProposals
+      ? canSeeAllBranches
+        ? listProposals(ctx.db, {}).filter((p) =>
+            isActionVisibleForBranch(ctx.db, 'nexpilot.proposal.list', p.branch_id),
+          )
+        : listProposals(ctx.db, { branchId: input.branch_id })
+      : [];
 
     const pendingCount = Number(
       (
@@ -212,6 +250,8 @@ export const pulseOwnerSummaryAction = defineAction<
 
     return {
       branch_id: input.branch_id,
+      branch_name: activeSnapshot.branch_name,
+      branches,
       sync_report: input.sync_report ?? null,
       outbox_counts: input.outbox_counts ?? {
         pending: pendingCount,
@@ -219,8 +259,8 @@ export const pulseOwnerSummaryAction = defineAction<
         failed: failedCount,
         total: pendingCount + syncedCount + failedCount,
       },
-      summary: cloudSummary,
-      parity,
+      summary: activeSnapshot.summary,
+      parity: activeSnapshot.parity,
       stock_matrix: stockMatrix,
       stock_parity: stockParity,
       proposals,

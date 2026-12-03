@@ -808,11 +808,32 @@ export const coreAuditListAction = defineAction<AuditListInput, AuditListOutput>
   },
   getEntityId: () => 'audit_logs_query',
   handler: (ctx, input) => {
+    let effectiveBranchId = input.branch_id;
+    if (ctx.actorType === 'user') {
+      const actor = resolveActorRoleAndBranch(ctx.db, ctx.actorId ?? null);
+      if (!actor) {
+        throw new Error('RBAC_DENIED: active user required for core.audit.list');
+      }
+      if (actor.role_code !== 'owner' && actor.role_code !== 'accountant') {
+        if (!actor.branch_id) {
+          throw new Error(
+            `RBAC_DENIED: role '${actor.role_code}' without branch scope cannot list company-wide audit logs`,
+          );
+        }
+        if (input.branch_id && input.branch_id !== actor.branch_id) {
+          throw new Error(
+            `CROSS_BRANCH_DENIED: role '${actor.role_code}' cannot read audit logs for branch '${input.branch_id}'`,
+          );
+        }
+        effectiveBranchId = actor.branch_id;
+      }
+    }
+
     const clauses: string[] = [];
     const params: Array<string | number> = [];
-    if (input.branch_id) {
+    if (effectiveBranchId) {
       clauses.push('COALESCE(d.branch_id, u.branch_id) = ?');
-      params.push(input.branch_id);
+      params.push(effectiveBranchId);
     }
     if (input.from_date) {
       clauses.push('audit_logs.timestamp >= ?');
@@ -839,7 +860,7 @@ export const coreAuditListAction = defineAction<AuditListInput, AuditListOutput>
       params.push(input.entity_type);
     }
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const joinSql = input.branch_id
+    const joinSql = effectiveBranchId
       ? 'LEFT JOIN devices d ON d.id = audit_logs.device_id LEFT JOIN users u ON u.id = audit_logs.actor_id'
       : '';
     const countRow = ctx.db
@@ -1456,10 +1477,30 @@ export const coreBackupVerifyAction = defineAction<
     };
   },
   getEntityId: (input) => input.backup_id,
-  handler: (ctx, input) =>
-    input.deep
+  handler: (ctx, input) => {
+    if (ctx.actorType === 'user') {
+      const actor = resolveActorRoleAndBranch(ctx.db, ctx.actorId ?? null);
+      if (!actor) {
+        throw new Error('RBAC_DENIED: active user required for core.backup.verify');
+      }
+      if (actor.role_code !== 'owner' && actor.role_code !== 'accountant') {
+        const bkpRow = ctx.db
+          .prepare('SELECT branch_id FROM backups_log WHERE id = ?')
+          .get(input.backup_id) as { branch_id: string } | undefined;
+        if (!bkpRow) {
+          throw new Error(`BACKUP_NOT_FOUND: '${input.backup_id}'`);
+        }
+        if (!actor.branch_id || bkpRow.branch_id !== actor.branch_id) {
+          throw new Error(
+            `CROSS_BRANCH_DENIED: backup '${input.backup_id}' belongs to branch '${bkpRow.branch_id}'`,
+          );
+        }
+      }
+    }
+    return input.deep
       ? verifyBackupDeep(ctx.db, input.backup_id, input.passphrase)
-      : verifyBackupFile(ctx.db, input.backup_id, input.passphrase),
+      : verifyBackupFile(ctx.db, input.backup_id, input.passphrase);
+  },
 });
 
 // 18. core.backup.restore

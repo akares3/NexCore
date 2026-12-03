@@ -14,6 +14,7 @@ import {
   COMMON_FILTER_SPECS,
   CustomReportStore,
   executeCustomReportBlueprint,
+  resolveSafeReportsDir,
   toCustomReportCatalogEntry,
 } from '../custom-report-engine.js';
 import { NexCorePluginHarness } from '../plugin-registry.js';
@@ -340,7 +341,9 @@ export const reportsCatalogListAction = defineAction<
       activePluginCheck(entry.required_plugins),
     );
 
-    const store = new CustomReportStore({ reportsDir: input.reports_dir });
+    const store = new CustomReportStore({
+      reportsDir: input.reports_dir ? resolveSafeReportsDir(input.reports_dir) : undefined,
+    });
     const visibleCustom = store
       .list()
       .filter((bp) => {
@@ -1875,7 +1878,8 @@ export const reportsCustomRunAction = defineAction<
   },
   handler(ctx, input) {
     const scope = resolveReportCallerScope(ctx, optionalString(input.filters, 'branch_id'), []);
-    const store = new CustomReportStore({ reportsDir: input.reports_dir });
+    const safeReportsDir = input.reports_dir ? resolveSafeReportsDir(input.reports_dir) : undefined;
+    const store = new CustomReportStore({ reportsDir: safeReportsDir });
     const bpId =
       input.blueprint && typeof input.blueprint['id'] === 'string' ? input.blueprint['id'] : '';
     const blueprint = input.blueprint
@@ -2010,7 +2014,8 @@ export const reportsExportGenerateAction = defineAction<
     return input.report_id;
   },
   handler(ctx, input) {
-    const result = runReportById(ctx, input.report_id, input.filters, input.reports_dir);
+    const safeReportsDir = input.reports_dir ? resolveSafeReportsDir(input.reports_dir) : undefined;
+    const result = runReportById(ctx, input.report_id, input.filters, safeReportsDir);
 
     const headers = result.columns.map((c) => `${c.label_ar} (${c.label_en})`);
     const tableRows: DailyExportCellValue[][] = result.rows.map((row) =>

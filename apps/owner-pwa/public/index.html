@@ -43,6 +43,7 @@
     button.danger { background: var(--warn-fg); border-color: var(--warn-fg); color: #fff; }
     .hidden { display: none !important; }
     .proposal { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 10px; }
+    .branch-row { padding: 6px 0; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px; }
     .err { color: var(--warn-fg); font-size: 0.82rem; margin-top: 6px; }
   </style>
 </head>
@@ -58,49 +59,50 @@
       </div>
       <div class="row">
         <span class="badge neutral" id="parity-badge">بانتظار الدخول</span>
+        <button type="button" class="secondary" id="btn-lang">EN</button>
         <button type="button" class="secondary hidden" id="btn-refresh">تحديث</button>
         <button type="button" class="secondary hidden" id="btn-logout">خروج</button>
       </div>
     </header>
 
     <section id="login-card" class="card">
-      <h2 style="margin-top:0;">دخول المالك فقط</h2>
-      <p class="meta">أدخل رقم PIN المالك لعرض ملخص الفروع والاعتماد السريع.</p>
+      <h2 id="login-heading" style="margin-top:0;">دخول المالك فقط</h2>
+      <p id="login-hint" class="meta">أدخل رقم PIN المالك لعرض ملخص الفروع والاعتماد السريع.</p>
       <form id="login-form" class="row" style="margin-top:10px;">
         <input id="login-pin" type="password" inputmode="numeric" placeholder="PIN المالك" required style="flex:1;min-width:160px;" />
-        <button type="submit">دخول</button>
+        <button id="login-submit" type="submit">دخول</button>
       </form>
       <div id="login-err" class="err hidden"></div>
     </section>
 
     <section id="forbidden-card" class="card hidden">
-      <h2 style="margin-top:0;color:var(--warn-fg);">غير مصرح</h2>
-      <p class="meta">لوحة الموبايل NexPulse مخصصة لحساب المالك فقط.</p>
+      <h2 id="forbid-heading" style="margin-top:0;color:var(--warn-fg);">غير مصرح</h2>
+      <p id="forbid-msg" class="meta">لوحة الموبايل NexPulse مخصصة لحساب المالك فقط.</p>
       <button type="button" class="secondary" id="btn-switch-owner">تبديل الحساب</button>
     </section>
 
     <div id="owner-view" class="hidden">
-      <section class="grid" aria-label="المؤشرات الرئيسية">
-        <article class="card"><div class="label">صافي التحصيل</div><div class="value" id="m-net">-</div></article>
-        <article class="card"><div class="label">إجمالي المبيعات</div><div class="value" id="m-sales">-</div></article>
-        <article class="card"><div class="label">صافي الضريبة</div><div class="value" id="m-vat">-</div></article>
-        <article class="card"><div class="label">الورديات</div><div class="value" id="m-shifts">-</div></article>
-        <article class="card"><div class="label">النقدي المتوقع</div><div class="value" id="m-cash">-</div></article>
-        <article class="card"><div class="label">الفيزا</div><div class="value" id="m-card">-</div></article>
-        <article class="card"><div class="label">المحفظة</div><div class="value" id="m-wallet">-</div></article>
-        <article class="card"><div class="label">إنستاباي</div><div class="value" id="m-instapay">-</div></article>
+      <section class="grid" aria-label="KPIs">
+        <article class="card"><div class="label" id="lbl-net">صافي التحصيل</div><div class="value" id="m-net">-</div></article>
+        <article class="card"><div class="label" id="lbl-sales">إجمالي المبيعات</div><div class="value" id="m-sales">-</div></article>
+        <article class="card"><div class="label" id="lbl-vat">صافي الضريبة</div><div class="value" id="m-vat">-</div></article>
+        <article class="card"><div class="label" id="lbl-shifts">الورديات</div><div class="value" id="m-shifts">-</div></article>
+        <article class="card"><div class="label" id="lbl-cash">النقدي المتوقع</div><div class="value" id="m-cash">-</div></article>
+        <article class="card"><div class="label" id="lbl-card">الفيزا</div><div class="value" id="m-card">-</div></article>
+        <article class="card"><div class="label" id="lbl-wallet">المحفظة</div><div class="value" id="m-wallet">-</div></article>
+        <article class="card"><div class="label" id="lbl-instapay">إنستاباي</div><div class="value" id="m-instapay">-</div></article>
       </section>
 
       <section class="card">
         <div class="row" style="justify-content:space-between;">
-          <h2 style="margin:0;">ملخص الفروع (0 قرش فرق)</h2>
+          <h2 id="branches-heading" style="margin:0;">ملخص الفروع (0 قرش فرق)</h2>
           <select id="branch-select"></select>
         </div>
         <div id="branches-list" class="meta" style="margin-top:8px;"></div>
       </section>
 
       <section style="margin-top:14px;">
-        <h2>مقترحات NexPilot بانتظار الاعتماد</h2>
+        <h2 id="proposals-heading">مقترحات NexPilot بانتظار الاعتماد</h2>
         <div id="proposals-list" class="meta">لا توجد مقترحات معلقة.</div>
       </section>
     </div>
@@ -111,6 +113,119 @@
       navigator.serviceWorker.register('/pulse/sw.js').catch(() => {});
     }
 
+    let currentLang = 'ar';
+    let lastLoadedData = null;
+    let lastProposalsData = null;
+
+    const DICT = {
+      ar: {
+        titleDefault: 'NexPulse — لوحة المالك',
+        metaDefault: 'متابعة الفروع واعتماد المقترحات',
+        waitLogin: 'بانتظار الدخول',
+        langBtn: 'EN',
+        refresh: 'تحديث',
+        logout: 'خروج',
+        loginHeading: 'دخول المالك فقط',
+        loginHint: 'أدخل رقم PIN المالك لعرض ملخص الفروع والاعتماد السريع.',
+        pinPlaceholder: 'PIN المالك',
+        loginBtn: 'دخول',
+        wrongPin: 'رمز PIN غير صحيح',
+        forbidHeading: 'غير مصرح',
+        forbidMsg: 'لوحة الموبايل NexPulse مخصصة لحساب المالك فقط.',
+        switchOwner: 'تبديل الحساب',
+        net: 'صافي التحصيل',
+        sales: 'إجمالي المبيعات',
+        vat: 'صافي الضريبة',
+        shifts: 'الورديات',
+        cash: 'النقدي المتوقع',
+        card: 'الفيزا',
+        wallet: 'المحفظة',
+        instapay: 'إنستاباي',
+        branchesHeading: 'ملخص الفروع (0 قرش فرق)',
+        proposalsHeading: 'مقترحات NexPilot بانتظار الاعتماد',
+        noProposals: 'لا توجد مقترحات معلقة.',
+        shiftUnit: 'وردية',
+        branchPrefix: 'الفرع: ',
+        updatedPrefix: ' | التحديث: ',
+        parityOk: 'تطابق كامل (0 قرش فرق)',
+        parityWarn: 'عدم تطابق: ',
+        approve: 'اعتماد',
+        reject: 'رفض',
+        rejectReason: 'رفض من لوحة المالك',
+        approveFail: 'فشل الاعتماد',
+      },
+      en: {
+        titleDefault: 'NexPulse — Owner Console',
+        metaDefault: 'Branch pulse & proposal approvals',
+        waitLogin: 'Awaiting Login',
+        langBtn: 'AR',
+        refresh: 'Refresh',
+        logout: 'Sign Out',
+        loginHeading: 'Owner Sign-In Only',
+        loginHint: 'Enter Owner PIN to inspect branch KPIs and approve proposals.',
+        pinPlaceholder: 'Owner PIN',
+        loginBtn: 'Sign In',
+        wrongPin: 'Invalid PIN code',
+        forbidHeading: 'Unauthorized',
+        forbidMsg: 'NexPulse mobile console is restricted to Owner accounts only.',
+        switchOwner: 'Switch Account',
+        net: 'Net Collected',
+        sales: 'Gross Sales',
+        vat: 'Net VAT',
+        shifts: 'Shifts',
+        cash: 'Expected Cash',
+        card: 'Card',
+        wallet: 'Wallet',
+        instapay: 'InstaPay',
+        branchesHeading: 'Branches Summary (0 Piaster Parity)',
+        proposalsHeading: 'Pending NexPilot Proposals',
+        noProposals: 'No pending proposals.',
+        shiftUnit: 'shifts',
+        branchPrefix: 'Branch: ',
+        updatedPrefix: ' | Updated: ',
+        parityOk: 'Full Parity (0 diff)',
+        parityWarn: 'Mismatch: ',
+        approve: 'Approve',
+        reject: 'Reject',
+        rejectReason: 'Rejected from Owner Pulse',
+        approveFail: 'Approval failed',
+      },
+    };
+
+    function tr(key) {
+      return (DICT[currentLang] && DICT[currentLang][key]) || DICT.ar[key] || key;
+    }
+
+    function applyStaticTranslations() {
+      document.documentElement.lang = currentLang === 'en' ? 'en' : 'ar-EG';
+      document.documentElement.dir = currentLang === 'en' ? 'ltr' : 'rtl';
+      document.getElementById('btn-lang').textContent = tr('langBtn');
+      document.getElementById('btn-refresh').textContent = tr('refresh');
+      document.getElementById('btn-logout').textContent = tr('logout');
+      document.getElementById('login-heading').textContent = tr('loginHeading');
+      document.getElementById('login-hint').textContent = tr('loginHint');
+      document.getElementById('login-pin').placeholder = tr('pinPlaceholder');
+      document.getElementById('login-submit').textContent = tr('loginBtn');
+      document.getElementById('forbid-heading').textContent = tr('forbidHeading');
+      document.getElementById('forbid-msg').textContent = tr('forbidMsg');
+      document.getElementById('btn-switch-owner').textContent = tr('switchOwner');
+      document.getElementById('lbl-net').textContent = tr('net');
+      document.getElementById('lbl-sales').textContent = tr('sales');
+      document.getElementById('lbl-vat').textContent = tr('vat');
+      document.getElementById('lbl-shifts').textContent = tr('shifts');
+      document.getElementById('lbl-cash').textContent = tr('cash');
+      document.getElementById('lbl-card').textContent = tr('card');
+      document.getElementById('lbl-wallet').textContent = tr('wallet');
+      document.getElementById('lbl-instapay').textContent = tr('instapay');
+      document.getElementById('branches-heading').textContent = tr('branchesHeading');
+      document.getElementById('proposals-heading').textContent = tr('proposalsHeading');
+      if (!lastLoadedData) {
+        document.getElementById('branch-title').textContent = tr('titleDefault');
+        document.getElementById('sync-meta').textContent = tr('metaDefault');
+        document.getElementById('parity-badge').textContent = tr('waitLogin');
+      }
+    }
+
     function fmtEgp(piasters) {
       return (Number(piasters || 0) / 100).toFixed(2) + ' EGP';
     }
@@ -118,11 +233,12 @@
     function applySnapshot(model) {
       if (!model || !model.formatted || !model.summary) return;
       document.getElementById('branch-title').textContent = 'NexPulse — ' + (model.branch_name || model.branch_id);
-      document.getElementById('sync-meta').textContent = 'الفرع: ' + model.branch_id + ' | التحديث: ' + model.generated_at;
+      document.getElementById('sync-meta').textContent =
+        tr('branchPrefix') + model.branch_id + tr('updatedPrefix') + model.generated_at;
       document.getElementById('m-net').textContent = model.formatted.net_collected_egp;
       document.getElementById('m-sales').textContent = model.formatted.completed_sales_egp;
       document.getElementById('m-vat').textContent = model.formatted.vat_output_egp;
-      document.getElementById('m-shifts').textContent = String(model.summary.shifts_total_count) + ' وردية';
+      document.getElementById('m-shifts').textContent = String(model.summary.shifts_total_count) + ' ' + tr('shiftUnit');
       document.getElementById('m-cash').textContent = model.formatted.expected_cash_egp;
       document.getElementById('m-card').textContent = model.formatted.expected_card_egp;
       document.getElementById('m-wallet').textContent = model.formatted.expected_wallet_egp;
@@ -130,52 +246,40 @@
       const badge = document.getElementById('parity-badge');
       if (model.parity && model.parity.ok) {
         badge.className = 'badge ok';
-        badge.textContent = 'تطابق كامل (0 قرش فرق)';
+        badge.textContent = tr('parityOk');
       } else if (model.parity && !model.parity.ok) {
         badge.className = 'badge warn';
-        badge.textContent = 'عدم تطابق: ' + String(model.parity.mismatches.length);
+        badge.textContent = tr('parityWarn') + String(model.parity.mismatches.length);
       }
     }
 
-    let currentBranches = [];
-    async function loadPulseState(selectedBranchId) {
-      const qs = selectedBranchId ? ('?branch_id=' + encodeURIComponent(selectedBranchId)) : '';
-      const res = await fetch('/api/pulse/summary' + qs, { credentials: 'same-origin' });
-      if (res.status === 401) {
-        document.getElementById('login-card').classList.remove('hidden');
-        document.getElementById('owner-view').classList.add('hidden');
-        document.getElementById('forbidden-card').classList.add('hidden');
-        document.getElementById('btn-refresh').classList.add('hidden');
-        document.getElementById('btn-logout').classList.add('hidden');
-        return;
-      }
-      if (res.status === 403) {
-        document.getElementById('login-card').classList.add('hidden');
-        document.getElementById('owner-view').classList.add('hidden');
-        document.getElementById('forbidden-card').classList.remove('hidden');
-        return;
-      }
-      if (!res.ok) return;
-      const data = await res.json();
-      document.getElementById('login-card').classList.add('hidden');
-      document.getElementById('forbidden-card').classList.add('hidden');
-      document.getElementById('owner-view').classList.remove('hidden');
-      document.getElementById('btn-refresh').classList.remove('hidden');
-      document.getElementById('btn-logout').classList.remove('hidden');
+    function renderPulseData(data, selectedBranchId) {
+      lastLoadedData = data;
+      const branches =
+        Array.isArray(data.branches) && data.branches.length > 0
+          ? data.branches
+          : data.summary
+            ? [
+                {
+                  branch_id: data.branch_id,
+                  branch_name: data.branch_name || data.branch_id,
+                  summary: data.summary,
+                  parity: data.parity,
+                },
+              ]
+            : [];
 
-      const branches = Array.isArray(data.branches) ? data.branches : [];
-      currentBranches = branches;
       const sel = document.getElementById('branch-select');
-      if (sel.options.length !== branches.length) {
-        sel.innerHTML = '';
-        for (const b of branches) {
-          const opt = document.createElement('option');
-          opt.value = b.branch_id;
-          opt.textContent = b.branch_name || b.branch_id;
-          sel.appendChild(opt);
-        }
-      }
-      const active = branches.find((b) => b.branch_id === (selectedBranchId || data.branch_id)) || branches[0];
+      const optionNodes = branches.map((b) => {
+        const opt = document.createElement('option');
+        opt.value = b.branch_id;
+        opt.textContent = b.branch_name || b.branch_id;
+        return opt;
+      });
+      sel.replaceChildren(...optionNodes);
+
+      const active =
+        branches.find((b) => b.branch_id === (selectedBranchId || data.branch_id)) || branches[0];
       if (active) {
         sel.value = active.branch_id;
         applySnapshot({
@@ -196,30 +300,29 @@
         });
       }
 
-      document.getElementById('branches-list').innerHTML = branches.map((b) =>
-        '<div style="padding:4px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;">' +
-        '<span>' + (b.branch_name || b.branch_id) + '</span>' +
-        '<strong>' + fmtEgp(b.summary.net_collected_piasters) + (b.parity && b.parity.ok ? ' · ✓' : ' · !') + '</strong></div>'
-      ).join('');
-
-      await loadProposals();
+      const branchNodes = branches.map((b) => {
+        const row = document.createElement('div');
+        row.className = 'branch-row';
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = b.branch_name || b.branch_id;
+        const valStrong = document.createElement('strong');
+        valStrong.textContent =
+          fmtEgp(b.summary.net_collected_piasters) + (b.parity && b.parity.ok ? ' · OK' : ' · !');
+        row.append(nameSpan, valStrong);
+        return row;
+      });
+      document.getElementById('branches-list').replaceChildren(...branchNodes);
     }
 
-    async function loadProposals() {
+    function renderProposals(proposals) {
+      lastProposalsData = proposals;
       const container = document.getElementById('proposals-list');
-      const res = await fetch('/api/pulse/proposals', { credentials: 'same-origin' });
-      if (!res.ok) {
-        container.textContent = '';
-        return;
-      }
-      const data = await res.json();
-      const pending = (data.proposals || []).filter((p) => p.status === 'pending_approval');
+      const pending = (proposals || []).filter((p) => p.status === 'pending_approval');
       if (pending.length === 0) {
-        container.textContent = 'لا توجد مقترحات معلقة.';
+        container.textContent = tr('noProposals');
         return;
       }
-      container.innerHTML = '';
-      for (const prop of pending) {
+      const nodes = pending.map((prop) => {
         const div = document.createElement('div');
         div.className = 'proposal';
         const title = document.createElement('div');
@@ -231,13 +334,16 @@
         const actions = document.createElement('div');
         actions.className = 'row';
         actions.style.marginTop = '8px';
+        const errBox = document.createElement('div');
+        errBox.className = 'err hidden';
         const pinInput = document.createElement('input');
         pinInput.type = 'password';
-        pinInput.placeholder = 'PIN المالك';
+        pinInput.placeholder = tr('pinPlaceholder');
         pinInput.style.width = '120px';
         const btnApp = document.createElement('button');
-        btnApp.textContent = 'اعتماد';
+        btnApp.textContent = tr('approve');
         btnApp.onclick = async () => {
+          errBox.classList.add('hidden');
           const r = await fetch('/api/pulse/proposals/' + encodeURIComponent(prop.proposal_id) + '/approve', {
             method: 'POST',
             credentials: 'same-origin',
@@ -246,28 +352,85 @@
           });
           if (!r.ok) {
             const j = await r.json().catch(() => ({}));
-            alert(j.error || 'فشل الاعتماد');
+            errBox.textContent = j.error || tr('approveFail');
+            errBox.classList.remove('hidden');
             return;
           }
           await loadPulseState(document.getElementById('branch-select').value);
         };
         const btnRej = document.createElement('button');
         btnRej.className = 'danger';
-        btnRej.textContent = 'رفض';
+        btnRej.textContent = tr('reject');
         btnRej.onclick = async () => {
           await fetch('/api/pulse/proposals/' + encodeURIComponent(prop.proposal_id) + '/reject', {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ reason: 'رفض من لوحة المالك' }),
+            body: JSON.stringify({ reason: tr('rejectReason') }),
           });
           await loadPulseState(document.getElementById('branch-select').value);
         };
         actions.append(pinInput, btnApp, btnRej);
-        div.append(title, meta, actions);
-        container.appendChild(div);
-      }
+        div.append(title, meta, actions, errBox);
+        return div;
+      });
+      container.replaceChildren(...nodes);
     }
+
+    async function loadPulseState(selectedBranchId) {
+      const qs = selectedBranchId ? ('?branch_id=' + encodeURIComponent(selectedBranchId)) : '';
+      const res = await fetch('/api/pulse/summary' + qs, { credentials: 'same-origin' });
+      if (res.status === 401) {
+        lastLoadedData = null;
+        document.getElementById('login-card').classList.remove('hidden');
+        document.getElementById('owner-view').classList.add('hidden');
+        document.getElementById('forbidden-card').classList.add('hidden');
+        document.getElementById('btn-refresh').classList.add('hidden');
+        document.getElementById('btn-logout').classList.add('hidden');
+        applyStaticTranslations();
+        return;
+      }
+      if (res.status === 403) {
+        lastLoadedData = null;
+        document.getElementById('login-card').classList.add('hidden');
+        document.getElementById('owner-view').classList.add('hidden');
+        document.getElementById('forbidden-card').classList.remove('hidden');
+        applyStaticTranslations();
+        return;
+      }
+      if (!res.ok) return;
+      const data = await res.json();
+      document.getElementById('login-card').classList.add('hidden');
+      document.getElementById('forbidden-card').classList.add('hidden');
+      document.getElementById('owner-view').classList.remove('hidden');
+      document.getElementById('btn-refresh').classList.remove('hidden');
+      document.getElementById('btn-logout').classList.remove('hidden');
+
+      renderPulseData(data, selectedBranchId);
+      await loadProposals();
+    }
+
+    async function loadProposals() {
+      const container = document.getElementById('proposals-list');
+      const res = await fetch('/api/pulse/proposals', { credentials: 'same-origin' });
+      if (!res.ok) {
+        container.textContent = '';
+        return;
+      }
+      const data = await res.json();
+      renderProposals(data.proposals || []);
+    }
+
+    document.getElementById('btn-lang').addEventListener('click', () => {
+      currentLang = currentLang === 'ar' ? 'en' : 'ar';
+      applyStaticTranslations();
+      if (lastLoadedData) {
+        renderPulseData(lastLoadedData, document.getElementById('branch-select').value);
+      }
+      if (lastProposalsData) {
+        renderProposals(lastProposalsData);
+      }
+    });
 
     document.getElementById('login-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -282,7 +445,7 @@
       });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
-        errEl.textContent = j.error || 'رمز PIN غير صحيح';
+        errEl.textContent = j.error || tr('wrongPin');
         errEl.classList.remove('hidden');
         return;
       }
@@ -305,6 +468,7 @@
       loadPulseState(e.target.value);
     });
 
+    applyStaticTranslations();
     if (window.__NEXCORE_OWNER_SNAPSHOT__) {
       applySnapshot(window.__NEXCORE_OWNER_SNAPSHOT__);
     } else {

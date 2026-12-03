@@ -62,6 +62,60 @@ function asRecord(raw: unknown, actionName: string): Record<string, unknown> {
   return raw as Record<string, unknown>;
 }
 
+function collectReferencedBranches(
+  ctx: { db: Parameters<typeof accountingLedgerPreviewAction.definition.handler>[0]['db'] },
+  input: LedgerPreviewInput,
+): string[] {
+  const branches = new Set<string>();
+  if (input.branch_id) {
+    branches.add(input.branch_id);
+  }
+  const readStr = (key: string): string | null => {
+    const v = input.payload[key];
+    return typeof v === 'string' && v.trim() ? v.trim() : null;
+  };
+  const payloadBranch = readStr('branch_id');
+  if (payloadBranch) {
+    branches.add(payloadBranch);
+  }
+  for (const whKey of ['warehouse_id', 'from_warehouse_id', 'to_warehouse_id'] as const) {
+    const whId = readStr(whKey);
+    if (whId) {
+      const wh = ctx.db.prepare('SELECT branch_id FROM warehouses WHERE id = ?').get(whId) as
+        | { branch_id: string }
+        | undefined;
+      if (wh?.branch_id) branches.add(wh.branch_id);
+    }
+  }
+  const invId = readStr('purchase_invoice_id');
+  if (invId) {
+    const inv = ctx.db.prepare('SELECT branch_id FROM purchase_invoices WHERE id = ?').get(invId) as
+      | { branch_id: string }
+      | undefined;
+    if (inv?.branch_id) branches.add(inv.branch_id);
+  }
+  const transferId = readStr('transfer_id');
+  if (transferId) {
+    const row = ctx.db
+      .prepare('SELECT branch_id, value_json FROM settings WHERE key = ?')
+      .get(`stock_transfer:${transferId}`) as
+      | { branch_id: string; value_json: string }
+      | undefined;
+    if (row) {
+      branches.add(row.branch_id);
+      try {
+        const parsed = JSON.parse(row.value_json) as { to_branch_id?: string };
+        if (typeof parsed.to_branch_id === 'string' && parsed.to_branch_id.trim()) {
+          branches.add(parsed.to_branch_id.trim());
+        }
+      } catch {
+        // ignore invalid transfer json
+      }
+    }
+  }
+  return Array.from(branches);
+}
+
 export const accountingLedgerPreviewAction = defineAction<
   LedgerPreviewInput,
   LedgerPreviewOutput
@@ -106,23 +160,54 @@ export const accountingLedgerPreviewAction = defineAction<
     return input.target_action;
   },
   handler(ctx, input) {
-    if (
-      ctx.actorType === 'user' &&
-      (input.target_action === 'accounting.journal.post' ||
-        input.target_action === 'accounting.safe.transfer')
-    ) {
+    if (ctx.actorType === 'user') {
       const actorRow = ctx.db
         .prepare(
-          `SELECT r.code AS role_code
+          `SELECT r.code AS role_code, u.branch_id
            FROM users u
            JOIN roles r ON r.id = u.role_id
-           WHERE u.id = ?`,
+           WHERE u.id = ? AND u.is_active = 1`,
         )
-        .get(ctx.actorId ?? '') as { role_code: string } | undefined;
-      if (!actorRow || (actorRow.role_code !== 'owner' && actorRow.role_code !== 'accountant')) {
+        .get(ctx.actorId ?? '') as { role_code: string; branch_id: string | null } | undefined;
+
+      if (!actorRow) {
+        throw new Error('RBAC_DENIED: active user required for accounting.ledgerPreview');
+      }
+      if (
+        (input.target_action === 'accounting.journal.post' ||
+          input.target_action === 'accounting.safe.transfer') &&
+        actorRow.role_code !== 'owner' &&
+        actorRow.role_code !== 'accountant'
+      ) {
         throw new Error(
-          `RBAC_DENIED: role '${actorRow?.role_code ?? 'unknown'}' cannot preview ${input.target_action}`,
+          `RBAC_DENIED: role '${actorRow.role_code}' cannot preview ${input.target_action}`,
         );
+      }
+      if (actorRow.role_code !== 'owner' && actorRow.role_code !== 'accountant') {
+        if (!actorRow.branch_id) {
+          throw new Error(
+            `RBAC_DENIED: role '${actorRow.role_code}' requires branch scope for accounting.ledgerPreview`,
+          );
+        }
+        const referencedBranches = collectReferencedBranches(ctx, input);
+        const isTransferPreview =
+          input.target_action === 'inventory.transfer.dispatch' ||
+          input.target_action === 'inventory.transfer.confirmReceive';
+        if (isTransferPreview) {
+          if (referencedBranches.length > 0 && !referencedBranches.includes(actorRow.branch_id)) {
+            throw new Error(
+              `CROSS_BRANCH_DENIED: transfer preview is outside branch '${actorRow.branch_id}'`,
+            );
+          }
+        } else {
+          for (const targetBranch of referencedBranches) {
+            if (targetBranch !== actorRow.branch_id) {
+              throw new Error(
+                `CROSS_BRANCH_DENIED: role '${actorRow.role_code}' cannot preview branch '${targetBranch}'`,
+              );
+            }
+          }
+        }
       }
     }
 

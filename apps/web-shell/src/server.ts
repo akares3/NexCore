@@ -245,60 +245,79 @@ function assertBranchAccess(
   }
 }
 
-function resolvePayloadTargetBranchId(
+function collectTargetBranchesFromPayload(
   db: DatabaseSync,
   rawPayload: Record<string, unknown>,
-): { branchId: string | null; allowedBranches?: string[] } {
+  depth = 0,
+): { branchId: string | null; allowedBranches?: string[]; allBranches: string[] } {
   const readStr = (key: string): string | null => {
     const val = rawPayload[key];
     return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
   };
-  const direct = readStr('branch_id');
-  if (direct) {
-    return { branchId: direct };
+  const allBranches = new Set<string>();
+  let primaryBranchId: string | null = null;
+  let allowedBranches: string[] | undefined;
+
+  const recordBranch = (b: string | null | undefined): void => {
+    if (b && b.trim().length > 0) {
+      const clean = b.trim();
+      allBranches.add(clean);
+      if (!primaryBranchId) primaryBranchId = clean;
+    }
+  };
+
+  recordBranch(readStr('branch_id'));
+
+  for (const whKey of ['warehouse_id', 'from_warehouse_id', 'to_warehouse_id'] as const) {
+    const whId = readStr(whKey);
+    if (whId) {
+      const wh = db.prepare('SELECT branch_id FROM warehouses WHERE id = ?').get(whId) as
+        | { branch_id: string }
+        | undefined;
+      recordBranch(wh?.branch_id);
+    }
   }
-  const warehouseId = readStr('warehouse_id') ?? readStr('from_warehouse_id');
-  if (warehouseId) {
-    const wh = db.prepare('SELECT branch_id FROM warehouses WHERE id = ?').get(warehouseId) as
-      | { branch_id: string }
-      | undefined;
-    if (wh?.branch_id) return { branchId: wh.branch_id };
-  }
-  const toWarehouseId = readStr('to_warehouse_id');
-  if (toWarehouseId) {
-    const wh = db.prepare('SELECT branch_id FROM warehouses WHERE id = ?').get(toWarehouseId) as
-      | { branch_id: string }
-      | undefined;
-    if (wh?.branch_id) return { branchId: wh.branch_id };
-  }
+
   const shiftId = readStr('shift_id');
   if (shiftId) {
     const sh = db.prepare('SELECT branch_id FROM shifts WHERE id = ?').get(shiftId) as
       | { branch_id: string }
       | undefined;
-    if (sh?.branch_id) return { branchId: sh.branch_id };
+    recordBranch(sh?.branch_id);
   }
+
   const orderId = readStr('order_id');
   if (orderId) {
     const ord = db.prepare('SELECT branch_id FROM orders WHERE id = ?').get(orderId) as
       | { branch_id: string }
       | undefined;
-    if (ord?.branch_id) return { branchId: ord.branch_id };
+    recordBranch(ord?.branch_id);
   }
+
   const ticketId = readStr('ticket_id');
   if (ticketId) {
     const kt = db
       .prepare('SELECT o.branch_id FROM kds_tickets k JOIN orders o ON o.id = k.order_id WHERE k.id = ?')
       .get(ticketId) as { branch_id: string } | undefined;
-    if (kt?.branch_id) return { branchId: kt.branch_id };
+    recordBranch(kt?.branch_id);
   }
+
   const purchaseInvoiceId = readStr('purchase_invoice_id');
   if (purchaseInvoiceId) {
     const inv = db
       .prepare('SELECT branch_id FROM purchase_invoices WHERE id = ?')
       .get(purchaseInvoiceId) as { branch_id: string } | undefined;
-    if (inv?.branch_id) return { branchId: inv.branch_id };
+    recordBranch(inv?.branch_id);
   }
+
+  const backupId = readStr('backup_id');
+  if (backupId) {
+    const bkp = db.prepare('SELECT branch_id FROM backups_log WHERE id = ?').get(backupId) as
+      | { branch_id: string }
+      | undefined;
+    recordBranch(bkp?.branch_id);
+  }
+
   const transferId = readStr('transfer_id');
   if (transferId) {
     const row = db
@@ -314,11 +333,38 @@ function resolvePayloadTargetBranchId(
       } catch {
         // ignore invalid json
       }
-      const allowed = [row.branch_id, ...(destBranchId ? [destBranchId] : [])];
-      return { branchId: row.branch_id, allowedBranches: allowed };
+      allowedBranches = [row.branch_id, ...(destBranchId ? [destBranchId] : [])];
+      if (!primaryBranchId) primaryBranchId = row.branch_id;
     }
   }
-  return { branchId: null };
+
+  if (
+    depth < 2 &&
+    typeof rawPayload['payload'] === 'object' &&
+    rawPayload['payload'] !== null &&
+    !Array.isArray(rawPayload['payload'])
+  ) {
+    const nested = collectTargetBranchesFromPayload(
+      db,
+      rawPayload['payload'] as Record<string, unknown>,
+      depth + 1,
+    );
+    for (const nb of nested.allBranches) {
+      recordBranch(nb);
+    }
+    if (!allowedBranches && nested.allowedBranches) {
+      allowedBranches = nested.allowedBranches;
+    }
+    if (!primaryBranchId && nested.branchId) {
+      primaryBranchId = nested.branchId;
+    }
+  }
+
+  return {
+    branchId: primaryBranchId,
+    ...(allowedBranches ? { allowedBranches } : {}),
+    allBranches: Array.from(allBranches),
+  };
 }
 
 function mapErrorToHttpStatus(message: string): number {
@@ -1617,17 +1663,52 @@ export async function startWebShellServer(
           }
         }
 
-        const targetResolution = resolvePayloadTargetBranchId(db, rawPayload);
+        if (
+          actionName.startsWith('reports.') &&
+          'reports_dir' in rawPayload &&
+          rawPayload['reports_dir'] !== undefined &&
+          rawPayload['reports_dir'] !== null &&
+          (typeof rawPayload['reports_dir'] !== 'string' || rawPayload['reports_dir'].trim() !== '')
+        ) {
+          sendJson(res, 403, {
+            ok: false,
+            error: 'REPORTS_DIR_OVERRIDE_FORBIDDEN: لا يمكن تمرير مسار تقارير خارجي عبر الطلبات',
+          });
+          return;
+        }
+
+        const effectiveActionPayload =
+          actionName === 'reports.catalog.list' ||
+          actionName === 'reports.custom.run' ||
+          actionName === 'reports.export.generate'
+            ? { ...rawPayload, reports_dir: reportsDir }
+            : rawPayload;
+
+        const targetResolution = collectTargetBranchesFromPayload(db, rawPayload);
+        const nestedTargetAction =
+          actionName === 'accounting.ledgerPreview' && typeof rawPayload['target_action'] === 'string'
+            ? rawPayload['target_action'].trim()
+            : '';
+        const isTransferAction =
+          actionName === 'inventory.transfer.dispatch' ||
+          actionName === 'inventory.transfer.confirmReceive' ||
+          nestedTargetAction === 'inventory.transfer.dispatch' ||
+          nestedTargetAction === 'inventory.transfer.confirmReceive';
         if (actionName !== 'core.mcpToken.issue') {
-          if (targetResolution.allowedBranches && session.roleCode !== 'owner' && session.branchId) {
+          if (isTransferAction && targetResolution.allowedBranches && session.roleCode !== 'owner' && session.branchId) {
             if (!targetResolution.allowedBranches.includes(session.branchId)) {
               throw new HttpError(
                 403,
                 `CROSS_BRANCH: transfer is outside user branch '${session.branchId}'`,
               );
             }
-          } else if (targetResolution.branchId) {
-            assertBranchAccess(session, targetResolution.branchId);
+          } else {
+            for (const targetBranch of targetResolution.allBranches) {
+              assertBranchAccess(session, targetBranch);
+            }
+            if (targetResolution.branchId) {
+              assertBranchAccess(session, targetResolution.branchId);
+            }
           }
         }
 
@@ -1639,7 +1720,7 @@ export async function startWebShellServer(
             : targetResolution.branchId) ??
           session.branchId ??
           defaultBranchId;
-        const result = executeRegisteredAction(actionName, rawPayload, {
+        const result = executeRegisteredAction(actionName, effectiveActionPayload, {
           db,
           actorType: 'user',
           actorId,
@@ -2057,6 +2138,7 @@ export async function startWebShellServer(
 
         // 2. Stage decrypted backup into isolated temp DB path & validate integrity + row counts
         const stagePath = path.join(os.tmpdir(), `nexcore-restore-stage-${crypto.randomUUID()}.db`);
+        let siblingSwapPath: string | null = null;
         try {
           restoreEncryptedBackup(db, {
             backupId,
@@ -2078,7 +2160,7 @@ export async function startWebShellServer(
             { db, actorType: 'user', actorId: session.userId, deviceId },
           ).data as { id: string; filePath: string };
 
-          // 4. Atomic live DB swap + session invalidation
+          // 4. Atomic live DB swap (same-volume rename) + session invalidation
           let nextDb: DatabaseSync;
           if (options.dbPath && options.dbPath !== ':memory:') {
             try {
@@ -2092,7 +2174,13 @@ export async function startWebShellServer(
                 fs.rmSync(target, { force: true });
               }
             }
-            fs.copyFileSync(stagePath, options.dbPath);
+            siblingSwapPath = path.join(
+              path.dirname(options.dbPath),
+              `.nexcore-restore-swap-${crypto.randomUUID()}.db`,
+            );
+            fs.copyFileSync(stagePath, siblingSwapPath);
+            fs.renameSync(siblingSwapPath, options.dbPath);
+            siblingSwapPath = null;
             nextDb = openDatabase({ dbPath: options.dbPath });
           } else {
             const liveFallbackPath = path.join(
@@ -2143,6 +2231,9 @@ export async function startWebShellServer(
           );
           return;
         } finally {
+          if (siblingSwapPath && fs.existsSync(siblingSwapPath)) {
+            fs.rmSync(siblingSwapPath, { force: true });
+          }
           for (const suffix of ['', '-wal', '-shm']) {
             const target = `${stagePath}${suffix}`;
             if (fs.existsSync(target)) {

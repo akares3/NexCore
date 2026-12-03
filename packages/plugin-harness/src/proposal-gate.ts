@@ -40,6 +40,44 @@ const DEVELOPER_GATED_ACTIONS: ReadonlySet<string> = new Set([
   'core.plugin.toggle',
   'core.module.toggle',
 ]);
+const OWNER_PIN_DIRECT_ONLY_ACTIONS: ReadonlySet<string> = new Set([
+  'accounting.openingBalance.set',
+]);
+const OWNER_APPROVAL_FINANCIAL_ACTIONS: ReadonlySet<string> = new Set([
+  'accounting.journal.post',
+  'accounting.safe.transfer',
+]);
+
+function assertProposalActionAllowed(
+  db: DatabaseSync,
+  actionName: string,
+  roleCode: string | null,
+  phase: 'propose' | 'approve',
+): void {
+  const trimmed = actionName.trim();
+  if (DEVELOPER_GATED_ACTIONS.has(trimmed)) {
+    throw new Error(
+      'DEVELOPER_PIN_REQUIRED: plugin and module entitlement changes cannot be proposed or executed via Owner PIN proposals',
+    );
+  }
+  if (OWNER_PIN_DIRECT_ONLY_ACTIONS.has(trimmed)) {
+    throw new Error(
+      'OWNER_PIN_REQUIRED: accounting.openingBalance.set requires direct Owner PIN entry and cannot be executed via AI proposals',
+    );
+  }
+  if (OWNER_APPROVAL_FINANCIAL_ACTIONS.has(trimmed)) {
+    if (phase === 'propose' && roleCode !== null && roleCode !== 'owner' && roleCode !== 'accountant') {
+      throw new Error(
+        `RBAC_DENIED: role '${roleCode}' cannot propose sensitive accounting action '${trimmed}'`,
+      );
+    }
+    if (phase === 'approve' && roleCode !== 'owner') {
+      throw new Error(
+        `APPROVER_ROLE_FORBIDDEN: only owner may approve sensitive accounting action '${trimmed}' (got '${roleCode ?? 'unknown'}')`,
+      );
+    }
+  }
+}
 
 function loadProposalOrThrow(
   db: DatabaseSync,
@@ -233,11 +271,19 @@ export function createDryRunProposal(
   db: DatabaseSync,
   input: CreateDryRunProposalInput,
 ): DryRunProposalRecord {
-  if (DEVELOPER_GATED_ACTIONS.has(input.actionName.trim())) {
-    throw new Error(
-      'DEVELOPER_PIN_REQUIRED: plugin and module entitlement changes cannot be proposed or executed via Owner PIN proposals',
-    );
+  let callerRole: string | null = null;
+  if (input.actorType === 'user' && input.actorId) {
+    const row = db
+      .prepare(
+        `SELECT r.code AS role_code
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         WHERE u.id = ? AND u.is_active = 1`,
+      )
+      .get(input.actorId) as { role_code: string } | undefined;
+    callerRole = row?.role_code ?? 'unknown';
   }
+  assertProposalActionAllowed(db, input.actionName, callerRole, 'propose');
   const proposalId = `prop_${crypto.randomUUID()}`;
   const executionIdemKey = input.executionIdempotencyKey ?? `nexpilot_exec_${proposalId}`;
 
@@ -317,21 +363,16 @@ export function approveAndExecuteProposal(
       `PROPOSAL_NOT_PENDING: '${record.proposal_id}' already has status '${record.status}'`,
     );
   }
-  if (DEVELOPER_GATED_ACTIONS.has(record.action_name.trim())) {
-    throw new Error(
-      'DEVELOPER_PIN_REQUIRED: plugin and module entitlement changes cannot be proposed or executed via Owner PIN proposals',
-    );
-  }
 
   const approverRow = db
     .prepare(
-      `SELECT u.id, u.is_active, r.code AS role_code
+      `SELECT u.id, u.is_active, u.branch_id, r.code AS role_code
        FROM users u
        JOIN roles r ON r.id = u.role_id
        WHERE u.id = ?`,
     )
     .get(input.approverUserId) as unknown as
-    | { id: string; is_active: number; role_code: string }
+    | { id: string; is_active: number; branch_id: string | null; role_code: string }
     | undefined;
 
   if (!approverRow || approverRow.is_active !== 1) {
@@ -342,6 +383,16 @@ export function approveAndExecuteProposal(
       `APPROVER_ROLE_FORBIDDEN: only owner or manager may approve AI proposals (got '${approverRow.role_code}')`,
     );
   }
+  if (
+    approverRow.role_code === 'manager' &&
+    approverRow.branch_id &&
+    approverRow.branch_id !== branchId
+  ) {
+    throw new Error(
+      `CROSS_BRANCH_DENIED: manager '${approverRow.id}' cannot approve proposal for branch '${branchId}'`,
+    );
+  }
+  assertProposalActionAllowed(db, record.action_name, approverRow.role_code, 'approve');
 
   // Enforce real Argon2id PIN + progressive lockout through Kernel auth action
   const pinCheck = executeRegisteredAction(

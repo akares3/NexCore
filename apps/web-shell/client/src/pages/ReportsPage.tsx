@@ -646,7 +646,7 @@ export function ReportsPage(props: {
       <Modal
         open={studioOpen}
         onClose={() => setStudioOpen(false)}
-        title={tx('مصمم التقارير المخصصة (Developer PIN)', 'Custom Report Studio')}
+        title={tx('مصمم التقارير المخصصة — رمز المطور', 'Custom Report Studio')}
       >
         <div className="space-y-3 text-xs">
           <div className="rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-2.5 space-y-2">
@@ -752,13 +752,13 @@ export function ReportsPage(props: {
           <label className="block space-y-1">
             <span className="flex items-center gap-1 font-semibold">
               <Lock className="h-3 w-3" />
-              {tx('رقم PIN المطور (مطلوب للحفظ الدائم)', 'Developer PIN (Required to Save)')}
+              {tx('رمز المطور (مطلوب للحفظ الدائم)', 'Developer PIN (Required to Save)')}
             </span>
             <input
               type="password"
               value={developerPin}
               onChange={(e) => setDeveloperPin(e.target.value)}
-              placeholder="Developer PIN"
+              placeholder={tx('أدخل رمز المطور', 'Developer PIN')}
               className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2"
             />
           </label>

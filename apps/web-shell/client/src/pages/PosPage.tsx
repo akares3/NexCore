@@ -1133,8 +1133,8 @@ export function PosPage(props: {
                 type="text"
                 value={barcodeInput}
                 onChange={(e) => setBarcodeInput(e.target.value)}
-                placeholder="امسح الباركود أو اكتب SKU (F2)..."
-                aria-label="إدخال الباركود أو كود الصنف"
+                placeholder={tx('امسح الباركود أو اكتب SKU (F2)...', 'Scan barcode or SKU (F2)...')}
+                aria-label={tx('إدخال الباركود أو كود الصنف', 'Barcode or SKU input')}
                 className="w-full bg-transparent text-xs font-medium text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none tabular-nums"
               />
             </form>
@@ -1145,8 +1145,8 @@ export function PosPage(props: {
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="بحث باسم المنتج أو الكود..."
-                aria-label="بحث في أصناف الكاشير"
+                placeholder={tx('بحث باسم المنتج أو الكود...', 'Search item or code...')}
+                aria-label={tx('بحث في أصناف الكاشير', 'Search POS items')}
                 className="w-full bg-transparent text-xs font-medium text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] outline-none"
               />
             </div>
@@ -1199,7 +1199,12 @@ export function PosPage(props: {
           <Card className="border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3">
             <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-[var(--tone-warning-ink)]">
               <PauseCircle className="h-4 w-4" aria-hidden="true" />
-              <span>فواتير معلّقة محلياً ({heldCarts.length}) — اضغط للاسترجاع الفوري:</span>
+              <span>
+                {tx(
+                  `فواتير معلّقة محلياً (${heldCarts.length}) — اضغط للاسترجاع:`,
+                  `Held Carts (${heldCarts.length}) — Click to Resume:`,
+                )}
+              </span>
             </div>
             <div className="flex flex-wrap gap-2">
               {heldCarts.map((hc) => (
@@ -1328,7 +1333,7 @@ export function PosPage(props: {
                   loading={shiftBusy}
                   className="mr-auto"
                 >
-                  {shiftBusy ? 'جاري الفتح...' : 'فتح الوردية الآن'}
+                  {shiftBusy ? tx('جاري الفتح...', 'Opening...') : tx('فتح الوردية', 'Open Shift')}
                 </Button>
               </div>
             </form>
@@ -1565,8 +1570,8 @@ export function PosPage(props: {
                     type="text"
                     value={customerQuery}
                     onChange={(e) => setCustomerQuery(e.target.value)}
-                    placeholder="ربط عميل بآخر 4 أرقام أو الاسم..."
-                    aria-label="بحث عن عميل"
+                    placeholder={tx('ربط عميل بآخر 4 أرقام أو الاسم...', 'Search customer by phone/name...')}
+                    aria-label={tx('بحث عن عميل', 'Search customer')}
                     className="min-h-[var(--control-height)] flex-1 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-1.5 text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
                   />
                   <Button

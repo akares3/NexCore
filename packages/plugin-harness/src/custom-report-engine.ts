@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { assertPathWithinAllowedRoots } from '@nexcore/core';
 import type { NexCorePluginHarness } from './plugin-registry.js';
 import type {
   CustomReportAggregation,
@@ -448,6 +449,27 @@ export function resolveDefaultReportsDir(nexcoreHome?: string): string {
   return path.resolve(home, 'reports');
 }
 
+export function getAllowedReportsDirs(): string[] {
+  const homeDir = path.resolve(process.env['NEXCORE_HOME'] || path.join(os.homedir(), '.nexcore'));
+  const candidates = [
+    resolveDefaultReportsDir(),
+    homeDir,
+    os.tmpdir(),
+    process.cwd(),
+  ];
+  return Array.from(new Set(candidates.map((d) => path.resolve(d))));
+}
+
+export function resolveSafeReportsDir(reportsDir?: string): string {
+  if (!reportsDir || !reportsDir.trim()) {
+    return resolveDefaultReportsDir();
+  }
+  return assertPathWithinAllowedRoots(reportsDir.trim(), getAllowedReportsDirs(), {
+    label: 'reports_dir',
+    allowExactRoot: true,
+  });
+}
+
 export class CustomReportStore {
   private readonly filePath: string | null;
   private readonly inMemoryRecords: Map<string, CustomReportBlueprint> = new Map();
@@ -456,9 +478,7 @@ export class CustomReportStore {
     if (options.inMemoryOnly) {
       this.filePath = null;
     } else {
-      const dir = options.reportsDir
-        ? path.resolve(options.reportsDir)
-        : resolveDefaultReportsDir();
+      const dir = resolveSafeReportsDir(options.reportsDir);
       this.filePath = path.join(dir, 'custom-reports.json');
     }
   }

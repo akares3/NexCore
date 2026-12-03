@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { assertPathWithinAllowedRoots, defineAction } from '@nexcore/core';
+import { assertPathWithinAllowedRoots, defineAction, type ActionTransactionContext } from '@nexcore/core';
 import {
   buildCsvContent,
   buildXlsxBuffer,
@@ -25,6 +25,29 @@ function asRecord(raw: unknown, actionName: string): Record<string, unknown> {
     throw new Error(`${actionName} input must be an object`);
   }
   return raw as Record<string, unknown>;
+}
+
+function assertSensitiveAccountingActorRole(
+  ctx: ActionTransactionContext,
+  allowedRoles: readonly string[],
+  actionName: string,
+): void {
+  if (ctx.actorType !== 'user') {
+    return;
+  }
+  const actorRow = ctx.db
+    .prepare(
+      `SELECT r.code AS role_code
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE u.id = ? AND u.is_active = 1`,
+    )
+    .get(ctx.actorId ?? '') as { role_code: string } | undefined;
+  if (!actorRow || !allowedRoles.includes(actorRow.role_code)) {
+    throw new Error(
+      `RBAC_DENIED: role '${actorRow?.role_code ?? 'unknown'}' is not permitted to execute ${actionName}`,
+    );
+  }
 }
 
 function requireString(obj: Record<string, unknown>, field: string, actionName: string): string {
@@ -229,6 +252,7 @@ export const accountingJournalPostAction = defineAction<JournalPostInput, Journa
     };
   },
   handler(ctx, input) {
+    assertSensitiveAccountingActorRole(ctx, ['owner', 'accountant'], 'accounting.journal.post');
     let lines = input.lines;
     if (!lines && input.reversal_of_entry_id) {
       const origLines = ctx.db
@@ -799,6 +823,7 @@ export const accountingSafeTransferAction = defineAction<SafeTransferInput, Safe
     return output.journal_entry_id;
   },
   handler(ctx, input) {
+    assertSensitiveAccountingActorRole(ctx, ['owner', 'accountant'], 'accounting.safe.transfer');
     const fromAccount = getAccountBySystemRole(ctx.db, input.from_account_role);
     const toAccount = getAccountBySystemRole(ctx.db, input.to_account_role);
     const entryDate = input.entry_date ?? todayIsoDate();
@@ -912,6 +937,7 @@ export const accountingOpeningBalanceSetAction = defineAction<
     return output.opening_balance_id;
   },
   handler(ctx, input) {
+    assertSensitiveAccountingActorRole(ctx, ['owner'], 'accounting.openingBalance.set');
     verifyAccountingChartIntegrity(ctx.db);
 
     const targetAccount = getAccountById(ctx.db, input.account_id);

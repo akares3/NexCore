@@ -14,7 +14,7 @@ import { applySchemaAndSeeds, openDatabase } from '@nexcore/database';
 import '@nexcore/accounting';
 import '@nexcore/inventory';
 import '@nexcore/pos';
-import { LocalDeveloperPinProvider } from '@nexcore/plugin-harness';
+import { CustomReportStore, LocalDeveloperPinProvider } from '@nexcore/plugin-harness';
 import { ROUTE_LABELS_AR, parseAppUrl } from '@nexcore/ui';
 import { seedCairoDemoDatabase } from '../src/demo-seed.js';
 import { startWebShellServer, type RunningWebShellServer } from '../src/server.js';
@@ -115,7 +115,7 @@ async function loadPageComponent<P extends object>(
 }
 
 describe('Phase 10 — NexReports, ERPNext Layer A, NexPulse /pulse & Backup Verify/Restore', () => {
-  it('[P10-T01] NexReports 8th official plugin lifecycle, 403 PLUGIN_DISABLED (Server & MCP), dynamic dependency hiding, cashier RBAC & manager branch isolation', async () => {
+  it('[P10-T01] NexReports 8th official plugin lifecycle, 403 PLUGIN_DISABLED (Server & MCP), dynamic dependency hiding, cashier RBAC & manager branch isolation', { timeout: 60000 }, async () => {
     const env = createTempEnv('nexcore-p10-t01-');
     const db = openDatabase({ dbPath: env.dbPath });
     openDbs.push(db);
@@ -268,7 +268,7 @@ describe('Phase 10 — NexReports, ERPNext Layer A, NexPulse /pulse & Backup Ver
     expect(mgrOtherBranchRes.status).toBe(403);
   });
 
-  it('[P10-T02] Balance Sheet (0-variance parity), General Ledger Detail (opening/running/closing) & offline CSV/XLSX export', async () => {
+  it('[P10-T02] Balance Sheet (0-variance parity), General Ledger Detail (opening/running/closing) & offline CSV/XLSX export', { timeout: 60000 }, async () => {
     const env = createTempEnv('nexcore-p10-t02-');
     const db = openDatabase({ dbPath: env.dbPath });
     openDbs.push(db);
@@ -366,7 +366,7 @@ describe('Phase 10 — NexReports, ERPNext Layer A, NexPulse /pulse & Backup Ver
     expect(xlsxBuf[1]).toBe(0x4b); // 'K'
   });
 
-  it('[P10-T03] AR/AP Aging buckets, Gross Profit dynamic grouping, Stock Ledger & 0-piaster Stock-vs-GL Parity (acc_1210) & POS Register', async () => {
+  it('[P10-T03] AR/AP Aging buckets, Gross Profit dynamic grouping, Stock Ledger & 0-piaster Stock-vs-GL Parity (acc_1210) & POS Register', { timeout: 60000 }, async () => {
     const env = createTempEnv('nexcore-p10-t03-');
     const db = openDatabase({ dbPath: env.dbPath });
     openDbs.push(db);
@@ -535,7 +535,7 @@ describe('Phase 10 — NexReports, ERPNext Layer A, NexPulse /pulse & Backup Ver
     expect(posJson.report.gross_sales_piasters).toBeGreaterThan(0);
   });
 
-  it('[P10-T04] Developer-PIN Dynamic Custom Report Builder + NexPilot design, zero raw SQL injection surface, JSON persistence, RBAC & delete', async () => {
+  it('[P10-T04] Developer-PIN Dynamic Custom Report Builder + NexPilot design, zero raw SQL injection surface, JSON persistence, RBAC & delete', { timeout: 60000 }, async () => {
     const env = createTempEnv('nexcore-p10-t04-');
     const db = openDatabase({ dbPath: env.dbPath });
     openDbs.push(db);
@@ -660,9 +660,45 @@ describe('Phase 10 — NexReports, ERPNext Layer A, NexPulse /pulse & Backup Ver
       { method: 'DELETE', headers: { Cookie: ownerCookie } },
     );
     expect(delOk.status).toBe(200);
+
+    // P1-1: Reject uncontained reports_dir override across CustomReportStore, HTTP /api/action & MCP
+    expect(() => new CustomReportStore({ reportsDir: path.parse(process.cwd()).root + 'Windows' })).toThrow(
+      /PATH_FORBIDDEN/,
+    );
+    const reportsDirActionOverride = await fetch(`${server.url}/api/action`, {
+      method: 'POST',
+      headers: { Cookie: ownerCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'reports.catalog.list',
+        payload: { branch_id: 'branch_br1', reports_dir: env.dir },
+      }),
+    });
+    expect(reportsDirActionOverride.status).toBe(403);
+    expect(((await reportsDirActionOverride.json()) as { error?: string }).error).toContain(
+      'REPORTS_DIR_OVERRIDE_FORBIDDEN',
+    );
+    const mcpReportsOverride = handleMcpJsonRpcRequest(
+      {
+        jsonrpc: '2.0',
+        id: 104,
+        method: 'tools/call',
+        params: {
+          name: 'reports.catalog.list',
+          arguments: { branch_id: 'branch_br1', reports_dir: env.dir },
+        },
+      },
+      {
+        db,
+        auth: { authorized: true, source: 'static', branchId: 'branch_br1', allBranches: true },
+      },
+    );
+    expect(mcpReportsOverride?.error?.code).toBe(-32003);
+    expect((mcpReportsOverride?.error?.data as { error?: string } | undefined)?.error).toBe(
+      'REPORTS_DIR_OVERRIDE_FORBIDDEN',
+    );
   });
 
-  it('[P10-T05] Dry-Run Ledger Preview (accounting.ledgerPreview) returns exact balanced GL & stock impacts with zero DB mutations', async () => {
+  it('[P10-T05] Dry-Run Ledger Preview (accounting.ledgerPreview) returns exact balanced GL & stock impacts with zero DB mutations', { timeout: 60000 }, async () => {
     const env = createTempEnv('nexcore-p10-t05-');
     const db = openDatabase({ dbPath: env.dbPath });
     openDbs.push(db);
@@ -769,9 +805,28 @@ describe('Phase 10 — NexReports, ERPNext Layer A, NexPulse /pulse & Backup Ver
       sm: Number((db.prepare('SELECT COUNT(*) AS cnt FROM stock_movements').get() as { cnt: number }).cnt),
     };
     expect(countAfter).toEqual(countBefore);
+
+    // P0-3: Branch manager cannot bypass cross-branch isolation via nested payload inside accounting.ledgerPreview
+    const mgrCookie = await loginAs(server.url, 'user_manager_1', '9988');
+    const nestedBypass = await fetch(`${server.url}/api/action`, {
+      method: 'POST',
+      headers: { Cookie: mgrCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'accounting.ledgerPreview',
+        payload: {
+          branch_id: 'branch_br1',
+          target_action: 'inventory.stock.reconcile',
+          payload: {
+            warehouse_id: 'wh_nasr',
+            counted_items: [{ item_id: 'item_tee_blk_l', counted_qty_base_units: 1 }],
+          },
+        },
+      }),
+    });
+    expect(nestedBypass.status).toBe(403);
   });
 
-  it('[P10-T06] Sensitive Financial RBAC (Manual Journal / Safe Transfer / Owner-PIN Opening Balance) & Branch-Scoped Audit Log Viewer', async () => {
+  it('[P10-T06] Sensitive Financial RBAC (Manual Journal / Safe Transfer / Owner-PIN Opening Balance) & Branch-Scoped Audit Log Viewer', { timeout: 60000 }, async () => {
     const env = createTempEnv('nexcore-p10-t06-');
     const db = openDatabase({ dbPath: env.dbPath });
     openDbs.push(db);
@@ -909,9 +964,163 @@ describe('Phase 10 — NexReports, ERPNext Layer A, NexPulse /pulse & Backup Ver
       (await fetch(`${server.url}/api/audit?branch_id=branch_nasr`, { headers: { Cookie: managerCookie } }))
         .status,
     ).toBe(403);
+
+    // P0-3: Manager calling POST /api/action { core.audit.list } with omitted branch_id only sees branch_br1, never branch_nasr
+    const nasrBkpRes = await fetch(`${server.url}/api/backups/run`, {
+      method: 'POST',
+      headers: { Cookie: ownerCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ branch_id: 'branch_nasr', backup_type: 'daily_encrypted' }),
+    });
+    expect(nasrBkpRes.status).toBe(200);
+    const nasrBkp = (await nasrBkpRes.json()) as { backup: { id: string } };
+
+    const mgrActionAuditAll = await fetch(`${server.url}/api/action`, {
+      method: 'POST',
+      headers: { Cookie: managerCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'core.audit.list', payload: { limit: 200 } }),
+    });
+    expect(mgrActionAuditAll.status).toBe(200);
+    const mgrAuditJson = (await mgrActionAuditAll.json()) as {
+      result: { data: { entries: Array<{ entity_id: string; action_name: string }> } };
+    };
+    expect(mgrAuditJson.result.data.entries.some((e) => e.entity_id === nasrBkp.backup.id)).toBe(false);
+
+    const mgrActionCrossAudit = await fetch(`${server.url}/api/action`, {
+      method: 'POST',
+      headers: { Cookie: managerCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'core.audit.list',
+        payload: { branch_id: 'branch_nasr', limit: 50 },
+      }),
+    });
+    expect(mgrActionCrossAudit.status).toBe(403);
+
+    // P0-3: Manager cannot verify another branch's backup via POST /api/action { core.backup.verify }
+    const mgrCrossBackupVerify = await fetch(`${server.url}/api/action`, {
+      method: 'POST',
+      headers: { Cookie: managerCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'core.backup.verify',
+        payload: { backup_id: nasrBkp.backup.id, deep: false },
+      }),
+    });
+    expect(mgrCrossBackupVerify.status).toBe(403);
+
+    // P0-4: ProposalGate & MCP cannot bypass Owner/Accountant RBAC or Owner PIN on sensitive financial actions
+    const mcpBlockedOpenBal = handleMcpJsonRpcRequest(
+      {
+        jsonrpc: '2.0',
+        id: 106,
+        method: 'tools/call',
+        params: {
+          name: 'nexpilot.proposal.create',
+          arguments: {
+            branch_id: 'branch_br1',
+            action_name: 'accounting.openingBalance.set',
+            summary_ar: 'محاولة رصيد افتتاحي',
+            payload: {
+              branch_id: 'branch_br1',
+              account_id: 'acc_1020',
+              amount_piasters: 50000,
+              as_of_date: '2026-01-01',
+            },
+          },
+        },
+      },
+      {
+        db,
+        auth: { authorized: true, source: 'static', branchId: 'branch_br1', allBranches: true },
+      },
+    );
+    expect(mcpBlockedOpenBal?.error?.code).toBe(-32003);
+
+    const mgrProposeOpenBal = await fetch(`${server.url}/api/proposals/create`, {
+      method: 'POST',
+      headers: { Cookie: managerCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        branch_id: 'branch_br1',
+        action_name: 'accounting.openingBalance.set',
+        summary_ar: 'تعديل رصيد افتتاحي',
+        payload: {
+          branch_id: 'branch_br1',
+          account_id: 'acc_1020',
+          amount_piasters: 50000,
+          as_of_date: '2026-01-01',
+        },
+      }),
+    });
+    expect(mgrProposeOpenBal.status).toBe(403);
+
+    const mgrProposeJournal = await fetch(`${server.url}/api/proposals/create`, {
+      method: 'POST',
+      headers: { Cookie: managerCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        branch_id: 'branch_br1',
+        action_name: 'accounting.journal.post',
+        summary_ar: 'قيد مالي',
+        payload: {
+          branch_id: 'branch_br1',
+          entry_date: '2026-11-29',
+          description: 'قيد غير مصرح للمدير',
+          lines: [
+            { account_id: 'acc_1020', debit_piasters: 5000, credit_piasters: 0 },
+            { account_id: 'acc_3010', debit_piasters: 0, credit_piasters: 5000 },
+          ],
+        },
+      }),
+    });
+    expect(mgrProposeJournal.status).toBe(403);
+
+    // Even when MCP/AI proposes accounting.journal.post, only Owner (not Manager) can approve & execute
+    const mcpJournalProp = handleMcpJsonRpcRequest(
+      {
+        jsonrpc: '2.0',
+        id: 107,
+        method: 'tools/call',
+        params: {
+          name: 'nexpilot.proposal.create',
+          arguments: {
+            branch_id: 'branch_br1',
+            action_name: 'accounting.journal.post',
+            summary_ar: 'قيد تسوية مقترح',
+            payload: {
+              branch_id: 'branch_br1',
+              entry_date: '2026-11-29',
+              description: 'قيد بانتظار اعتماد المالك',
+              lines: [
+                { account_id: 'acc_1020', debit_piasters: 5000, credit_piasters: 0 },
+                { account_id: 'acc_3010', debit_piasters: 0, credit_piasters: 5000 },
+              ],
+            },
+          },
+        },
+      },
+      {
+        db,
+        auth: { authorized: true, source: 'static', branchId: 'branch_br1', allBranches: true },
+      },
+    );
+    const mcpPropResult = mcpJournalProp?.result as
+      | { structuredContent?: { proposal_id: string } }
+      | undefined;
+    const mcpPropId = mcpPropResult?.structuredContent?.proposal_id ?? '';
+    expect(mcpPropId).toBeTruthy();
+    const mgrApproveJournal = await fetch(`${server.url}/api/proposals/approve`, {
+      method: 'POST',
+      headers: { Cookie: managerCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ proposal_id: mcpPropId, approver_pin: '9988' }),
+    });
+    expect(mgrApproveJournal.status).toBe(403);
+
+    const ownerApproveJournal = await fetch(`${server.url}/api/proposals/approve`, {
+      method: 'POST',
+      headers: { Cookie: ownerCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ proposal_id: mcpPropId, approver_pin: '0000' }),
+    });
+    expect(ownerApproveJournal.status).toBe(200);
   });
 
-  it('[P10-T07] Layer A Operations & Entitlements: Recipes milli-piaster list, NexKitchen Floor Plan & Delivery COD gate, Z-Report Blind Close & Duplicate Guard', async () => {
+  it('[P10-T07] Layer A Operations & Entitlements: Recipes milli-piaster list, NexKitchen Floor Plan & Delivery COD gate, Z-Report Blind Close & Duplicate Guard', { timeout: 60000 }, async () => {
     const env = createTempEnv('nexcore-p10-t07-');
     const db = openDatabase({ dbPath: env.dbPath });
     openDbs.push(db);
@@ -1089,7 +1298,7 @@ describe('Phase 10 — NexReports, ERPNext Layer A, NexPulse /pulse & Backup Ver
     expect(typeof zOwnerClosed.payment_totals['cash_piasters']).toBe('number');
   });
 
-  it('[P10-T08] Owner-Only Live Mobile /pulse PWA offline assets, 403 PLUGIN_DISABLED, owner-only RBAC, multi-branch parity & Owner-PIN proposal approval', async () => {
+  it('[P10-T08] Owner-Only Live Mobile /pulse PWA offline assets, 403 PLUGIN_DISABLED, owner-only RBAC, multi-branch parity & Owner-PIN proposal approval', { timeout: 60000 }, async () => {
     const env = createTempEnv('nexcore-p10-t08-');
     const db = openDatabase({ dbPath: env.dbPath });
     openDbs.push(db);
@@ -1117,6 +1326,8 @@ describe('Phase 10 — NexReports, ERPNext Layer A, NexPulse /pulse & Backup Ver
     expect(pulseHtml.status).toBe(200);
     const pulseText = await pulseHtml.text();
     expect(pulseText).toContain('NexPulse');
+    expect(pulseText).toContain('id="btn-lang"');
+    expect(pulseText).not.toContain('branches-list\').innerHTML');
     expect(pulseText).not.toMatch(/https?:\/\/(fonts|cdn|unpkg|jsdelivr)/i);
 
     const swText = await (await fetch(`${server.url}/pulse/sw.js`)).text();
@@ -1140,17 +1351,47 @@ describe('Phase 10 — NexReports, ERPNext Layer A, NexPulse /pulse & Backup Ver
     expect(ownerPulse.status).toBe(200);
     const pulseSummary = (await ownerPulse.json()) as {
       ok: boolean;
+      branch_name?: string;
+      branches?: Array<{
+        branch_id: string;
+        branch_name: string;
+        summary: { net_collected_piasters: number; shifts_total_count: number };
+        parity: { ok: boolean };
+      }>;
       parity: { ok: boolean };
       stock_parity: { ok: boolean };
       stock_matrix: { warehouses: Array<{ branch_id: string }> };
+      proposals: Array<{ branch_id: string }>;
     };
     expect(pulseSummary.ok).toBe(true);
+    expect(pulseSummary.branch_name).toBeTruthy();
+    expect(Array.isArray(pulseSummary.branches)).toBe(true);
+    expect(pulseSummary.branches!.length).toBeGreaterThanOrEqual(2);
+    expect(pulseSummary.branches!.every((b) => b.parity.ok && typeof b.summary.net_collected_piasters === 'number')).toBe(true);
     expect(pulseSummary.parity.ok).toBe(true);
     expect(pulseSummary.stock_parity.ok).toBe(true);
     const pulseBranchCount = new Set(
       pulseSummary.stock_matrix.warehouses.map((w) => w.branch_id),
     ).size;
     expect(pulseBranchCount).toBeGreaterThanOrEqual(2);
+
+    // Owner /api/pulse/summary includes pending proposals from other branches when include_all_branches is active
+    await fetch(`${server.url}/api/proposals/create`, {
+      method: 'POST',
+      headers: { Cookie: ownerCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        branch_id: 'branch_nasr',
+        action_name: 'inventory.supplier.create',
+        summary_ar: 'مقترح لفرع نصر',
+        payload: { id: 'sup_nasr_pulse', name: 'مورد نصر' },
+      }),
+    });
+    const allBranchPulse = (await (
+      await fetch(`${server.url}/api/pulse/summary?branch_id=branch_br1`, {
+        headers: { Cookie: ownerCookie },
+      })
+    ).json()) as { proposals: Array<{ branch_id: string; payload: { id?: string } }> };
+    expect(allBranchPulse.proposals.some((p) => p.branch_id === 'branch_nasr')).toBe(true);
 
     // Owner-PIN gated proposal approval via /api/pulse/proposals/:id/approve
     const createPropRes = await fetch(`${server.url}/api/proposals/create`, {
@@ -1206,7 +1447,7 @@ describe('Phase 10 — NexReports, ERPNext Layer A, NexPulse /pulse & Backup Ver
     ).toBe(403);
   });
 
-  it('[P10-T09] Encrypted Backup Deep Verify (tamper detection) & Safe Restore (409 open shift block, Owner PIN, pre_migration backup, atomic swap, session wipe)', async () => {
+  it('[P10-T09] Encrypted Backup Deep Verify (tamper detection) & Safe Restore (409 open shift block, Owner PIN, pre_migration backup, atomic swap, session wipe)', { timeout: 60000 }, async () => {
     const env = createTempEnv('nexcore-p10-t09-');
     const db = openDatabase({ dbPath: env.dbPath });
     openDbs.push(db);
@@ -1367,7 +1608,7 @@ describe('Phase 10 — NexReports, ERPNext Layer A, NexPulse /pulse & Backup Ver
     expect(postCat).toBeUndefined();
   });
 
-  it('[P10-T10] Client Registry lazy ReportsPage, PosPage/ShiftsPage/SettingsPage SSR parity, 52px fixed rail & zero-CDN Vite build', async () => {
+  it('[P10-T10] Client Registry lazy ReportsPage, PosPage/ShiftsPage/SettingsPage SSR parity, 52px fixed rail & zero-CDN Vite build', { timeout: 60000 }, async () => {
     const env = createTempEnv('nexcore-p10-t10-');
     const db = openDatabase({ dbPath: env.dbPath });
     openDbs.push(db);

@@ -274,6 +274,23 @@ function assertBranchScope(
       assertEntityBranchMatch(auth, kt?.branch_id, 'ticket_id');
     }
 
+    const backupId = readStr('backup_id');
+    if (backupId) {
+      const bkp = db.prepare('SELECT branch_id FROM backups_log WHERE id = ?').get(backupId) as
+        | { branch_id: string }
+        | undefined;
+      assertEntityBranchMatch(auth, bkp?.branch_id, 'backup_id');
+    }
+
+    const nestedPayload = rawArgs['payload'];
+    if (
+      typeof nestedPayload === 'object' &&
+      nestedPayload !== null &&
+      !Array.isArray(nestedPayload)
+    ) {
+      assertBranchScope(auth, nestedPayload as Record<string, unknown>, db);
+    }
+
     const transferId = readStr('transfer_id');
     if (transferId) {
       const row = db
@@ -341,7 +358,7 @@ function createScopedProposalRecord(
   auth: McpTokenAuthResult,
   rawArgs: Record<string, unknown>,
 ): Record<string, unknown> {
-  assertBranchScope(auth, rawArgs);
+  assertBranchScope(auth, rawArgs, db);
 
   const requestedBranch =
     typeof rawArgs['branch_id'] === 'string' && rawArgs['branch_id'].trim().length > 0
@@ -378,6 +395,14 @@ function createScopedProposalRecord(
     throw new McpGuardError(
       'DEVELOPER_PIN_REQUIRED',
       'Plugin and module entitlement changes require Developer PIN and cannot be proposed via MCP',
+      403,
+      -32003,
+    );
+  }
+  if (actionName === 'accounting.openingBalance.set') {
+    throw new McpGuardError(
+      'OWNER_PIN_REQUIRED',
+      'accounting.openingBalance.set requires direct Owner PIN verification and cannot be proposed via MCP',
       403,
       -32003,
     );
@@ -729,6 +754,20 @@ export function handleMcpJsonRpcRequest(
         : {};
 
     try {
+      if (
+        name.startsWith('reports.') &&
+        'reports_dir' in rawArgs &&
+        rawArgs['reports_dir'] !== undefined &&
+        rawArgs['reports_dir'] !== null &&
+        (typeof rawArgs['reports_dir'] !== 'string' || rawArgs['reports_dir'].trim() !== '')
+      ) {
+        throw new McpGuardError(
+          'REPORTS_DIR_OVERRIDE_FORBIDDEN',
+          'External reports_dir override is forbidden over MCP',
+          403,
+          -32003,
+        );
+      }
       const scopedArgs = normalizeBranchScopedArgs(ctx.auth, rawArgs, name, ctx.db);
 
       if (name === 'nexpilot.proposal.propose' || name === 'nexpilot.proposal.create') {
