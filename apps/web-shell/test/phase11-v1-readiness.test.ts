@@ -645,6 +645,83 @@ describe('Phase 11 — Complete V1.0 Platform Readiness', () => {
         );
         expect(mcpOverride?.error?.code).toBe(-32003);
         expect(mcpOverride?.error?.message ?? '').toContain('LICENSE_OVERRIDE_FORBIDDEN');
+
+        // Close expired-clock test server before spinning up fresh production-mode server
+        const srvIdx = activeServers.indexOf(server);
+        if (srvIdx >= 0) {
+          activeServers.splice(srvIdx, 1);
+        }
+        await server.close();
+
+        // 5. Production non-test path containment: NEXCORE_HOME separate from dbPath must boot cleanly & allow license status/activation
+        const prodHomeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexcore-p11-prod-home-'));
+        const prodDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexcore-p11-prod-data-'));
+        tempDirs.push(prodHomeDir, prodDataDir);
+        const prodDbPath = path.join(prodDataDir, 'erp.sqlite');
+        const prodDb = openDatabase({ dbPath: prodDbPath });
+        openDbs.push(prodDb);
+        applySchemaAndSeeds(prodDb);
+        seedCairoDemoDatabase(prodDb);
+
+        const prevVitest = process.env['VITEST'];
+        const prevNodeEnv = process.env['NODE_ENV'];
+        const prevHomeEnv = process.env['NEXCORE_HOME'];
+        try {
+          delete process.env['VITEST'];
+          delete process.env['NODE_ENV'];
+          process.env['NEXCORE_HOME'] = prodHomeDir;
+          const prodServer = await startWebShellServer({
+            db: prodDb,
+            dbPath: prodDbPath,
+            port: 0,
+            enforceDeveloperPin: false,
+          });
+          activeServers.push(prodServer);
+          const prodOwnerCookie = await loginAs(prodServer.url, 'user_owner_default', '0000');
+
+          const prodStatusRes = await fetch(`${prodServer.url}/api/license/status`, {
+            headers: { Cookie: prodOwnerCookie },
+          });
+          expect(prodStatusRes.status).toBe(200);
+          const prodStatusJson = (await prodStatusRes.json()) as {
+            ok: boolean;
+            status: { machine_id: string };
+          };
+          expect(prodStatusJson.ok).toBe(true);
+
+          const prodActionRes = await fetch(`${prodServer.url}/api/action`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: prodOwnerCookie },
+            body: JSON.stringify({ action: 'core.license.status', payload: {} }),
+          });
+          expect(prodActionRes.status).toBe(200);
+
+          const prodSignedToken = signOfflineLicenseToken(
+            {
+              license_id: 'lic_prod_sep_home_001',
+              customer_name: 'Production Separation Check',
+              machine_id: prodStatusJson.status.machine_id,
+              licensed_plugins: ['*'],
+              issued_at: new Date().toISOString(),
+              expires_at: null,
+            },
+            privateKeyPem,
+          );
+          const prodActivateRes = await fetch(`${prodServer.url}/api/license/activate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: prodOwnerCookie },
+            body: JSON.stringify({ license_key: prodSignedToken }),
+          });
+          expect(prodActivateRes.status).toBe(200);
+          expect(fs.existsSync(path.join(prodHomeDir, 'license.key'))).toBe(true);
+        } finally {
+          if (prevVitest === undefined) delete process.env['VITEST'];
+          else process.env['VITEST'] = prevVitest;
+          if (prevNodeEnv === undefined) delete process.env['NODE_ENV'];
+          else process.env['NODE_ENV'] = prevNodeEnv;
+          if (prevHomeEnv === undefined) delete process.env['NEXCORE_HOME'];
+          else process.env['NEXCORE_HOME'] = prevHomeEnv;
+        }
       } finally {
         if (prevPub === undefined) {
           delete process.env['NEXCORE_LICENSE_PUBLIC_KEY'];

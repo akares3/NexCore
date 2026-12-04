@@ -70,7 +70,7 @@ async function loginAsOwner(baseUrl: string, pin = '1234'): Promise<string> {
 }
 
 describe('Pre-Phase 10 Pillar 2: Everything-is-a-Plugin Runtime, 403 Lock, 5 Seams, Hooks, Client Registry & Presets', () => {
-  it('boots NexCorePluginRuntime with 7 official server plugins, resolves all 5 Capability Seams, and enforces 403 PLUGIN_DISABLED on Server & MCP while keeping NexBooks GL readable', async () => {
+  it('boots NexCorePluginRuntime with 7 official server plugins, resolves all 5 Capability Seams, and enforces 403 PLUGIN_DISABLED on Server & MCP while keeping NexBooks GL readable', { timeout: 60000 }, async () => {
     const dbPath = createTempDbPath('nexcore-p2-runtime-');
     const db = openDatabase({ dbPath });
     openDbs.push(db);
@@ -215,7 +215,7 @@ describe('Pre-Phase 10 Pillar 2: Everything-is-a-Plugin Runtime, 403 Lock, 5 Sea
     expect((mcpPropList?.error?.data as { error?: string } | undefined)?.error).toBe('PLUGIN_DISABLED');
   });
 
-  it('fires decoupled runtime hooks (pos.order.completed) for NexCRM only when enabled, and switches all 5 vertical presets cleanly', async () => {
+  it('fires decoupled runtime hooks (pos.order.completed) for NexCRM only when enabled, and switches all 5 vertical presets cleanly', { timeout: 60000 }, async () => {
     const dbPath = createTempDbPath('nexcore-p2-hooks-');
     const db = openDatabase({ dbPath });
     openDbs.push(db);

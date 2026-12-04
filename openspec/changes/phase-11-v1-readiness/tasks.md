@@ -58,17 +58,17 @@
    - `apps/owner-pwa/public/index.html`
 
 ### Acceptance Tests, Architecture Docs & Sign-Off
-- [ ] `P11-T01`: Cleanup, unified `resolveBranch*`, CLI `--list`, `PluginErrorBoundary.tsx` removal, and `P2-1` / `P2-2` closure
-- [ ] `P11-T02`: 5-zone plugin decoupling (manifest action routing, dynamic presets, `bootstrap.enrich`, `ClientPluginCatalog`)
-- [ ] `P11-T03`: Live `<PluginSlotHost />` + `ClientSlotRegistry` inside `PluginErrorBoundary` isolation
-- [ ] `P11-T04`: Offline `Ed25519 + Machine ID` licensing (`unconfigured` permissive mode, perpetual, expiry, 7-day grace, `core_free` `NexBooks`/backups preserved, HTTP `403` / MCP `-32003`)
-- [ ] `P11-T05`: `NexPilot` `ACP` (`OpenCode` + `Antigravity`) + `Ollama` streaming chat, branch-isolated storage, Windows temp check
-- [ ] `P11-T06`: Extensible Quick Prompts + inline `Owner PIN` Proposal Card with strict `role_ai_agent` `Dry-Run` guard
-- [ ] `P11-T07`: Dual-transport ESC/POS thermal printing (`TCP 9100` + `USB Windows Spooler` `80mm`/`58mm`) + non-blocking checkout retry + `desktop` recovery parity
-- [ ] `P11-T08`: Env-only `Supabase` cloud sync pack (`supabase/schema.sql`, fail-fast, silent offline fallback, zero secret leakage)
-- [ ] `P11-T09`: `DESIGN.md`, `Zero AI-Slop`, `P2-3` bilingual `AR/EN`, fixed `52px` left rail, zero CDN/XSS verification
-- [ ] `P11-T10`: Quality gate tooling (`pnpm scan:dead`, `pnpm weigh:dist`, `pnpm test:mutation`)
-- [ ] `docs/architecture/adr/ADR-022-v1-readiness-decoupling-licensing-chat-hardware.md`
-- [ ] `docs/history/diagrams/phase-11.mmd` & `docs/history/diagrams/phase-11.html` (zero CDN)
+- [x] `P11-T01`: Cleanup, unified `resolveBranch*`, CLI `--list`, `PluginErrorBoundary.tsx` removal, and `P2-1` / `P2-2` closure
+- [x] `P11-T02`: 5-zone plugin decoupling (manifest action routing, dynamic presets, `bootstrap.enrich`, `ClientPluginCatalog`)
+- [x] `P11-T03`: Live `<PluginSlotHost />` + `ClientSlotRegistry` inside `PluginErrorBoundary` isolation
+- [x] `P11-T04`: Offline `Ed25519 + Machine ID` licensing (`unconfigured` permissive mode, perpetual, expiry, 7-day grace, `core_free` `NexBooks`/backups preserved, HTTP `403` / MCP `-32003`)
+- [x] `P11-T05`: `NexPilot` `ACP` (`OpenCode` + `Antigravity`) + `Ollama` streaming chat, branch-isolated storage, Windows temp check
+- [x] `P11-T06`: Extensible Quick Prompts + inline `Owner PIN` Proposal Card with strict `role_ai_agent` `Dry-Run` guard
+- [x] `P11-T07`: Dual-transport ESC/POS thermal printing (`TCP 9100` + `USB Windows Spooler` `80mm`/`58mm`) + non-blocking checkout retry + `desktop` recovery parity
+- [x] `P11-T08`: Env-only `Supabase` cloud sync pack (`supabase/schema.sql`, fail-fast, silent offline fallback, zero secret leakage)
+- [x] `P11-T09`: `DESIGN.md`, `Zero AI-Slop`, `P2-3` bilingual `AR/EN`, fixed `52px` left rail, zero CDN/XSS verification
+- [x] `P11-T10`: Quality gate tooling (`pnpm scan:dead`, `pnpm weigh:dist`, `pnpm test:mutation`)
+- [x] `docs/architecture/adr/ADR-022-v1-readiness-decoupling-licensing-chat-hardware.md`
+- [x] `docs/history/diagrams/phase-11.mmd` & `docs/history/diagrams/phase-11.html` (zero CDN)
 - [ ] `acceptance/phase-11/run` + `docs/history/reviews/phase-11-review.md` + `phase-11-accepted` tag
 - [ ] Archive to `openspec/changes/archive/` & `pnpm docs:sync && pnpm docs:check`

@@ -43,6 +43,8 @@ import {
   getBranchActivePreset,
   getSharedActionLicenseProvider,
   isVerticalPresetName,
+  resolveDefaultReportsDir,
+  resolveNexcoreHomeDir,
   setSharedActionLicenseProvider,
   type ExternalPluginManifest,
   type NexCorePluginRuntime,
@@ -957,17 +959,23 @@ export async function startWebShellServer(
     (options.dbPath && options.dbPath !== ':memory:'
       ? path.resolve(path.dirname(options.dbPath), 'backups')
       : path.join(os.tmpdir(), 'nexcore-backups'));
-  const reportsDir =
-    options.reportsDir ??
-    (options.dbPath && options.dbPath !== ':memory:'
-      ? path.resolve(path.dirname(options.dbPath), 'reports')
-      : path.join(os.tmpdir(), `nexcore-reports-${crypto.randomUUID().slice(0, 8)}`));
-
+  const isTestRuntime =
+    process.env['VITEST'] === 'true' || process.env['NODE_ENV'] === 'test';
+  const envNexcoreHome = process.env['NEXCORE_HOME']?.trim() || undefined;
   const nexcoreHome =
     options.nexcoreHome ??
-    (options.dbPath && options.dbPath !== ':memory:'
+    envNexcoreHome ??
+    (isTestRuntime && options.dbPath && options.dbPath !== ':memory:'
       ? path.dirname(path.resolve(options.dbPath))
-      : undefined);
+      : resolveNexcoreHomeDir());
+
+  const reportsDir =
+    options.reportsDir ??
+    (isTestRuntime
+      ? options.dbPath && options.dbPath !== ':memory:'
+        ? path.resolve(path.dirname(options.dbPath), 'reports')
+        : path.join(os.tmpdir(), `nexcore-reports-${crypto.randomUUID().slice(0, 8)}`)
+      : resolveDefaultReportsDir());
 
   // Fail fast if NEXCORE_SUPABASE_URL / NEXCORE_SUPABASE_KEY are partially or invalidly configured;
   // stay cleanly in silent offline_only mode when both are unset.

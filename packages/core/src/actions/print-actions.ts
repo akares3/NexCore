@@ -94,9 +94,13 @@ function resolvePrinterActorScope(ctx: {
   }
   if (ctx.actorType === 'ai_agent') {
     if (ctx.actorId) {
+      const hasTokenPrefix = ctx.actorId.startsWith('mcp_token:');
+      const rawTokenId = hasTokenPrefix
+        ? ctx.actorId.slice('mcp_token:'.length)
+        : ctx.actorId;
       const tokenRow = ctx.db
         .prepare('SELECT id, branch_id FROM mcp_tokens WHERE id = ?')
-        .get(ctx.actorId) as { id: string; branch_id: string } | undefined;
+        .get(rawTokenId) as { id: string; branch_id: string } | undefined;
       if (tokenRow) {
         const metaRow = ctx.db
           .prepare('SELECT value_json FROM settings WHERE key = ? AND branch_id = ?')
@@ -113,6 +117,9 @@ function resolvePrinterActorScope(ctx: {
           }
         }
         return { isOwnerOrSystem: allBranches, lockedBranchId: tokenRow.branch_id };
+      }
+      if (hasTokenPrefix) {
+        return { isOwnerOrSystem: false, lockedBranchId: null };
       }
     }
     return { isOwnerOrSystem: true, lockedBranchId: null };
