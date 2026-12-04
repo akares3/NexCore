@@ -609,6 +609,42 @@ describe('Phase 11 — Complete V1.0 Platform Readiness', () => {
         );
         expect(mcpRes?.error?.code).toBe(-32003);
         expect(mcpRes?.error?.message ?? '').toContain('LICENSE_EXPIRED');
+
+        // 6. P1-2: License path/seed overrides forbidden on HTTP /api/action & MCP, and manager cannot activate
+        const managerCookie = await loginAs(server.url, 'user_manager_1', '9988');
+        const mgrActivate = await fetch(`${server.url}/api/license/activate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: managerCookie },
+          body: JSON.stringify({ license_key: validToken }),
+        });
+        expect(mgrActivate.status).toBe(403);
+
+        const httpOverride = await fetch(`${server.url}/api/action`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({
+            action: 'core.license.status',
+            payload: { nexcore_home: 'C:\\Windows\\Temp\\evil-lic' },
+          }),
+        });
+        expect(httpOverride.status).toBe(403);
+        const httpOverrideJson = (await httpOverride.json()) as { error?: string };
+        expect(httpOverrideJson.error ?? '').toContain('LICENSE_OVERRIDE_FORBIDDEN');
+
+        const mcpOverride = handleMcpJsonRpcRequest(
+          {
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'tools/call',
+            params: {
+              name: 'core.license.status',
+              arguments: { machine_id_seed: 'spoofed-seed' },
+            },
+          },
+          { db, auth: mcpAuth },
+        );
+        expect(mcpOverride?.error?.code).toBe(-32003);
+        expect(mcpOverride?.error?.message ?? '').toContain('LICENSE_OVERRIDE_FORBIDDEN');
       } finally {
         if (prevPub === undefined) {
           delete process.env['NEXCORE_LICENSE_PUBLIC_KEY'];
@@ -1031,23 +1067,33 @@ describe('Phase 11 — Complete V1.0 Platform Readiness', () => {
         await new Promise<void>((resolve) => tcpServer.close(() => resolve()));
       }
 
-      // 3. WindowsSpoolerPrintTransport command-injection guard + raw dispatch
+      // 3. WindowsSpoolerPrintTransport command-injection guard + safe env-only PowerShell args (P1-1)
       expect(() => new WindowsSpoolerPrintTransport({ printerName: 'EPSON & del *.*' })).toThrow(
         /INVALID_PRINTER_NAME/,
       );
-      const spoolerCalls: Array<{ command: string; args: readonly string[]; fileBytes: number }> = [];
+      const spoolerCalls: Array<{ command: string; args: readonly string[] }> = [];
       const spooler = new WindowsSpoolerPrintTransport({
         printerName: 'EPSON TM-T20II',
         runCommand: (command, args) => {
-          const tempArg = args.find((a) => a.endsWith('.bin') || a.includes('nexcore-escpos')) ?? '';
-          const fileBytes = tempArg && fs.existsSync(tempArg) ? fs.readFileSync(tempArg).length : 0;
-          spoolerCalls.push({ command, args, fileBytes });
+          spoolerCalls.push({ command, args });
           return Promise.resolve();
         },
       });
       await spooler.send(sampleJob, esc58);
       expect(spoolerCalls.length).toBe(1);
-      expect(spoolerCalls[0]!.fileBytes).toBe(esc58.length);
+      if (process.platform === 'win32') {
+        expect(spoolerCalls[0]!.command).toBe('powershell.exe');
+        expect(spoolerCalls[0]!.args).not.toContain('-PrinterName');
+        expect(spoolerCalls[0]!.args).not.toContain('-FilePath');
+        expect(spoolerCalls[0]!.args.join(' ')).toContain('$env:NEXCORE_SPOOLER_PRINTER');
+
+        // Live Windows powershell.exe parse & execution test (must reach OpenPrinter, never CommandNotFoundException)
+        const realProbeSpooler = new WindowsSpoolerPrintTransport({
+          printerName: 'NexCore Nonexistent Probe Printer',
+          timeoutMs: 15_000,
+        });
+        await expect(realProbeSpooler.send(sampleJob, esc58)).rejects.toThrow(/OpenPrinter failed/);
+      }
 
       // 4. Non-blocking POS checkout when printer is offline + idempotent worker retry
       const memTransport = new InMemoryPrintTransport();
@@ -1102,6 +1148,84 @@ describe('Phase 11 — Complete V1.0 Platform Readiness', () => {
       await worker.tick();
       const ids = memTransport.deliveries.map((d) => d.jobId);
       expect(new Set(ids).size).toBe(ids.length);
+
+      // 5. P1-3: Cross-branch IDOR isolation on core.printer.queueList, core.printer.retryFailed & /api/printer/test-print
+      const br2Setup = executeRegisteredAction(
+        'inventory.branch.setup',
+        {
+          organization_id: 'org_default',
+          code: 'BR2P',
+          name: 'فرع الطباعة 2',
+          warehouse_name: 'مخزن الطباعة 2',
+          preset: 'retail',
+          vat_bps: 1400,
+          service_charge_bps: 0,
+          price_includes_tax: 1,
+          service_charge_scope: 'none',
+        },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+      ).data as { branch_id: string; device_id: string; tax_policy_id: string };
+
+      const br2Shift = executeRegisteredAction(
+        'pos.shift.open',
+        {
+          branch_id: br2Setup.branch_id,
+          device_id: br2Setup.device_id,
+          cashier_user_id: 'user_owner_default',
+          tax_policy_id: br2Setup.tax_policy_id,
+          opening_float_piasters: 0,
+        },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: br2Setup.device_id },
+      ).data as { shift_id: string };
+
+      const br2Order = executeRegisteredAction(
+        'pos.order.create',
+        {
+          branch_id: br2Setup.branch_id,
+          shift_id: br2Shift.shift_id,
+          order_type: 'takeaway',
+        },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: br2Setup.device_id },
+      ).data as { order_id: string };
+
+      const br2JobId = 'pj_br2_failed_idor';
+      db.prepare(
+        `INSERT INTO print_jobs (
+          id, order_id, ticket_id, round_number, printer_name, document_type,
+          payload_json, status, attempts, error, idempotency_key, created_by, created_at
+        ) VALUES (?, ?, NULL, 1, 'receipt_printer_1', 'receipt', '{}', 'failed', 1, 'offline', ?, 'user_owner_default', ?)`,
+      ).run(br2JobId, br2Order.order_id, `idem_${br2JobId}`, new Date().toISOString());
+
+      const cashierCookie = await loginAs(server.url, 'user_cashier_1', '1234');
+      // Cashier on branch_br1 with omitted branch_id must NOT see branch_br2 print jobs
+      const cashierQueueRes = await fetch(`${server.url}/api/action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cashierCookie },
+        body: JSON.stringify({ action: 'core.printer.queueList', payload: {} }),
+      });
+      expect(cashierQueueRes.status).toBe(200);
+      const cashierQueueJson = (await cashierQueueRes.json()) as {
+        ok: boolean;
+        result: { data: { jobs: Array<{ id: string }> } };
+      };
+      expect(cashierQueueJson.ok).toBe(true);
+      expect(cashierQueueJson.result.data.jobs.some((j) => j.id === br2JobId)).toBe(false);
+
+      // Cashier on branch_br1 must be blocked (403) from retrying branch_br2 job_id
+      const cashierRetryRes = await fetch(`${server.url}/api/action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cashierCookie },
+        body: JSON.stringify({ action: 'core.printer.retryFailed', payload: { job_id: br2JobId } }),
+      });
+      expect(cashierRetryRes.status).toBe(403);
+
+      // Cashier on branch_br1 must be blocked (403) from test-printing against branch_br2 order_id
+      const cashierCrossOrderTestPrint = await fetch(`${server.url}/api/printer/test-print`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cashierCookie },
+        body: JSON.stringify({ branch_id: 'branch_br1', order_id: br2Order.order_id }),
+      });
+      expect(cashierCrossOrderTestPrint.status).toBe(403);
     },
   );
 

@@ -113,7 +113,7 @@ function InlineChatProposalCard(props: {
         proposal_id: props.proposalId,
         approver_pin: ownerPin.trim(),
         device_id: props.activeDeviceId,
-        reason: 'موافق عليه من محادثة NexPilot',
+        reason: tx('موافق عليه من محادثة NexPilot', 'Approved from NexPilot chat'),
       });
       setOwnerPin('');
       props.onStatusChange(props.proposalId, 'executed');
@@ -131,7 +131,7 @@ function InlineChatProposalCard(props: {
     try {
       await apiPost('/api/proposals/reject', {
         proposal_id: props.proposalId,
-        reason: 'رفض من محادثة NexPilot',
+        reason: tx('رفض من محادثة NexPilot', 'Rejected from NexPilot chat'),
       });
       props.onStatusChange(props.proposalId, 'rejected');
       props.notify('info', tx('تم رفض المقترح وتوثيق القرار', 'Proposal rejected'));

@@ -170,11 +170,21 @@ export const nexpulseServerPlugin: RuntimePluginDefinition = {
             lastSyncedAt,
             reqCtx.getLastSyncError(),
           );
+          const sanitizedSyncReport = {
+            ...syncReport,
+            errors: syncReport.errors.map((item) => ({
+              ...item,
+              error:
+                supabaseConfig.configured && supabaseConfig.apiKey.length > 0
+                  ? item.error.split(supabaseConfig.apiKey).join('[REDACTED]')
+                  : item.error,
+            })),
+          };
           reqCtx.sendJson(res, 200, {
             ok: true,
             ...triggerData,
             ...postActionStatus,
-            sync_report: syncReport,
+            sync_report: sanitizedSyncReport,
             ...snapshot,
           });
           return;

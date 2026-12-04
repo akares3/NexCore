@@ -587,12 +587,15 @@ export class CompositePluginEntitlementProvider implements PluginEntitlementProv
   }
 }
 
-function resolveAllowedLicenseTargets(nexcoreHome?: string): string[] {
-  const candidates = [
-    resolveNexcoreHomeDir(nexcoreHome),
-    resolveNexcoreHomeDir(),
-    os.tmpdir(),
-  ];
+function isTestRuntimeEnv(): boolean {
+  return process.env['VITEST'] === 'true' || process.env['NODE_ENV'] === 'test';
+}
+
+function resolveAllowedLicenseTargets(): string[] {
+  const candidates = [resolveNexcoreHomeDir()];
+  if (isTestRuntimeEnv()) {
+    candidates.push(os.tmpdir());
+  }
   return Array.from(new Set(candidates.map((d) => path.resolve(d))));
 }
 
@@ -660,21 +663,23 @@ export const coreLicenseStatusAction = defineAction<
     return computeMachineId(input.machine_id_seed);
   },
   handler(_ctx, input) {
-    const allowedRoots = resolveAllowedLicenseTargets(input.nexcore_home);
+    const allowedRoots = resolveAllowedLicenseTargets();
+    const safeHome = input.nexcore_home
+      ? assertPathWithinAllowedRoots(input.nexcore_home, allowedRoots, {
+          label: 'nexcore_home',
+          allowExactRoot: true,
+        })
+      : undefined;
     const safeLicensePath = input.license_file_path
       ? assertPathWithinAllowedRoots(input.license_file_path, allowedRoots, {
           label: 'license_file_path',
         })
       : undefined;
+    const effectiveSeed = isTestRuntimeEnv() ? input.machine_id_seed : undefined;
     const provider = new OfflineEd25519LicenseProvider({
-      nexcoreHome: input.nexcore_home
-        ? assertPathWithinAllowedRoots(input.nexcore_home, allowedRoots, {
-            label: 'nexcore_home',
-            allowExactRoot: true,
-          })
-        : undefined,
+      nexcoreHome: safeHome,
       licenseFilePath: safeLicensePath,
-      machineIdSeed: input.machine_id_seed,
+      machineIdSeed: effectiveSeed,
     });
     return provider.getStatus();
   },
@@ -709,7 +714,22 @@ export const coreLicenseActivateAction = defineAction<
     return computeMachineId(input.machine_id_seed);
   },
   handler(ctx, input) {
-    const expectedMachineId = computeMachineId(input.machine_id_seed);
+    if (ctx.actorType === 'user' && ctx.actorId) {
+      const roleRow = ctx.db
+        .prepare(
+          `SELECT r.code AS role_code
+           FROM users u
+           JOIN roles r ON r.id = u.role_id
+           WHERE u.id = ?`,
+        )
+        .get(ctx.actorId) as { role_code: string } | undefined;
+      if (roleRow?.role_code !== 'owner') {
+        throw new Error('RBAC_DENIED: only owner may activate commercial offline licenses');
+      }
+    }
+
+    const effectiveSeed = isTestRuntimeEnv() ? input.machine_id_seed : undefined;
+    const expectedMachineId = computeMachineId(effectiveSeed);
     const verification = verifyOfflineLicenseToken(input.license_key, {
       expectedMachineId,
     });
@@ -724,7 +744,7 @@ export const coreLicenseActivateAction = defineAction<
       throw new Error(`LICENSE_EXPIRED: ${verification.message_en}`);
     }
 
-    const allowedRoots = resolveAllowedLicenseTargets(input.nexcore_home);
+    const allowedRoots = resolveAllowedLicenseTargets();
     const safeHome = input.nexcore_home
       ? assertPathWithinAllowedRoots(input.nexcore_home, allowedRoots, {
           label: 'nexcore_home',
@@ -745,7 +765,7 @@ export const coreLicenseActivateAction = defineAction<
     const snapshotProvider = new OfflineEd25519LicenseProvider({
       nexcoreHome: safeHome,
       licenseFilePath: targetPath,
-      machineIdSeed: input.machine_id_seed,
+      machineIdSeed: effectiveSeed,
       tokenOverride: ctx.dryRun ? input.license_key : undefined,
     });
 

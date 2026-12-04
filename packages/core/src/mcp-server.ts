@@ -133,6 +133,27 @@ function assertNoMcpReportsDirOverride(name: string, rawArgs: Record<string, unk
   }
 }
 
+function assertNoMcpLicenseOverride(name: string, rawArgs: Record<string, unknown>): void {
+  if (!name.startsWith('core.license.')) {
+    return;
+  }
+  for (const key of ['nexcore_home', 'license_file_path', 'machine_id_seed'] as const) {
+    if (
+      key in rawArgs &&
+      rawArgs[key] !== undefined &&
+      rawArgs[key] !== null &&
+      (typeof rawArgs[key] !== 'string' || rawArgs[key].trim() !== '')
+    ) {
+      throw new McpGuardError(
+        'LICENSE_OVERRIDE_FORBIDDEN',
+        `External ${key} override is forbidden over MCP`,
+        403,
+        -32003,
+      );
+    }
+  }
+}
+
 function timingSafeTokenMatch(provided: string, expectedToken: string): boolean {
   const expectedBuf = Buffer.from(expectedToken, 'utf8');
   const providedBuf = Buffer.from(provided, 'utf8');
@@ -330,6 +351,21 @@ function assertBranchScope(
         .prepare('SELECT o.branch_id FROM kds_tickets k JOIN orders o ON o.id = k.order_id WHERE k.id = ?')
         .get(ticketId) as { branch_id: string } | undefined;
       assertEntityBranchMatch(auth, kt?.branch_id, 'ticket_id');
+    }
+
+    const jobId = readStr('job_id');
+    if (jobId) {
+      const pj = db
+        .prepare(
+          `SELECT COALESCE(o.branch_id, o2.branch_id) AS branch_id
+           FROM print_jobs pj
+           LEFT JOIN orders o ON o.id = pj.order_id
+           LEFT JOIN kds_tickets kt ON kt.id = pj.ticket_id
+           LEFT JOIN orders o2 ON o2.id = kt.order_id
+           WHERE pj.id = ?`,
+        )
+        .get(jobId) as { branch_id: string | null } | undefined;
+      assertEntityBranchMatch(auth, pj?.branch_id, 'job_id');
     }
 
     const backupId = readStr('backup_id');
@@ -813,6 +849,7 @@ export function handleMcpJsonRpcRequest(
 
     try {
       assertNoMcpReportsDirOverride(name, rawArgs);
+      assertNoMcpLicenseOverride(name, rawArgs);
       const scopedArgs = normalizeBranchScopedArgs(ctx.auth, rawArgs, name, ctx.db);
 
       if (name === 'nexpilot.proposal.propose' || name === 'nexpilot.proposal.create') {
@@ -1254,6 +1291,7 @@ export function createMcpHttpServer(options: McpServeOptions): http.Server {
               : {};
 
           assertNoMcpReportsDirOverride(name, rawArgs);
+      assertNoMcpLicenseOverride(name, rawArgs);
           const scopedArgs = normalizeBranchScopedArgs(auth, rawArgs, name, db);
 
           if (name === 'nexpilot.proposal.propose' || name === 'nexpilot.proposal.create') {

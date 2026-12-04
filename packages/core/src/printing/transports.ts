@@ -257,6 +257,21 @@ const WINDOWS_RAW_SPOOLER_PS_SCRIPT = [
   '} finally { [void][NexCoreRawPrinter]::ClosePrinter($hPrinter) }',
 ].join('\n');
 
+function buildSanitizedSpoolerEnv(
+  printerName: string,
+  tempFilePath: string,
+): Record<string, string> {
+  const cleanEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    if (key.toUpperCase().startsWith('NEXCORE_')) continue;
+    cleanEnv[key] = value;
+  }
+  cleanEnv['NEXCORE_SPOOLER_PRINTER'] = printerName;
+  cleanEnv['NEXCORE_SPOOLER_FILE'] = tempFilePath;
+  return cleanEnv;
+}
+
 function execFileSpoolerCommand(
   command: string,
   args: readonly string[],
@@ -272,11 +287,7 @@ function execFileSpoolerCommand(
         shell: false,
         timeout: timeoutMs,
         windowsHide: true,
-        env: {
-          ...process.env,
-          NEXCORE_SPOOLER_PRINTER: printerName,
-          NEXCORE_SPOOLER_FILE: tempFilePath,
-        },
+        env: buildSanitizedSpoolerEnv(printerName, tempFilePath),
       },
       (err, _stdout, stderr) => {
         if (err) {
@@ -316,16 +327,7 @@ export class WindowsSpoolerPrintTransport implements PrintTransport {
       const command = process.platform === 'win32' ? 'powershell.exe' : 'lp';
       const args =
         process.platform === 'win32'
-          ? [
-              '-NoProfile',
-              '-NonInteractive',
-              '-Command',
-              WINDOWS_RAW_SPOOLER_PS_SCRIPT,
-              '-PrinterName',
-              targetPrinter,
-              '-FilePath',
-              tempFilePath,
-            ]
+          ? ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_RAW_SPOOLER_PS_SCRIPT]
           : ['-d', targetPrinter, '-o', 'raw', tempFilePath];
 
       if (this.runCommand) {

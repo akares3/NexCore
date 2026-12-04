@@ -342,6 +342,21 @@ function collectTargetBranchesFromPayload(
     recordBranch(bkp?.branch_id);
   }
 
+  const jobId = readStr('job_id');
+  if (jobId) {
+    const pj = db
+      .prepare(
+        `SELECT COALESCE(o.branch_id, o2.branch_id) AS branch_id
+         FROM print_jobs pj
+         LEFT JOIN orders o ON o.id = pj.order_id
+         LEFT JOIN kds_tickets kt ON kt.id = pj.ticket_id
+         LEFT JOIN orders o2 ON o2.id = kt.order_id
+         WHERE pj.id = ?`,
+      )
+      .get(jobId) as { branch_id: string | null } | undefined;
+    recordBranch(pj?.branch_id);
+  }
+
   const transferId = readStr('transfer_id');
   if (transferId) {
     const row = db
@@ -1679,12 +1694,39 @@ export async function startWebShellServer(
           return;
         }
 
+        if (actionName.startsWith('core.license.')) {
+          if (actionName === 'core.license.activate') {
+            requireRole(session.roleCode, ['owner']);
+          }
+          for (const forbiddenKey of ['nexcore_home', 'license_file_path', 'machine_id_seed'] as const) {
+            if (
+              forbiddenKey in rawPayload &&
+              rawPayload[forbiddenKey] !== undefined &&
+              rawPayload[forbiddenKey] !== null &&
+              (typeof rawPayload[forbiddenKey] !== 'string' ||
+                rawPayload[forbiddenKey].trim() !== '')
+            ) {
+              sendJson(res, 403, {
+                ok: false,
+                error: `LICENSE_OVERRIDE_FORBIDDEN: لا يمكن تمرير ${forbiddenKey} خارجياً عبر الطلبات`,
+              });
+              return;
+            }
+          }
+        }
+
         const effectiveActionPayload =
           actionName === 'reports.catalog.list' ||
           actionName === 'reports.custom.run' ||
           actionName === 'reports.export.generate'
             ? { ...rawPayload, reports_dir: reportsDir }
-            : rawPayload;
+            : actionName.startsWith('core.license.')
+              ? {
+                  ...rawPayload,
+                  ...(nexcoreHome ? { nexcore_home: nexcoreHome } : {}),
+                  license_file_path: licenseProvider.getLicenseFilePath(),
+                }
+              : rawPayload;
 
         const targetResolution = collectTargetBranchesFromPayload(db, rawPayload);
         const nestedTargetAction =
@@ -2835,7 +2877,7 @@ export async function startWebShellServer(
       }
 
       if (method === 'POST' && pathname === '/api/license/activate') {
-        requireRole(session.roleCode, ['owner', 'manager']);
+        requireRole(session.roleCode, ['owner']);
         const body = await readJsonBody(req);
         const branchId = resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
         const activated = executeRegisteredAction(
@@ -2912,6 +2954,21 @@ export async function startWebShellServer(
             : session.branchId ?? defaultBranchId,
         );
         assertBranchAccess(session, branchId);
+        const orderIdRaw = typeof body['order_id'] === 'string' ? body['order_id'].trim() : '';
+        if (orderIdRaw) {
+          const ordRow = db
+            .prepare('SELECT branch_id FROM orders WHERE id = ?')
+            .get(orderIdRaw) as { branch_id: string } | undefined;
+          if (ordRow) {
+            assertBranchAccess(session, ordRow.branch_id);
+            if (ordRow.branch_id !== branchId) {
+              throw new HttpError(
+                403,
+                `CROSS_BRANCH: order '${orderIdRaw}' belongs to branch '${ordRow.branch_id}', not '${branchId}'`,
+              );
+            }
+          }
+        }
         const testRes = executeRegisteredAction(
           'core.printer.testPrint',
           { ...body, branch_id: branchId },

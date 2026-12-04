@@ -168,6 +168,23 @@ function resolveBranchIdFromPayloadDepth(
     }
   }
 
+  const jobId = asNonEmptyString(obj['job_id']);
+  if (jobId) {
+    const pj = db
+      .prepare(
+        `SELECT COALESCE(o.branch_id, o2.branch_id) AS branch_id
+         FROM print_jobs pj
+         LEFT JOIN orders o ON o.id = pj.order_id
+         LEFT JOIN kds_tickets kt ON kt.id = pj.ticket_id
+         LEFT JOIN orders o2 ON o2.id = kt.order_id
+         WHERE pj.id = ?`,
+      )
+      .get(jobId) as { branch_id: string | null } | undefined;
+    if (pj?.branch_id) {
+      return pj.branch_id;
+    }
+  }
+
   if (depth < 1) {
     const nested = obj['payload'];
     if (typeof nested === 'object' && nested !== null && !Array.isArray(nested)) {

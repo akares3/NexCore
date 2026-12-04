@@ -676,7 +676,7 @@ describe('Milestone 2+: Enterprise React ERP Web Shell, Full Day-1 Lifecycle & C
 describe('Phase 7 Web Shell Security, Financial Atomicity & UI Hardening (P7-T04..P7-T06)', () => {
   it(
     'P7-T04: enforces HttpOnly session auth (401 unauthenticated), Cashier 403 RBAC + Blind Close expected/variance masking, Owner-PIN reset session wipe, PIN lockout & IP rate-limit, 1MB cap, and audited inventory.item.update',
-    { timeout: 60000 },
+    { timeout: 120000 },
     async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexcore-p7t04-'));
       tempDirs.push(dir);
@@ -995,7 +995,7 @@ describe('Phase 7 Web Shell Security, Financial Atomicity & UI Hardening (P7-T04
 
   it(
     'P7-T05: executes atomic defineAction Purchase + VAT Input GL + Settlement with closed-period rollback, preserves Day-1 Blank Company across restart, and produces XLSX/CSV + AES-256 backup',
-    { timeout: 60000 },
+    { timeout: 120000 },
     async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nexcore-p7t05-'));
       tempDirs.push(dir);

@@ -84,6 +84,90 @@ function parsePaperWidth(raw: string | undefined): EscPosPaperWidth | undefined 
   throw new Error(`INVALID_PAPER_WIDTH: '${raw}'`);
 }
 
+function resolvePrinterActorScope(ctx: {
+  db: DatabaseSync;
+  actorType: 'user' | 'ai_agent' | 'system';
+  actorId: string | null;
+}): { isOwnerOrSystem: boolean; lockedBranchId: string | null } {
+  if (ctx.actorType === 'system') {
+    return { isOwnerOrSystem: true, lockedBranchId: null };
+  }
+  if (ctx.actorType === 'ai_agent') {
+    if (ctx.actorId) {
+      const tokenRow = ctx.db
+        .prepare('SELECT id, branch_id FROM mcp_tokens WHERE id = ?')
+        .get(ctx.actorId) as { id: string; branch_id: string } | undefined;
+      if (tokenRow) {
+        const metaRow = ctx.db
+          .prepare('SELECT value_json FROM settings WHERE key = ? AND branch_id = ?')
+          .get(`mcp_token_meta:${tokenRow.id}`, tokenRow.branch_id) as
+          | { value_json: string }
+          | undefined;
+        let allBranches = false;
+        if (metaRow) {
+          try {
+            const parsed = JSON.parse(metaRow.value_json) as { all_branches?: boolean };
+            allBranches = parsed.all_branches === true;
+          } catch {
+            allBranches = false;
+          }
+        }
+        return { isOwnerOrSystem: allBranches, lockedBranchId: tokenRow.branch_id };
+      }
+    }
+    return { isOwnerOrSystem: true, lockedBranchId: null };
+  }
+  if (ctx.actorId) {
+    const row = ctx.db
+      .prepare(
+        `SELECT u.branch_id, r.code AS role_code
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         WHERE u.id = ?`,
+      )
+      .get(ctx.actorId) as { branch_id: string | null; role_code: string } | undefined;
+    if (row) {
+      if (row.role_code === 'owner') {
+        return { isOwnerOrSystem: true, lockedBranchId: row.branch_id };
+      }
+      return {
+        isOwnerOrSystem: false,
+        lockedBranchId: row.branch_id,
+      };
+    }
+  }
+  return { isOwnerOrSystem: false, lockedBranchId: null };
+}
+
+function assertPrinterBranchAccess(
+  scope: { isOwnerOrSystem: boolean; lockedBranchId: string | null },
+  targetBranchId: string | null | undefined,
+  label: string,
+): void {
+  if (scope.isOwnerOrSystem || !targetBranchId) {
+    return;
+  }
+  if (!scope.lockedBranchId || targetBranchId !== scope.lockedBranchId) {
+    throw new Error(
+      `CROSS_BRANCH_DENIED: ${label} branch '${targetBranchId}' is outside actor branch '${scope.lockedBranchId ?? 'unassigned'}'`,
+    );
+  }
+}
+
+function resolveBranchForPrintJob(db: DatabaseSync, jobId: string): string | null {
+  const row = db
+    .prepare(
+      `SELECT COALESCE(o.branch_id, o2.branch_id) AS branch_id
+       FROM print_jobs pj
+       LEFT JOIN orders o ON o.id = pj.order_id
+       LEFT JOIN kds_tickets kt ON kt.id = pj.ticket_id
+       LEFT JOIN orders o2 ON o2.id = kt.order_id
+       WHERE pj.id = ?`,
+    )
+    .get(jobId) as { branch_id: string | null } | undefined;
+  return row?.branch_id ?? null;
+}
+
 export interface PrinterGetHardwareConfigInput {
   branch_id?: string;
 }
@@ -110,7 +194,13 @@ export const corePrinterGetHardwareConfigAction = defineAction<
   },
   getEntityId: (input) => input.branch_id ?? 'GLOBAL',
   handler: (ctx, input) => {
-    const branchId = resolveEffectiveBranchId(ctx.db, input.branch_id ?? 'branch_br1');
+    const scope = resolvePrinterActorScope(ctx);
+    if (input.branch_id) {
+      assertPrinterBranchAccess(scope, input.branch_id, 'printer hardware');
+    }
+    const requested = input.branch_id ?? scope.lockedBranchId ?? '';
+    const branchId = resolveEffectiveBranchId(ctx.db, requested);
+    assertPrinterBranchAccess(scope, branchId, 'printer hardware');
     return resolveHardwarePrintConfig(ctx.db, branchId);
   },
 });
@@ -155,7 +245,13 @@ export const corePrinterSaveHardwareConfigAction = defineAction<
   },
   getEntityId: (_input, output) => `print_hardware:${output.branch_id}`,
   handler: (ctx, input) => {
-    const branchId = resolveEffectiveBranchId(ctx.db, input.branch_id ?? 'branch_br1');
+    const scope = resolvePrinterActorScope(ctx);
+    if (input.branch_id) {
+      assertPrinterBranchAccess(scope, input.branch_id, 'printer hardware');
+    }
+    const requested = input.branch_id ?? scope.lockedBranchId ?? '';
+    const branchId = resolveEffectiveBranchId(ctx.db, requested);
+    assertPrinterBranchAccess(scope, branchId, 'printer hardware');
     return saveHardwarePrintConfig(ctx.db, branchId, {
       transport_mode: input.transport_mode,
       paper_width: input.paper_width,
@@ -213,7 +309,13 @@ export const corePrinterTestPrintAction = defineAction<
   },
   getEntityId: (_input, output) => output.job_id,
   handler: (ctx, input) => {
-    const branchId = resolveEffectiveBranchId(ctx.db, input.branch_id ?? 'branch_br1');
+    const scope = resolvePrinterActorScope(ctx);
+    if (input.branch_id) {
+      assertPrinterBranchAccess(scope, input.branch_id, 'test print');
+    }
+    const requested = input.branch_id ?? scope.lockedBranchId ?? '';
+    const branchId = resolveEffectiveBranchId(ctx.db, requested);
+    assertPrinterBranchAccess(scope, branchId, 'test print');
     const config = resolveHardwarePrintConfig(ctx.db, branchId);
     const paperWidth = input.paper_width ?? config.paper_width;
     const openCashDrawer = input.open_cash_drawer ?? config.open_cash_drawer;
@@ -229,9 +331,17 @@ export const corePrinterTestPrintAction = defineAction<
     let targetOrderId: string | null = null;
     if (input.order_id) {
       const ord = ctx.db
-        .prepare('SELECT id FROM orders WHERE id = ?')
-        .get(input.order_id) as { id: string } | undefined;
-      targetOrderId = ord?.id ?? null;
+        .prepare('SELECT id, branch_id FROM orders WHERE id = ?')
+        .get(input.order_id) as { id: string; branch_id: string } | undefined;
+      if (ord) {
+        assertPrinterBranchAccess(scope, ord.branch_id, 'order');
+        if (ord.branch_id !== branchId) {
+          throw new Error(
+            `CROSS_BRANCH_DENIED: order '${input.order_id}' belongs to branch '${ord.branch_id}', not '${branchId}'`,
+          );
+        }
+        targetOrderId = ord.id;
+      }
     } else {
       const latestOrd = ctx.db
         .prepare('SELECT id FROM orders WHERE branch_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1')
@@ -397,9 +507,21 @@ export const corePrinterQueueListAction = defineAction<
   },
   getEntityId: (input) => input.branch_id ?? 'print_queue',
   handler: (ctx, input) => {
-    const branchId = input.branch_id
-      ? resolveEffectiveBranchId(ctx.db, input.branch_id)
-      : null;
+    const scope = resolvePrinterActorScope(ctx);
+    if (input.branch_id) {
+      assertPrinterBranchAccess(scope, input.branch_id, 'print queue');
+    }
+    let branchId: string | null;
+    if (scope.isOwnerOrSystem) {
+      branchId = input.branch_id ? resolveEffectiveBranchId(ctx.db, input.branch_id) : null;
+    } else {
+      const effectiveTarget = input.branch_id ?? scope.lockedBranchId;
+      if (!effectiveTarget) {
+        throw new Error('CROSS_BRANCH_DENIED: branch scope is required to list print queue');
+      }
+      branchId = resolveEffectiveBranchId(ctx.db, effectiveTarget);
+      assertPrinterBranchAccess(scope, branchId, 'print queue');
+    }
     const printerName = input.printer_name ?? null;
     const statusFilter = input.status ?? null;
 
@@ -468,10 +590,33 @@ export const corePrinterRetryFailedAction = defineAction<
   },
   getEntityId: (input) => input.job_id ?? input.branch_id ?? 'print_retry',
   handler: (ctx, input) => {
-    const branchId = input.branch_id
-      ? resolveEffectiveBranchId(ctx.db, input.branch_id)
-      : null;
+    const scope = resolvePrinterActorScope(ctx);
+    if (input.branch_id) {
+      assertPrinterBranchAccess(scope, input.branch_id, 'print retry');
+    }
+    let branchId: string | null;
+    if (scope.isOwnerOrSystem) {
+      branchId = input.branch_id ? resolveEffectiveBranchId(ctx.db, input.branch_id) : null;
+    } else {
+      const effectiveTarget = input.branch_id ?? scope.lockedBranchId;
+      if (!effectiveTarget) {
+        throw new Error('CROSS_BRANCH_DENIED: branch scope is required to retry failed print jobs');
+      }
+      branchId = resolveEffectiveBranchId(ctx.db, effectiveTarget);
+      assertPrinterBranchAccess(scope, branchId, 'print retry');
+    }
     const jobId = input.job_id ?? null;
+    if (jobId) {
+      const jobBranch = resolveBranchForPrintJob(ctx.db, jobId);
+      if (jobBranch) {
+        assertPrinterBranchAccess(scope, jobBranch, 'print job');
+        if (branchId && jobBranch !== branchId) {
+          throw new Error(
+            `CROSS_BRANCH_DENIED: print job '${jobId}' belongs to branch '${jobBranch}', not '${branchId}'`,
+          );
+        }
+      }
+    }
     const printerName = input.printer_name ?? null;
 
     const matchingRows = ctx.db

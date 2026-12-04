@@ -1,9 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { defineAction, isActionVisibleForBranch } from '@nexcore/core';
 import {
+  DEFAULT_SUPABASE_SYNC_TABLE,
   computeCloudBranchStockMatrix,
   computeCloudOwnerBranchSummary,
   computeLocalOwnerBranchSummary,
+  resolveSupabaseEnvConfig,
   verifyBranchStockMatrixParity,
   verifyOwnerDashboardParity,
   type CloudBranchStockMatrix,
@@ -268,7 +270,7 @@ export const pulseOwnerSummaryAction = defineAction<
   },
 });
 
-export type PulseSyncMode = 'offline_only' | 'supabase_configured' | 'invalid_partial_config';
+export type PulseSyncMode = 'offline_only' | 'supabase_http' | 'invalid_partial_config';
 
 export interface PulseSyncStatusInput {
   branch_id?: string;
@@ -309,52 +311,46 @@ function readSanitizedSupabaseStatus(): {
   key_present: boolean;
   table_name: string;
 } {
-  const rawUrl = process.env['NEXCORE_SUPABASE_URL']?.trim() ?? '';
   const rawKey = process.env['NEXCORE_SUPABASE_KEY']?.trim() ?? '';
-  const tableName = process.env['NEXCORE_SUPABASE_TABLE']?.trim() || 'sync_events';
   const keyPresent = rawKey.length > 0;
+  const fallbackTable = process.env['NEXCORE_SUPABASE_TABLE']?.trim() || DEFAULT_SUPABASE_SYNC_TABLE;
 
-  if (!rawUrl && !rawKey) {
-    return {
-      mode: 'offline_only',
-      configured: false,
-      supabase_url_host: null,
-      key_present: false,
-      table_name: tableName,
-    };
-  }
-
-  let parsedHost: string | null = null;
-  let validUrl = false;
-  if (rawUrl) {
-    try {
-      const parsed = new URL(rawUrl);
-      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-        validUrl = true;
-        parsedHost = parsed.host;
-      }
-    } catch {
-      validUrl = false;
+  try {
+    const resolved = resolveSupabaseEnvConfig(process.env);
+    if (!resolved.configured) {
+      return {
+        mode: 'offline_only',
+        configured: false,
+        supabase_url_host: null,
+        key_present: false,
+        table_name: fallbackTable,
+      };
     }
-  }
-
-  if (validUrl && keyPresent) {
     return {
-      mode: 'supabase_configured',
+      mode: 'supabase_http',
       configured: true,
-      supabase_url_host: parsedHost,
+      supabase_url_host: resolved.host,
       key_present: true,
-      table_name: tableName,
+      table_name: resolved.tableName,
+    };
+  } catch {
+    let parsedHost: string | null = null;
+    const rawUrl = process.env['NEXCORE_SUPABASE_URL']?.trim() ?? '';
+    if (rawUrl) {
+      try {
+        parsedHost = new URL(rawUrl).host;
+      } catch {
+        parsedHost = null;
+      }
+    }
+    return {
+      mode: 'invalid_partial_config',
+      configured: false,
+      supabase_url_host: parsedHost,
+      key_present: keyPresent,
+      table_name: fallbackTable,
     };
   }
-
-  return {
-    mode: 'invalid_partial_config',
-    configured: false,
-    supabase_url_host: parsedHost,
-    key_present: keyPresent,
-    table_name: tableName,
-  };
 }
 
 function readSyncOutboxSummary(db: DatabaseSync): {
