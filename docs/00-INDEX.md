@@ -1,7 +1,7 @@
 # NexCore ERP — فهرس التوثيق الشامل (NexSolutions)
 
 > **المنصة:** **NexCore** — نظام تشغيل بيزنس محلي (**Offline-First · Agent-Native · Everything-is-a-Plugin**).  
-> **الأساس المختوم:** **`phase-0-accepted` → `phase-10-accepted`** (`NexCore Business OS`: **8 إضافات رسمية** شاملة `NexReports` + قدرات وتقارير `ERPNext Layer A` + `/pulse` للمالك فقط + `Verify & Restore` + جرد مستمر بـ `0 قرش فرق` + توثيق موحّد).  
+> **الأساس المختوم:** **`phase-0-accepted` → `phase-11-accepted`** (`NexCore Business OS` — جاهزية `V1.0` الكاملة: **8 إضافات رسمية** + فك الـ 5 مناطق و`UI Slots` الحية + ترخيص أوفلاين `Ed25519 + Machine ID` + شات `NexPilot` المدمج بـ `ACP`/`Ollama` + طباعة حرارية `TCP 9100`/`USB Spooler` + حزمة `Supabase` + `DESIGN.md` وبوابة الجودة).  
 > **البداية لأي محادثة AI أو للمؤسس:** [OWNER_VISION.md](../OWNER_VISION.md) ← [AGENTS.md](../AGENTS.md) ← [PROJECT_STATUS.md](../PROJECT_STATUS.md) ← [openspec/config.yaml](../openspec/config.yaml).
 
 ---
@@ -22,14 +22,15 @@
 | [دستور العمل والتطوير (`PROCESS.md`)](./architecture/PROCESS.md) | دورة **OpenSpec + Antigravity Swarm** متضمنة بوابتَي **`Clarify`** و**`Goldfish Pre-Code Review`** وقائمة الفحص الأمني ومصفوفة المستودعات المرجعية. |
 | [معمارية النواة وEverything-is-a-Plugin وNexPilot (`03-HARNESS-AND-PLUGIN-ARCHITECTURE.md`)](./architecture/03-HARNESS-AND-PLUGIN-ARCHITECTURE.md) | النواة المحمية vs محرك `NexCorePluginRuntime`، الـ 8 إضافات (بما فيها `NexReports`)، قفل `403 PLUGIN_DISABLED`، المقابس الخمسة (`Capability Seams`)، الأحداث (`Hooks`)، سجل الواجهة `ClientPluginRegistry`، والباقات المرنة. |
 | [دليل التشغيل والتركيب (`04-OPERATIONS-AND-DEPLOYMENT-GUIDE.md`)](./architecture/04-OPERATIONS-AND-DEPLOYMENT-GUIDE.md) | التشغيل الأوفلاين على Windows، الشبكة المحلية، الطابعة الحرارية، السحابة المعزولة `Supabase`، والنسخ الاحتياطي `AES-256-GCM` واسترجاعه الآمن. |
-| [خارطة التنفيذ (`05-EXECUTION-ROADMAP.md`)](./architecture/05-EXECUTION-ROADMAP.md) | المسار المرقّم `Phase 0 → Phase 12 (V1.0) → V2` (صفر إعادة شغل) المختوم حتى `phase-10-accepted` ← المتجه إلى `Phase 11` (جاهزية `V1.0` الكاملة) ثم `Phase 12` (`Electron .exe`). |
-| [مصفوفة المقارنة مع ERPNext وTwenty (`06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md`)](./architecture/06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md) | مقارنة Clean-Room مع `ERPNext` و`Twenty` و`SAP Fiori` وتغطية `Layer A` المختومة في `Phase 10` مقابل `Phase 11–12 (V1.0)` و`v2.6` (`Phase 13 / V2.1`). |
-| [سجل القرارات المعمارية (`adr/`)](./architecture/adr/ADR-021-nexreports-erpnext-layer-a-and-pulse.md) | `ADR-001` حتى `ADR-021` (القرارات المعمارية الموثقة والمختومة). |
+| [خارطة التنفيذ (`05-EXECUTION-ROADMAP.md`)](./architecture/05-EXECUTION-ROADMAP.md) | المسار المرقّم `Phase 0 → Phase 12 (V1.0) → V2` (صفر إعادة شغل) المختوم حتى `phase-11-accepted` ← المتجه إلى `Phase 12` (`Electron .exe`). |
+| [مصفوفة المقارنة مع ERPNext وTwenty (`06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md`)](./architecture/06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md) | مقارنة Clean-Room مع `ERPNext` و`Twenty` و`SAP Fiori` وتغطية `Layer A` المختومة في `Phase 10–11` مقابل `Phase 12 (Electron)` و`v2.6` (`Phase 13 / V2.1`). |
+| [دستور التصميم والواجهة (`DESIGN.md`)](./architecture/DESIGN.md) | نظام ألوان `Espresso-Fiori` وDark Mode WCAG 2.2 AA، ثبات الشريط الأيسر `52px`، ومعايير `Zero AI-Slop` للـ `AR/EN`. |
+| [سجل القرارات المعمارية (`adr/`)](./architecture/adr/ADR-022-v1-readiness-decoupling-licensing-chat-hardware.md) | `ADR-001` حتى `ADR-022` (القرارات المعمارية الموثقة والمختومة). |
 
 ---
 
 ## 3. أرشيف المراحل المختومة (`docs/history/`)
-> **سجل تاريخي ثابت للمراحل المختومة `phase-0-accepted` ← `phase-10-accepted` (من المرحلة 10 فصاعداً تعيش مواصفات التغييرات المؤرشفة داخل `openspec/changes/archive/`).**
-- **تقارير المراجع المستقل:** [phase-7-review.md](./history/reviews/phase-7-review.md) · [phase-8-review.md](./history/reviews/phase-8-review.md) · [phase-9-review.md](./history/reviews/phase-9-review.md) · [phase-10-review.md](./history/reviews/phase-10-review.md)
+> **سجل تاريخي ثابت للمراحل المختومة `phase-0-accepted` ← `phase-11-accepted` (من المرحلة 10 فصاعداً تعيش مواصفات التغييرات المؤرشفة داخل `openspec/changes/archive/`).**
+- **تقارير المراجع المستقل:** [phase-7-review.md](./history/reviews/phase-7-review.md) · [phase-8-review.md](./history/reviews/phase-8-review.md) · [phase-9-review.md](./history/reviews/phase-9-review.md) · [phase-10-review.md](./history/reviews/phase-10-review.md) · [phase-11-review.md](./history/reviews/phase-11-review.md)
 - **خطط المراحل التاريخية (`7–9`):** [phase-7-plan.md](./history/phases/phase-7-plan.md) · [phase-8-plan.md](./history/phases/phase-8-plan.md) · [phase-9-plan.md](./history/phases/phase-9-plan.md)
-- **الخرائط المعمارية الأوفلاين (`0–10`):** [phase-8.html](./history/diagrams/phase-8.html) · [phase-9.html](./history/diagrams/phase-9.html) · [phase-10.html](./history/diagrams/phase-10.html)
+- **الخرائط المعمارية الأوفلاين (`0–11`):** [phase-8.html](./history/diagrams/phase-8.html) · [phase-9.html](./history/diagrams/phase-9.html) · [phase-10.html](./history/diagrams/phase-10.html) · [phase-11.html](./history/diagrams/phase-11.html)

@@ -70,5 +70,5 @@
 - [x] `P11-T10`: Quality gate tooling (`pnpm scan:dead`, `pnpm weigh:dist`, `pnpm test:mutation`)
 - [x] `docs/architecture/adr/ADR-022-v1-readiness-decoupling-licensing-chat-hardware.md`
 - [x] `docs/history/diagrams/phase-11.mmd` & `docs/history/diagrams/phase-11.html` (zero CDN)
-- [ ] `acceptance/phase-11/run` + `docs/history/reviews/phase-11-review.md` + `phase-11-accepted` tag
-- [ ] Archive to `openspec/changes/archive/` & `pnpm docs:sync && pnpm docs:check`
+- [x] `acceptance/phase-11/run` + `docs/history/reviews/phase-11-review.md` + `phase-11-accepted` tag
+- [x] Archive to `openspec/changes/archive/` & `pnpm docs:sync && pnpm docs:check`

@@ -2,10 +2,10 @@ schema: spec-driven
 
 context: |
   Product: NexCore Business OS & ERP (Modular "Everything-is-a-Plugin", Offline-First, Agent-Native ERP by NexSolutions for the Egyptian market).
-  Verified Signed Baseline: phase-0-accepted through phase-10-accepted (+ 8 official Business OS plugins including NexReports, ERPNext Layer A, Owner-only /pulse PWA, and Safe Encrypted Backup Verify & Restore).
+  Verified Signed Baseline: phase-0-accepted through phase-11-accepted (+ 8 official Business OS plugins including NexReports, 5-zone plugin decoupling & live UI Slots, Offline Ed25519+Machine-ID licensing, embedded NexPilot RTL chat with ACP/Ollama & inline Owner PIN approval, dual-transport ESC/POS thermal printing TCP 9100/USB Spooler, env-only Supabase sync pack, DESIGN.md & quality/mutation gates).
   Tech stack: 100% TypeScript Monorepo, Node.js (>=22), built-in node:sqlite, React + Vite + Tailwind, Vitest, pnpm + Turborepo.
   Non-Negotiable Constraints:
-  - Protected Kernel: 61 SQLite tables, 16 Triggers, 35 GL accounts, 7 roles, 66 permissions (Appendix E of nexcore_master_plan_v2.5.md). Keep all 61 tables + 16 triggers immutable through V1.0 (Phase 11 & Phase 12). Future v2.6 expansions (Phase 13 / V2.1, post-launch) must be forward-only additive migrations without altering the 16 triggers or signed phase-0..10 tags.
+  - Protected Kernel: 61 SQLite tables, 16 Triggers, 35 GL accounts, 7 roles, 66 permissions (Appendix E of nexcore_master_plan_v2.5.md). Keep all 61 tables + 16 triggers immutable through V1.0 (Phase 12). Future v2.6 expansions (Phase 13 / V2.1, post-launch) must be forward-only additive migrations without altering the 16 triggers or signed phase-0..11 tags.
   - Perpetual Inventory (Stock-vs-GL Parity): Every stock value change (opening 1210/3010, recordWaste 5020/1210, reconcile 5030/1210, purchases, transfer shortages, POS sales/refunds) MUST post balanced integer-piaster GL entries atomically and block closed accounting periods.
   - Zero type/lint bypasses (`any`, `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, `vi.mock`, `jest.mock`).
   - Unbreakable Agent-Native / Everything-CLI Parity (`scripts/lint-agent-parity.mjs`) & Plugin Boundaries (`scripts/lint-plugin-boundaries.mjs`): every Web UI read/write capability MUST execute through registered `defineAction` endpoints loaded by CLI & MCP, and disabled plugins MUST fail with `403 PLUGIN_DISABLED` on Server and MCP.

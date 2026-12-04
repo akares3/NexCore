@@ -43,3 +43,7 @@ Define the shared UI design tokens, components, accessibility standards, density
 #### Scenario: Viewing dependent plugins in Plugin Manager
 - **WHEN** an Owner opens `/settings/plugins` while `nexcore.plugin.pos` is active and requires `nexcore.plugin.inventory`
 - **THEN** the Plugin Manager SHALL display the dependency relationship clearly and preserve the kernel guard preventing unsafe deactivation
+
+### Requirement: Living `DESIGN.md`, `Zero AI-Slop`, Full `AR/EN` Coverage & Quality Gates *(Signed — `phase-11-accepted` — `ADR-022`)*
+- `docs/architecture/DESIGN.md` SHALL serve as the canonical Espresso-Fiori visual design contract (colors, dark mode WCAG 2.2 AA, Cairo offline font, 52px fixed left rail invariant across `AR/EN`, concise 1–3 word button microcopy, and `Zero AI-Slop` anti-patterns).
+- Every screen including legacy modals (`ShiftsPage`, `OrdersPage`, `SettingsPage`, `PilotPage`, `/pulse`) SHALL support full offline `AR/EN` localization with zero external CDNs and zero runtime `innerHTML`/`dangerouslySetInnerHTML`, verified alongside `pnpm scan:dead`, `pnpm weigh:dist`, and `pnpm test:mutation`.

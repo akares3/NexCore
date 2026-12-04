@@ -1,7 +1,7 @@
 # ADR-022: Phase 11 — Complete V1.0 Platform Readiness (5-Zone Decoupling, Offline Ed25519 Licensing, Embedded `NexPilot` Chat, Dual-Transport Thermal Printing & `Supabase` Sync)
 
-- **Status:** Proposed (Ready for Independent Review)
-- **Date:** 2026-12-03
+- **Status:** Accepted & Signed (`phase-11-accepted` — commit `2559afa`, signed by `antigravity-reviewer`)
+- **Date:** 2026-12-04
 - **Scope:** `packages/core/src/**`, `packages/plugin-harness/src/**`, `packages/nexpilot/src/**`, `packages/sync-engine/src/**`, `packages/ui/src/**`, `apps/desktop/src/print-worker.ts`, `apps/web-shell/src/**`, `apps/web-shell/client/src/**`, `apps/owner-pwa/public/index.html`, `supabase/schema.sql`, `scripts/{scan-dead-code,weigh-dist,mutation-check}.mjs`, `docs/architecture/DESIGN.md`
 - **Related:** [OWNER_VISION.md](../../../OWNER_VISION.md) · [ADR-014](./ADR-014-desktop-electron-and-thermal-printer.md) · [ADR-020](./ADR-020-nexcore-business-os-plugin-manager-and-developer-gate.md) · [ADR-021](./ADR-021-nexreports-erpnext-layer-a-and-pulse.md) · [DESIGN.md](../DESIGN.md)
 

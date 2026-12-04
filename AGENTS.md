@@ -15,7 +15,7 @@ You are building **NexCore**, an Agent-Native, CLI-First, Offline-First Modular 
 ## 2. Non-Negotiable Architecture, Schema & Financial Rules
 - **100% TypeScript Monorepo & 61-Table DDL Fidelity:**
   - Implement and preserve all **61 tables**, **16 SQLite triggers**, and **all seed rows** (35 accounts, 7 roles, 66 permissions) strictly as written in **Appendix E** of `nexcore_master_plan_v2.5.md`.
-  - Future additive schema expansions (`v2.6+` in `Phase 13 / V2.1`, post-V1.0 launch) MUST use forward-only additive migrations without altering the 16 financial/stock triggers or signed tags `phase-0-accepted` through `phase-10-accepted` (keeping all 61 tables + 16 triggers immutable through V1.0 `Phase 11` and `Phase 12`).
+  - Future additive schema expansions (`v2.6+` in `Phase 13 / V2.1`, post-V1.0 launch) MUST use forward-only additive migrations without altering the 16 financial/stock triggers or signed tags `phase-0-accepted` through `phase-11-accepted` (keeping all 61 tables + 16 triggers immutable through V1.0 `Phase 12`).
 - **Perpetual Inventory (`Stock-vs-GL Parity`) & Closed-Period Protection:**
   - Every stock-value-changing operation (`inventory.stock.opening`, `recordWaste`, `reconcile`, purchases, transfers shortage, POS sales/refunds) MUST post balanced atomic double-entry GL lines in integer `piasters` and reject writes into closed accounting periods.
 - **Zero Linter / Type Bypass (`noInlineConfig: true`):**

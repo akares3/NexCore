@@ -3,10 +3,10 @@
   "project": "NexCore ERP",
   "company": "NexSolutions",
   "verified_baseline": {
-    "signed_phase": 10,
-    "signed_tag": "phase-10-accepted",
+    "signed_phase": 11,
+    "signed_tag": "phase-11-accepted",
     "signed_commit": "d8768ba",
-    "next_phase": 11
+    "next_phase": 12
   },
   "core_numbers": {
     "tables": 61,
@@ -14,7 +14,7 @@
     "gl_accounts": 35,
     "roles": 7,
     "permissions": 66,
-    "accepted_phases": "0..10"
+    "accepted_phases": "0..11"
   },
   "domains": [
     {
@@ -255,8 +255,8 @@
     { "id": 8, "title": "واجهة Espresso-Fiori الموحدة + NexCRM الخفيف (Twenty UI)", "status": "signed", "tag": "phase-8-accepted" },
     { "id": 9, "title": "NexCore Business OS (Launcher + متجر إضافات + Developer PIN) + NexPilot", "status": "signed", "tag": "phase-9-accepted" },
     { "id": 10, "title": "إضافة NexReports + قدرات وتقارير ERPNext Layer A + /pulse + Verify & Restore", "status": "signed", "tag": "phase-10-accepted" },
-    { "id": 11, "title": "جاهزية V1.0 الكاملة: فك ربط الإضافات + ترخيص Ed25519 + شات NexPilot (ACP+Ollama) + طابعة حرارية + Supabase + بوابة الجودة", "status": "next", "tag": "Next" },
-    { "id": 12, "title": "تغليف برنامج Windows دبل كليك (Electron .exe) — آخر مرحلة في V1.0", "status": "planned", "tag": "Planned" },
+    { "id": 11, "title": "جاهزية V1.0 الكاملة: فك ربط الإضافات + ترخيص Ed25519 + شات NexPilot (ACP+Ollama) + طابعة حرارية + Supabase + بوابة الجودة", "status": "signed", "tag": "Next" },
+    { "id": 12, "title": "تغليف برنامج Windows دبل كليك (Electron .exe) — آخر مرحلة في V1.0", "status": "next", "tag": "Planned" },
     { "id": 13, "title": "ما بعد الإطلاق (V2.1): توسعة v2.6 Layer B ثم الإضافات القطاعية (العهد/المقاولات/الموبيليا) والذكاء المحلي", "status": "planned", "tag": "Planned" }
   ]
 }
