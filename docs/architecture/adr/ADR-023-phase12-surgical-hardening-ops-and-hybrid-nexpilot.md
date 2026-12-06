@@ -1,6 +1,6 @@
 # ADR-023: Phase 12 — Surgical Field-Audit Hardening, Real Operations (`Print`/`Backup`/`Sync`/`License`) & Per-User Hybrid `NexPilot` (Zero DDL Changes)
 
-- **Status:** Proposed for `phase-12-accepted`
+- **Status:** Accepted & Signed (`phase-12-accepted` — `605bfdf`)
 - **Date:** 2026-12-06
 - **Scope:** `packages/core/src/**`, `modules/{accounting,inventory,pos}/src/**`, `packages/sync-engine/src/**`, `packages/plugin-harness/src/**`, `packages/nexpilot/src/**`, `packages/ui/src/i18n.ts`, `apps/web-shell/{src,client/src}/**`, `THIRD_PARTY_NOTICES.md`, `scripts/lint-agent-parity.mjs`
 - **Related:** [OWNER_VISION.md](../../../OWNER_VISION.md) · [ADR-014](./ADR-014-desktop-electron-and-thermal-printer.md) · [ADR-015](./ADR-015-nexpilot-agent-harness-mcp-and-skills.md) · [ADR-017](./ADR-017-erpnext-inspired-erp-core-expansion.md) · [ADR-022](./ADR-022-v1-readiness-decoupling-licensing-chat-hardware.md)

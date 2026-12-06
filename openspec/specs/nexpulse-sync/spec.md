@@ -22,3 +22,7 @@ When `nexcore.plugin.nexpulse` is enabled, the Web Shell server SHALL serve the 
 
 ### Requirement: Production Env-Only `Supabase` Pack *(Signed — `phase-11-accepted` — `ADR-022`)*
 - `packages/sync-engine` (`resolveSupabaseEnvConfig`, `SupabaseHttpSyncTransport`, `createConfiguredCloudSyncTransport`) SHALL read `NEXCORE_SUPABASE_URL` and `NEXCORE_SUPABASE_KEY` strictly from server environment variables: returning silent `offline_only` mode when both are unset, failing fast (`SUPABASE_CONFIG_INVALID`) on partial/invalid configuration without exposing secrets, never persisting keys in SQLite, redacting secrets from sync error reports, and providing `supabase/schema.sql` with `UNIQUE (idempotency_key)` and Row-Level Security (RLS). Web Shell exposes a read-only Cloud Sync Status slot (`nexpulse.cloud_sync.status`) and `/api/sync/*` status/push endpoints.
+
+### Requirement: Honest `OfflineOnlyCloudSyncTransport` & Separated Stock-vs-GL Parity *(Signed — `phase-12-accepted` — `ADR-023`)*
+- In `offline_only` mode (when Supabase env vars are unset), `createConfiguredCloudSyncTransport` SHALL return `OfflineOnlyCloudSyncTransport` keeping `sync_outbox` rows honestly `pending` (`local_only`) instead of marking them `synced`. When configured in server runtime, `syncEngine.start()` runs automatically on a non-immediate polling interval.
+- `pulse.owner.summary` SHALL reuse `@nexcore/inventory` `computeLowStockSummary()` & `computeStockVsGlParity()` and report `cloud_sync_parity` separately from `stock_gl_parity`.

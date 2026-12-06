@@ -29,5 +29,9 @@ Inspired strictly as clean-room UI ergonomics from `D:\Brave Downloads\Gits\twen
 - **WHEN** auditing `packages/ui` and `apps/web-shell/client/src/pages/CustomersPage.tsx`
 - **THEN** the UI SHALL NOT include multi-stage B2B sales pipelines, kanban opportunity boards, email IMAP sync, or lead-scoring workflows that slow retail/F&B operation; all code is 100% clean-room TypeScript
 
-### Requirement: Additive Loyalty Ledger & Coupons *(Planned — Phase 12 / v2.6)*
-- **`Phase 12` (`v2.6`):** Add forward-only additive tables for pricing rules, discount coupons, and point-redemption ledger entries.
+### Requirement: SQL-Scale Customer Search/Filter & Full Profile Edit (`tax_id`) *(Signed — `phase-12-accepted` — `ADR-023`)*
+- `crm.customer.list` SHALL apply search `query`, `segment` (and alias `filter`), and unified `branch_id` predicates in SQL before `LIMIT`/`OFFSET` (eliminating the silent 500-customer cap).
+- `crm.customer.update` and `PUT /api/customers/:id` SHALL allow authorized edits of customer details including optional `tax_id`, wired into `CustomersPage.tsx`.
+
+### Requirement: Additive Loyalty Ledger & Coupons *(Planned — Phase 13 / v2.6 Wave 13B)*
+- **`Phase 13` (`Wave 13B` / `v2.6`):** Add Twenty-CRM-inspired companies/individuals, notes/tasks, point-redemption ledger entries, and CSV/XLSX import alongside pricing rules and coupons (`Bucket B`).

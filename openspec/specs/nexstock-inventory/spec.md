@@ -36,3 +36,8 @@ A database initialized via `seedFreshCompanyDatabase` (`fresh` mode) SHALL retai
 ### Requirement: Recipes & Modifiers BOM Costing, Barcode Scan-Mode & Duplicate Guards *(Signed — `phase-10-accepted`)*
 - **`NexStock` Recipes & Modifiers (`CatalogPage`):** Exposes `inventory.recipe.list`, `inventory.modifier.list`, and `inventory.modifier.attachToItem` with live `milli-piaster` food-cost and gross-margin display.
 - **Barcode Scan-Mode & Duplicate Warnings (`StockPage`, `PurchasesPage`):** Supports continuous barcode scan-mode increments with local offline Web Audio beep in Stock Reconciliation, and enforces `inventory.duplicateGuard.check` warning on duplicate supplier invoice numbers/amounts and open matching in-transit branch transfers, alongside `accounting.ledgerPreview` before posting.
+
+### Requirement: Unified Low-Stock / Stock-vs-GL Parity & Role Cost Masking *(Signed — `phase-12-accepted` — `ADR-023`)*
+- `modules/inventory/src/stock-parity.ts` SHALL export `computeLowStockSummary()` and `computeStockVsGlParity()` shared across `NexStock`, `NexReports`, `NexPulse`, and `@nexcore/sync-engine`.
+- `inventory.stock.getBalances` and `inventory.stock.branchMatrix` SHALL mask `avg_cost_milli_piasters` (`null`) unless the effective human role is `owner`, `manager`, or `accountant` (`ctx.subjectUserId` enforced for `ai_agent`).
+- `inventory.stock.recordPurchase` SHALL validate `assertWarehouseBelongsToBranch` and emit canonical outbox payloads; `demo-seed.ts` SHALL seed stock 100% through `defineAction` (`Stock-vs-GL Variance = 0`).

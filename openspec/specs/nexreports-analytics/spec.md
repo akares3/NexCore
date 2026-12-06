@@ -31,3 +31,6 @@ Define the verified 8th official NexCore Business OS plugin (`nexcore.plugin.nex
 
 ### Requirement: Safe Dynamic Custom Report Builder (`NexPilot` + `Developer PIN` + `reports_dir` Containment) *(Signed — `phase-10-accepted`)*
 `NexReports` SHALL support permanent declarative JSON blueprints over whitelisted read-only datasets (`sales_items`, `orders_payments`, `gl_lines`, `stock_movements`, `purchases`, `expenses`, `shifts`, `customers`) with dynamic filters, grouping, aggregations, and sorting — zero raw SQL strings, strict `Developer PIN` enforcement on create/update/delete, strict `assertPathWithinAllowedRoots` containment on `CustomReportStore`, and explicit rejection (`403 REPORTS_DIR_OVERRIDE_FORBIDDEN`) of external `reports_dir` overrides over HTTP `/api/action` and MCP.
+
+### Requirement: Exact GL `acc_2020` VAT & Unified Stock Parity in Reports *(Signed — `phase-12-accepted` — `ADR-023`)*
+- `reports.builtin.posRegister` SHALL compute VAT directly from `journal_lines` (`vat_output_payable` / `acc_2020`) without row `LIMIT` truncation and surface `discount_piasters` & `service_charge_piasters`; `reports.builtin.grossProfit` SHALL clarify net product sales labeling; `reports.builtin.stockLedger` SHALL invoke `@nexcore/inventory` `computeStockVsGlParity()`.
