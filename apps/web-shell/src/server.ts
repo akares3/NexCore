@@ -10,17 +10,21 @@ import '@nexcore/inventory';
 import '@nexcore/pos';
 import {
   DailyBackupScheduler,
+  authenticateMcpToken,
   dispatchQueuedPrintJob,
   executeRegisteredAction,
   formatEscPosDocument,
+  handleMcpJsonRpcRequest,
   readBranchShiftControls,
   readSecurityAutoLockConfig,
   resolveBranchDeviceId,
   resolveEffectiveBranchId,
   resolveHardwarePrintConfig,
+  resolveProfileForPrintJob,
   restoreEncryptedBackup,
   revokeMcpTokensForSessionOrUser,
   verifyPinOrPassword,
+  type JsonRpcResponseObject,
   type PrintJobRow,
   type PrinterTestPrintOutput,
 } from '@nexcore/core';
@@ -461,7 +465,11 @@ function mapErrorToHttpStatus(message: string): number {
   ) {
     return 404;
   }
-  if (message.includes('TOO_MANY_ATTEMPTS') || message.includes('RATE_LIMIT')) {
+  if (
+    message.includes('TOO_MANY_ATTEMPTS') ||
+    message.includes('RATE_LIMIT') ||
+    message.includes('QUEUE_FULL')
+  ) {
     return 429;
   }
   if (message.includes('PAYLOAD_TOO_LARGE')) {
@@ -1303,6 +1311,71 @@ export async function startWebShellServer(
         return;
       }
 
+      if (method === 'POST' && pathname === '/mcp') {
+        const authHeader =
+          typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+        const providedBearer = authHeader.startsWith('Bearer ')
+          ? authHeader.slice('Bearer '.length)
+          : undefined;
+        const auth = authenticateMcpToken(providedBearer, '', db, {
+          isAuthSessionActive: (sid) => sessionStore.getSession(sid) !== null,
+        });
+        if (!auth.authorized) {
+          sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        for await (const chunk of req) {
+          const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer);
+          totalBytes += buf.length;
+          if (totalBytes > MAX_JSON_BODY_BYTES) {
+            sendJson(res, 413, {
+              jsonrpc: '2.0',
+              id: null,
+              error: { code: -32600, message: 'PAYLOAD_TOO_LARGE' },
+            });
+            return;
+          }
+          chunks.push(buf);
+        }
+        const rawBody = Buffer.concat(chunks).toString('utf8').trim();
+        let parsedRpc: unknown = {};
+        if (rawBody) {
+          try {
+            parsedRpc = JSON.parse(rawBody);
+          } catch (parseErr: unknown) {
+            const msg = parseErr instanceof Error ? parseErr.message : String(parseErr);
+            sendJson(res, 400, {
+              jsonrpc: '2.0',
+              id: null,
+              error: { code: -32700, message: `Parse error: ${msg}` },
+            });
+            return;
+          }
+        }
+        if (Array.isArray(parsedRpc)) {
+          const responses = parsedRpc
+            .map((item) => handleMcpJsonRpcRequest(item, { db, auth }))
+            .filter((r): r is JsonRpcResponseObject => r !== null);
+          if (responses.length === 0) {
+            res.writeHead(202);
+            res.end();
+            return;
+          }
+          sendJson(res, 200, responses);
+          return;
+        }
+        const rpcResponse = handleMcpJsonRpcRequest(parsedRpc, { db, auth });
+        if (rpcResponse === null) {
+          res.writeHead(202);
+          res.end();
+          return;
+        }
+        sendJson(res, 200, rpcResponse);
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/auth/users') {
         const branchId = reqUrl.searchParams.get('branch_id') ?? defaultBranchId;
         sendJson(res, 200, {
@@ -1445,6 +1518,20 @@ export async function startWebShellServer(
           userRow.pin_code_hash !== 'seeded_unprovisioned_pin_hash' &&
           verifyPinOrPassword('0000', userRow.pin_code_hash);
 
+        const priorSession = sessionStore.getSessionFromRequest(req);
+        if (priorSession) {
+          sessionStore.deleteSession(priorSession.sid);
+          try {
+            revokeMcpTokensForSessionOrUser(db, {
+              authSessionId: priorSession.sid,
+              subjectUserId: priorSession.userId,
+              reason: 'user_switch_login',
+            });
+          } catch {
+            // Non-blocking revocation
+          }
+        }
+
         const session = sessionStore.createSession({
           userId: userRow.id,
           roleCode: userRow.role_code,
@@ -1472,12 +1559,13 @@ export async function startWebShellServer(
       }
 
       if (method === 'POST' && pathname === '/api/auth/logout') {
-        const activeSid = sessionStore.getSessionFromRequest(req)?.sid;
+        const activeSession = sessionStore.getSessionFromRequest(req);
         sessionStore.deleteSessionFromRequest(req);
-        if (activeSid) {
+        if (activeSession) {
           try {
             revokeMcpTokensForSessionOrUser(db, {
-              authSessionId: activeSid,
+              authSessionId: activeSession.sid,
+              subjectUserId: activeSession.userId,
               reason: 'user_logout',
             });
           } catch {
@@ -1494,12 +1582,13 @@ export async function startWebShellServer(
       }
 
       if (method === 'POST' && pathname === '/api/auth/lock') {
-        const activeSid = sessionStore.getSessionFromRequest(req)?.sid;
+        const activeSession = sessionStore.getSessionFromRequest(req);
         sessionStore.deleteSessionFromRequest(req);
-        if (activeSid) {
+        if (activeSession) {
           try {
             revokeMcpTokensForSessionOrUser(db, {
-              authSessionId: activeSid,
+              authSessionId: activeSession.sid,
+              subjectUserId: activeSession.userId,
               reason: 'screen_auto_lock',
             });
           } catch {
@@ -1969,7 +2058,17 @@ export async function startWebShellServer(
                   ...(nexcoreHome ? { nexcore_home: nexcoreHome } : {}),
                   license_file_path: licenseProvider.getLicenseFilePath(),
                 }
-              : rawPayload;
+              : actionName === 'core.mcpToken.issue'
+                ? {
+                    ...rawPayload,
+                    auth_session_id: rawSession.sid,
+                    subject_user_id:
+                      typeof rawPayload['subject_user_id'] === 'string' &&
+                      rawPayload['subject_user_id'].trim().length > 0
+                        ? rawPayload['subject_user_id'].trim()
+                        : session.userId,
+                  }
+                : rawPayload;
 
         const targetResolution = collectTargetBranchesFromPayload(db, rawPayload);
         const nestedTargetAction =
@@ -3257,15 +3356,32 @@ export async function startWebShellServer(
           },
         ).data as PrinterTestPrintOutput;
 
+        const requestedProfile =
+          typeof body['profile'] === 'string' && body['profile'].trim()
+            ? body['profile'].trim()
+            : typeof body['station'] === 'string' && body['station'].trim()
+              ? body['station'].trim()
+              : undefined;
         let finalResult: PrinterTestPrintOutput = testRes;
-        if (testRes.status === 'queued') {
+        if (testRes.status === 'queued' && !testRes.preview_only) {
+          const hwConfig = printTransportProvider.getHardwareConfig(db, branchId);
+          const resolvedProfile = resolveProfileForPrintJob(
+            hwConfig,
+            {
+              document_type:
+                requestedProfile === 'kitchen' || requestedProfile === 'bar'
+                  ? 'prep_ticket'
+                  : 'receipt',
+              printer_name: requestedProfile ?? hwConfig.windows_printer_name,
+            },
+            requestedProfile,
+          );
+          const profilePrintConfig = { ...hwConfig, ...resolvedProfile };
           if (testRes.enqueued_in_db) {
             try {
               const runRes = await dispatchQueuedPrintJob(db, {
                 branchId,
-                transport: printTransportProvider.createTransport(
-                  printTransportProvider.getHardwareConfig(db, branchId),
-                ),
+                transport: printTransportProvider.createTransport(profilePrintConfig),
               });
               const updatedRow = db
                 .prepare('SELECT status, error FROM print_jobs WHERE id = ?')
@@ -3285,17 +3401,18 @@ export async function startWebShellServer(
               };
             }
           } else {
-            const hwConfig = printTransportProvider.getHardwareConfig(db, branchId);
-            const transport = printTransportProvider.createTransport(hwConfig);
+            const transport = printTransportProvider.createTransport(profilePrintConfig);
             const syntheticRow: PrintJobRow = {
               id: testRes.job_id,
               order_id: null,
               ticket_id: null,
               round_number: 1,
               printer_name:
-                hwConfig.transport_mode === 'windows_spooler'
-                  ? hwConfig.windows_printer_name
-                  : 'receipt_printer_1',
+                resolvedProfile.transport_mode === 'windows_spooler'
+                  ? resolvedProfile.windows_printer_name
+                  : requestedProfile
+                    ? `${requestedProfile}_printer`
+                    : 'receipt_printer_1',
               document_type: 'reprint',
               payload_json: JSON.stringify({ test: true, branch_id: branchId }),
               status: 'queued',
@@ -3313,7 +3430,7 @@ export async function startWebShellServer(
                 testRes.escpos_bytes_base64.length > 0
                   ? Buffer.from(testRes.escpos_bytes_base64, 'base64')
                   : formatEscPosDocument(syntheticRow, {
-                      paperWidth: hwConfig.paper_width,
+                      paperWidth: resolvedProfile.paper_width,
                       openCashDrawer: hwConfig.open_cash_drawer,
                     });
               await Promise.resolve(transport.send(syntheticRow, escPosBytes));

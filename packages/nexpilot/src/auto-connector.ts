@@ -39,6 +39,8 @@ export interface ConnectAgentInput {
   branchId: string;
   allBranches?: boolean;
   issuerUserId: string;
+  delegatedByOwnerUserId?: string;
+  authSessionId?: string;
   deviceId: string;
   ttlHours?: number;
   nexcoreDbPath?: string;
@@ -332,6 +334,19 @@ export class AgentAutoConnector {
   }
 
   public connectAgent(db: DatabaseSync, input: ConnectAgentInput): AgentConnectionRecord {
+    const hasDirectMcpManage = Boolean(
+      db
+        .prepare(
+          `SELECT 1
+           FROM users u
+           JOIN role_permissions rp ON rp.role_id = u.role_id
+           WHERE u.id = ? AND u.is_active = 1 AND rp.permission_code = 'core.mcp.manage'
+           LIMIT 1`,
+        )
+        .get(input.issuerUserId),
+    );
+    const useOwnerDelegationSystemActor = !hasDirectMcpManage && Boolean(input.delegatedByOwnerUserId);
+
     const existingConn = this.getConnection(db, input.agentId);
     if (existingConn) {
       // Cleanly revoke any prior token before issuing a fresh one
@@ -341,8 +356,8 @@ export class AgentAutoConnector {
           { token_id: existingConn.token_id, reason: 'nexpilot_reconnect_rotated' },
           {
             db,
-            actorType: 'user',
-            actorId: input.issuerUserId,
+            actorType: useOwnerDelegationSystemActor ? 'system' : 'user',
+            actorId: useOwnerDelegationSystemActor ? null : input.issuerUserId,
             deviceId: input.deviceId,
             idempotencyKey: `mcp_revoke_rot_${input.agentId}_${crypto.randomUUID()}`,
           },
@@ -358,18 +373,22 @@ export class AgentAutoConnector {
       {
         branch_id: input.branchId,
         ttl_hours: input.ttlHours ?? 24 * 30,
-        issued_by_user_id: input.issuerUserId,
+        issued_by_user_id: useOwnerDelegationSystemActor
+          ? (input.delegatedByOwnerUserId ?? input.issuerUserId)
+          : input.issuerUserId,
         subject_user_id: input.issuerUserId,
+        ...(input.authSessionId ? { auth_session_id: input.authSessionId } : {}),
         deployment_mode: deploymentMode,
         all_branches: Boolean(input.allBranches),
         label: `nexpilot:${input.agentId}`,
       },
       {
         db,
-        actorType: 'user',
-        actorId: input.issuerUserId,
+        actorType: useOwnerDelegationSystemActor ? 'system' : 'user',
+        actorId: useOwnerDelegationSystemActor ? null : input.issuerUserId,
         deviceId: input.deviceId,
         idempotencyKey: `mcp_issue_${input.agentId}_${crypto.randomUUID()}`,
+        reason: useOwnerDelegationSystemActor ? 'owner_delegated_cli_agent_connect' : undefined,
       },
     ).data as { token_id: string; token: string };
 

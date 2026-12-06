@@ -1565,7 +1565,7 @@ export function SettingsPage(props: {
               </div>
               <div>
                 <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-                  {tx('الاحتفاظ (يومي/أسبوعي/شهري)', 'Retain Daily')}
+                  {tx('الاحتفاظ اليومي', 'Retain Daily')}
                 </label>
                 <input
                   type="number"
@@ -1577,6 +1577,63 @@ export function SettingsPage(props: {
                     setBackupSchedule((prev) => ({
                       ...prev,
                       retain_daily: Number.parseInt(e.target.value || '7', 10),
+                    }))
+                  }
+                  className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  {tx('الاحتفاظ الأسبوعي', 'Retain Weekly')}
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="104"
+                  disabled={props.user.role_code !== 'owner'}
+                  value={backupSchedule.retain_weekly}
+                  onChange={(e) =>
+                    setBackupSchedule((prev) => ({
+                      ...prev,
+                      retain_weekly: Number.parseInt(e.target.value || '4', 10),
+                    }))
+                  }
+                  className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  {tx('الاحتفاظ الشهري', 'Retain Monthly')}
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="120"
+                  disabled={props.user.role_code !== 'owner'}
+                  value={backupSchedule.retain_monthly}
+                  onChange={(e) =>
+                    setBackupSchedule((prev) => ({
+                      ...prev,
+                      retain_monthly: Number.parseInt(e.target.value || '6', 10),
+                    }))
+                  }
+                  className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  {tx('مهلة التعويض (ساعة)', 'Catch-up Hours')}
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="168"
+                  disabled={props.user.role_code !== 'owner'}
+                  value={backupSchedule.catch_up_after_hours}
+                  onChange={(e) =>
+                    setBackupSchedule((prev) => ({
+                      ...prev,
+                      catch_up_after_hours: Number.parseInt(e.target.value || '24', 10),
                     }))
                   }
                   className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs tabular-nums"

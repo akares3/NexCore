@@ -101,6 +101,7 @@ function parseProfileInput(raw: unknown): PrinterEndpointProfile | undefined {
     throw new Error('printer profile must be an object');
   }
   const obj = raw as Record<string, unknown>;
+  const enabled = optionalBoolean(obj, 'enabled') ?? true;
   const transportMode = parseTransportMode(optionalString(obj, 'transport_mode')) ?? 'browser_preview';
   const paperWidth = parsePaperWidth(optionalString(obj, 'paper_width')) ?? '80mm';
   const tcpHost = optionalString(obj, 'tcp_host') ?? '127.0.0.1';
@@ -108,6 +109,7 @@ function parseProfileInput(raw: unknown): PrinterEndpointProfile | undefined {
   const winName = optionalString(obj, 'windows_printer_name') ?? 'POS-80';
   const codepage = parseArabicCodepage(optionalString(obj, 'arabic_codepage'));
   return {
+    enabled,
     transport_mode: transportMode,
     paper_width: paperWidth,
     tcp_host: tcpHost,
@@ -297,15 +299,23 @@ export const corePrinterSaveHardwareConfigAction = defineAction<
   entityType: 'settings',
   validate: (raw) => {
     const obj = asRecord(raw, 'core.printer.saveHardwareConfig');
-    const rawProfiles =
+    const rawProfilesSource =
       obj['profiles'] && typeof obj['profiles'] === 'object' && !Array.isArray(obj['profiles'])
         ? (obj['profiles'] as Record<string, unknown>)
-        : undefined;
-    const profiles = rawProfiles
+        : obj['station_profiles'] &&
+            typeof obj['station_profiles'] === 'object' &&
+            !Array.isArray(obj['station_profiles'])
+          ? (obj['station_profiles'] as Record<string, unknown>)
+          : undefined;
+    const profiles = rawProfilesSource
       ? {
-          ...(rawProfiles['receipt'] ? { receipt: parseProfileInput(rawProfiles['receipt']) } : {}),
-          ...(rawProfiles['kitchen'] ? { kitchen: parseProfileInput(rawProfiles['kitchen']) } : {}),
-          ...(rawProfiles['bar'] ? { bar: parseProfileInput(rawProfiles['bar']) } : {}),
+          ...(rawProfilesSource['receipt']
+            ? { receipt: parseProfileInput(rawProfilesSource['receipt']) }
+            : {}),
+          ...(rawProfilesSource['kitchen']
+            ? { kitchen: parseProfileInput(rawProfilesSource['kitchen']) }
+            : {}),
+          ...(rawProfilesSource['bar'] ? { bar: parseProfileInput(rawProfilesSource['bar']) } : {}),
         }
       : undefined;
     return {
@@ -384,7 +394,7 @@ export const corePrinterTestPrintAction = defineAction<
   entityType: 'print_jobs',
   validate: (raw) => {
     const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'core.printer.testPrint');
-    const profileRaw = optionalString(obj, 'profile');
+    const profileRaw = optionalString(obj, 'profile') ?? optionalString(obj, 'station');
     const profile =
       profileRaw === 'receipt' || profileRaw === 'kitchen' || profileRaw === 'bar'
         ? profileRaw
@@ -407,9 +417,10 @@ export const corePrinterTestPrintAction = defineAction<
     const branchId = resolveEffectiveBranchId(ctx.db, requested);
     assertPrinterBranchAccess(scope, branchId, 'test print');
     const config = resolveHardwarePrintConfig(ctx.db, branchId);
+    const candidateStationProfile = input.profile ? config.profiles?.[input.profile] : undefined;
     const activeProfile =
-      input.profile && config.profiles?.[input.profile]
-        ? config.profiles[input.profile]!
+      candidateStationProfile && candidateStationProfile.enabled !== false
+        ? candidateStationProfile
         : {
             transport_mode: config.transport_mode,
             paper_width: config.paper_width,

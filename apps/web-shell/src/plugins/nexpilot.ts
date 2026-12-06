@@ -173,11 +173,18 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
         }
 
         if (method === 'GET' && pathname === '/api/nexpilot/memory') {
-          const branchId = reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+          const branchId = reqCtx.resolveEffectiveBranchId(
+            db,
+            reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          );
+          reqCtx.assertBranchAccess(session, branchId);
           const targetUserId = reqUrl.searchParams.get('user_id')?.trim();
           const mem = executeRegisteredAction(
             'nexpilot.memory.get',
-            targetUserId ? { user_id: targetUserId } : {},
+            {
+              ...(targetUserId ? { user_id: targetUserId } : {}),
+              branch_id: branchId,
+            },
             {
               db,
               actorType: 'user',
@@ -193,10 +200,16 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
 
         if (method === 'POST' && pathname === '/api/nexpilot/memory') {
           const body = await reqCtx.readJsonBody(req);
-          const branchId = reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+          const branchId = reqCtx.resolveEffectiveBranchId(
+            db,
+            typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+              ? body['branch_id'].trim()
+              : session.branchId ?? defaultBranchId,
+          );
+          reqCtx.assertBranchAccess(session, branchId);
           const mem = executeRegisteredAction(
             'nexpilot.memory.save',
-            body,
+            { ...body, branch_id: branchId },
             {
               db,
               actorType: 'user',
@@ -395,6 +408,16 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
             }
           }
 
+          const chatOrchestrator = reqCtx.getChatOrchestrator();
+          if (!chatOrchestrator.canAcceptTurn()) {
+            reqCtx.sendJson(res, 429, {
+              ok: false,
+              code: 'QUEUE_FULL',
+              error: 'QUEUE_FULL: طابور المساعد ممتلئ حالياً (5 طلبات منتظرة)، حاول بعد لحظات',
+            });
+            return;
+          }
+
           res.writeHead(200, {
             'Content-Type': 'text/event-stream; charset=utf-8',
             'Cache-Control': 'no-cache, no-transform',
@@ -416,7 +439,6 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
           req.on('close', onReqClose);
 
           try {
-            const chatOrchestrator = reqCtx.getChatOrchestrator();
             const turnResult = await chatOrchestrator.runChatTurn({
               db,
               branchId,
@@ -689,6 +711,10 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
             branchId,
             allBranches,
             issuerUserId: session.userId,
+            ...(userPolicy.role_code !== 'owner' && userPolicy.allow_cli_agent
+              ? { delegatedByOwnerUserId: userPolicy.updated_by ?? 'user_owner_default' }
+              : {}),
+            authSessionId: session.sid,
             deviceId,
             deploymentMode: body['deployment_mode'] === 'terminal' ? 'terminal' : 'hub',
             hubBaseUrl:
@@ -832,6 +858,15 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
 
         if (method === 'POST' && pathname === '/api/proposals/create') {
           reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          const userPolicy = resolveUserNexPilotPolicy(db, session.userId);
+          if (userPolicy.role_code !== 'owner' && userPolicy.access_level !== 'read_and_propose') {
+            reqCtx.sendJson(res, 403, {
+              ok: false,
+              code: 'NEXPILOT_PROPOSAL_ACCESS_DENIED',
+              error: 'RBAC_DENIED: NEXPILOT_PROPOSAL_ACCESS_DENIED — صلاحية هذا المستخدم مضبوطة على قراءة فقط',
+            });
+            return;
+          }
           const body = await reqCtx.readJsonBody(req);
           const branchId = reqCtx.resolveEffectiveBranchId(
             db,

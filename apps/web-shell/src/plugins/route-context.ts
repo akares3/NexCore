@@ -33,6 +33,7 @@ import type {
 import type { InMemorySessionStore } from '../session-store.js';
 
 export interface WebShellSessionInfo {
+  sid?: string;
   userId: string;
   roleCode: string;
   branchId: string | null;

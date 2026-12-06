@@ -399,7 +399,7 @@ export function PilotPage(props: {
     void loadQuickPrompts();
     void fetchPilotPolicyApi()
       .then((res) => {
-        setCurrentUserPolicy(res.current_user_policy);
+        setCurrentUserPolicy(res.caller_policy);
         setPolicyUsers(res.users);
       })
       .catch(() => {});
@@ -411,12 +411,12 @@ export function PilotPage(props: {
         if (cfg.model) setApiModel(cfg.model);
       })
       .catch(() => {});
-    void fetchPilotMemoryApi()
+    void fetchPilotMemoryApi(branchId)
       .then((mem) => {
-        setMemoryContent(mem.content ?? '');
+        setMemoryContent(mem.notes ?? '');
       })
       .catch(() => {});
-  }, [loadSessions, loadQuickPrompts]);
+  }, [branchId, loadSessions, loadQuickPrompts]);
 
   useEffect(() => {
     void loadModels(engineId);
@@ -1557,6 +1557,41 @@ export function PilotPage(props: {
                             />
                             <span>{tx('مفتاح API مباشر', 'Direct API')}</span>
                           </label>
+                          <select
+                            aria-label={tx('مستوى الصلاحية', 'Access Level')}
+                            value={u.access_level}
+                            disabled={policyBusyUserId === u.user_id}
+                            onChange={(e) => {
+                              const nextLevel = e.target.value as 'read_only' | 'read_and_propose';
+                              setPolicyBusyUserId(u.user_id);
+                              void setPilotUserAccessApi({
+                                user_id: u.user_id,
+                                access_level: nextLevel,
+                              })
+                                .then((updated) => {
+                                  setPolicyUsers((prev) =>
+                                    prev.map((row) => (row.user_id === u.user_id ? updated : row)),
+                                  );
+                                  props.notify('success', tx('تم تحديث الصلاحية', 'Updated'));
+                                })
+                                .catch((err: unknown) => {
+                                  props.notify(
+                                    'error',
+                                    translateError(
+                                      err instanceof Error ? err.message : String(err),
+                                      lang,
+                                    ),
+                                  );
+                                })
+                                .finally(() => setPolicyBusyUserId(null));
+                            }}
+                            className="h-7 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 text-[11px] font-semibold"
+                          >
+                            <option value="read_only">{tx('قراءة فقط', 'Read Only')}</option>
+                            <option value="read_and_propose">
+                              {tx('قراءة واقتراح', 'Read & Propose')}
+                            </option>
+                          </select>
                         </div>
                       </div>
                     ))}
@@ -1675,9 +1710,9 @@ export function PilotPage(props: {
                 loading={memoryBusy}
                 onClick={() => {
                   setMemoryBusy(true);
-                  void savePilotMemoryApi({ content: memoryContent })
+                  void savePilotMemoryApi({ notes: memoryContent, branch_id: branchId })
                     .then((mem) => {
-                      setMemoryContent(mem.content);
+                      setMemoryContent(mem.notes);
                       props.notify('success', tx('تم حفظ الذاكرة الشخصية', 'Memory saved'));
                     })
                     .catch((err: unknown) => {

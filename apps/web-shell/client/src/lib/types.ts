@@ -342,7 +342,11 @@ export interface PrintHardwareConfigDto {
   open_cash_drawer: boolean;
   auto_print_receipt: boolean;
   auto_print_prep_ticket: boolean;
-  station_profiles?: Record<string, PrintStationProfileDto>;
+  profiles?: {
+    receipt?: PrintStationProfileDto;
+    kitchen?: PrintStationProfileDto;
+    bar?: PrintStationProfileDto;
+  };
 }
 
 export interface SecurityAutoLockConfigDto {
@@ -390,6 +394,7 @@ export interface UserNexPilotPolicyDto {
   role_code: string;
   allow_cli_agent: boolean;
   allow_direct_api: boolean;
+  access_level: 'read_only' | 'read_and_propose';
   is_owner_default: boolean;
   updated_at: string | null;
   updated_by: string | null;
@@ -406,7 +411,7 @@ export interface DirectApiMaskedConfigDto {
 
 export interface PilotUserMemoryDto {
   user_id: string;
-  content: string;
+  notes: string;
   updated_at: string | null;
 }
 

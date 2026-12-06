@@ -87,6 +87,7 @@ describe('Phase 9 / WP 9.5: Web Shell Pilot APIs, Creator + GL Posting & UI Rout
         user_id: 'user_manager_1',
         allow_cli_agent: true,
         allow_direct_api: true,
+        access_level: 'read_and_propose',
       },
       {
         db,

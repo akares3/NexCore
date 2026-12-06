@@ -9,12 +9,15 @@ import {
   type ActionTransactionContext,
 } from '@nexcore/core';
 
+export type NexPilotAccessLevel = 'read_only' | 'read_and_propose';
+
 export interface UserNexPilotPolicy {
   user_id: string;
   user_name?: string;
   role_code: string;
   allow_cli_agent: boolean;
   allow_direct_api: boolean;
+  access_level: NexPilotAccessLevel;
   is_owner_default: boolean;
   updated_at: string | null;
   updated_by: string | null;
@@ -270,6 +273,7 @@ export function resolveUserNexPilotPolicy(
       role_code: userRow.role_code,
       allow_cli_agent: isOwner,
       allow_direct_api: isOwner,
+      access_level: isOwner ? 'read_and_propose' : 'read_only',
       is_owner_default: isOwner,
       updated_at: null,
       updated_by: null,
@@ -279,8 +283,14 @@ export function resolveUserNexPilotPolicy(
   const parsed = JSON.parse(row.value_json) as {
     allow_cli_agent?: boolean;
     allow_direct_api?: boolean;
+    access_level?: string;
     updated_by?: string | null;
   };
+  const accessLevel: NexPilotAccessLevel = isOwner
+    ? 'read_and_propose'
+    : parsed.access_level === 'read_and_propose'
+      ? 'read_and_propose'
+      : 'read_only';
   return {
     user_id: userRow.id,
     user_name: userRow.name,
@@ -289,6 +299,7 @@ export function resolveUserNexPilotPolicy(
     allow_direct_api: isOwner
       ? parsed.allow_direct_api !== false
       : parsed.allow_direct_api === true,
+    access_level: accessLevel,
     is_owner_default: isOwner,
     updated_at: row.updated_at,
     updated_by: parsed.updated_by ?? null,
@@ -400,6 +411,7 @@ export interface NexPilotPolicySetUserAccessInput {
   user_id: string;
   allow_cli_agent?: boolean;
   allow_direct_api?: boolean;
+  access_level?: NexPilotAccessLevel;
 }
 
 export const nexpilotPolicySetUserAccessAction = defineAction<
@@ -410,7 +422,7 @@ export const nexpilotPolicySetUserAccessAction = defineAction<
   module: 'pilot',
   permissionCode: 'core.rbac.override',
   description:
-    'Owner-only toggle to enable or disable local CLI Agent access and/or Direct HTTP API access for a specific user.',
+    'Owner-only toggle to enable or disable local CLI Agent access, Direct HTTP API access, and proposal access level for a specific user.',
   supportsIdempotency: true,
   supportsDryRun: true,
   isWrite: true,
@@ -421,6 +433,11 @@ export const nexpilotPolicySetUserAccessAction = defineAction<
       user_id: { type: 'string', description: 'Target user ID to configure.' },
       allow_cli_agent: { type: 'boolean', description: 'Allow connecting a local CLI agent via Hub MCP.' },
       allow_direct_api: { type: 'boolean', description: 'Allow using Owner configured Direct HTTP API key.' },
+      access_level: {
+        type: 'string',
+        enum: ['read_only', 'read_and_propose'],
+        description: 'NexPilot action capability for this user (read_only vs read_and_propose).',
+      },
     },
     required: ['user_id'],
     additionalProperties: false,
@@ -430,16 +447,27 @@ export const nexpilotPolicySetUserAccessAction = defineAction<
     const userId = requireStr(obj, 'user_id', 'nexpilot.policy.setUserAccess');
     const allowCli = obj['allow_cli_agent'];
     const allowDirect = obj['allow_direct_api'];
+    const rawAccessLevel = obj['access_level'];
     if (allowCli !== undefined && typeof allowCli !== 'boolean') {
       throw new Error('nexpilot.policy.setUserAccess.allow_cli_agent must be a boolean');
     }
     if (allowDirect !== undefined && typeof allowDirect !== 'boolean') {
       throw new Error('nexpilot.policy.setUserAccess.allow_direct_api must be a boolean');
     }
+    if (
+      rawAccessLevel !== undefined &&
+      rawAccessLevel !== 'read_only' &&
+      rawAccessLevel !== 'read_and_propose'
+    ) {
+      throw new Error(
+        "nexpilot.policy.setUserAccess.access_level must be 'read_only' or 'read_and_propose'",
+      );
+    }
     return {
       user_id: userId,
       allow_cli_agent: allowCli,
       allow_direct_api: allowDirect,
+      access_level: rawAccessLevel,
     };
   },
   getEntityId: (input) => input.user_id,
@@ -448,6 +476,10 @@ export const nexpilotPolicySetUserAccessAction = defineAction<
     const current = resolveUserNexPilotPolicy(ctx.db, input.user_id);
     const nextCli = input.allow_cli_agent ?? current.allow_cli_agent;
     const nextDirect = input.allow_direct_api ?? current.allow_direct_api;
+    const nextAccessLevel: NexPilotAccessLevel =
+      current.role_code === 'owner'
+        ? 'read_and_propose'
+        : (input.access_level ?? current.access_level);
     const nowIso = new Date().toISOString();
 
     if (!ctx.dryRun) {
@@ -465,6 +497,7 @@ export const nexpilotPolicySetUserAccessAction = defineAction<
             user_id: input.user_id,
             allow_cli_agent: nextCli,
             allow_direct_api: nextDirect,
+            access_level: nextAccessLevel,
             updated_by: ownerId,
           }),
           nowIso,
@@ -482,6 +515,7 @@ export const nexpilotPolicySetUserAccessAction = defineAction<
       ...current,
       allow_cli_agent: nextCli,
       allow_direct_api: nextDirect,
+      access_level: nextAccessLevel,
       updated_at: nowIso,
       updated_by: ownerId,
     };

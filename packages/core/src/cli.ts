@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { applySchemaAndSeeds, openDatabase, verifyBootGuard } from '@nexcore/database';
 import { executeRegisteredAction, listRegisteredActions } from './define-action.js';
-import { startMcpServer, startMcpStdioServer } from './mcp-server.js';
+import { startMcpHttpBridge, startMcpServer, startMcpStdioServer } from './mcp-server.js';
 import './actions/system-ping.js';
 import './actions/core-actions.js';
 import './actions/print-actions.js';
@@ -102,10 +102,47 @@ async function loadInstalledModules(): Promise<void> {
   }
 }
 
+async function runMcpHttpBridge(flags: Record<string, string | boolean>): Promise<number> {
+  const rawUrl =
+    typeof flags['url'] === 'string' ? flags['url'].trim() : (process.env['NEXCORE_HUB_URL']?.trim() ?? '');
+  const token =
+    typeof flags['token'] === 'string'
+      ? flags['token'].trim()
+      : (process.env['NEXCORE_MCP_TOKEN']?.trim() ?? '');
+
+  if (!rawUrl) {
+    console.error('Missing --url or NEXCORE_HUB_URL for mcp http-bridge');
+    return 1;
+  }
+  if (!token) {
+    console.error('Missing --token or NEXCORE_MCP_TOKEN for mcp http-bridge');
+    return 1;
+  }
+
+  try {
+    new URL(rawUrl);
+  } catch {
+    console.error(`Invalid Hub MCP URL: ${rawUrl}`);
+    return 1;
+  }
+
+  await startMcpHttpBridge({
+    url: rawUrl,
+    token,
+    watchParentPid: true,
+  });
+  return 0;
+}
+
 export async function runCli(argv: string[]): Promise<number> {
-  await loadInstalledModules();
   const { positional, flags } = parseCliArgs(argv);
   const command = positional[0];
+
+  if (command === 'mcp' && positional[1] === 'http-bridge') {
+    return runMcpHttpBridge(flags);
+  }
+
+  await loadInstalledModules();
 
   if (command === 'mcp' && positional[1] === 'serve') {
     const host = typeof flags['host'] === 'string' ? flags['host'] : '127.0.0.1';

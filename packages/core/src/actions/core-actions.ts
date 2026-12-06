@@ -1113,6 +1113,7 @@ export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpToken
       all_branches: { type: 'boolean' },
       label: { type: 'string' },
       subject_user_id: { type: 'string' },
+      auth_session_id: { type: 'string' },
       deployment_mode: { type: 'string', enum: ['hub', 'terminal'] },
     },
     required: ['branch_id', 'ttl_hours'],

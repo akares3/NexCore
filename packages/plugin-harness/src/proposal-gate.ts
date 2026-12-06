@@ -8,6 +8,7 @@ import {
   resolveBranchDeviceId,
 } from '@nexcore/core';
 import type { DryRunProposalRecord, DryRunProposalStatus } from './types.js';
+import { resolveUserNexPilotPolicy } from './nexpilot-policy.js';
 
 export interface CreateDryRunProposalInput {
   branchId: string;
@@ -189,6 +190,21 @@ export const nexpilotProposalCreateAction = defineAction<
         .get(ctx.actorId) as { role_code: string } | undefined;
       callerRole = row?.role_code ?? 'unknown';
     }
+    const proposalSubjectId = ctx.subjectUserId ?? (ctx.actorType === 'user' ? ctx.actorId : null);
+    if (proposalSubjectId) {
+      try {
+        const policy = resolveUserNexPilotPolicy(ctx.db, proposalSubjectId);
+        if (policy.role_code !== 'owner' && policy.access_level !== 'read_and_propose') {
+          throw new Error(
+            `RBAC_DENIED: NEXPILOT_PROPOSAL_ACCESS_DENIED — user '${proposalSubjectId}' is restricted to read_only NexPilot access`,
+          );
+        }
+      } catch (err: unknown) {
+        if (err instanceof Error && err.message.includes('NEXPILOT_PROPOSAL_ACCESS_DENIED')) {
+          throw err;
+        }
+      }
+    }
     assertProposalActionAllowed(ctx.db, targetAction, callerRole, 'propose');
     if (input.record.dry_run_preview === undefined) {
       throw new Error('DRY_RUN_REQUIRED: proposal record must contain dry_run_preview');
@@ -309,6 +325,20 @@ export function createDryRunProposal(
       )
       .get(input.actorId) as { role_code: string } | undefined;
     callerRole = row?.role_code ?? 'unknown';
+  }
+  if (input.actorId) {
+    try {
+      const policy = resolveUserNexPilotPolicy(db, input.actorId);
+      if (policy.role_code !== 'owner' && policy.access_level !== 'read_and_propose') {
+        throw new Error(
+          `RBAC_DENIED: NEXPILOT_PROPOSAL_ACCESS_DENIED — user '${input.actorId}' is restricted to read_only NexPilot access`,
+        );
+      }
+    } catch (err: unknown) {
+      if (err instanceof Error && err.message.includes('NEXPILOT_PROPOSAL_ACCESS_DENIED')) {
+        throw err;
+      }
+    }
   }
   assertProposalActionAllowed(db, input.actionName, callerRole, 'propose');
   const proposalId = `prop_${crypto.randomUUID()}`;

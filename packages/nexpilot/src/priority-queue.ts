@@ -1,7 +1,8 @@
-export type PriorityLevel = 'high' | 'normal';
+export type PriorityTier = 'P0' | 'P1' | 'P2' | 'P3';
+export type PriorityLevel = PriorityTier | 'high' | 'normal';
 
 interface QueuedTask<T> {
-  priority: PriorityLevel;
+  priority: PriorityTier;
   seq: number;
   run: () => Promise<T>;
   resolve: (value: T) => void;
@@ -10,27 +11,70 @@ interface QueuedTask<T> {
   abortHandler?: () => void;
 }
 
+function normalizePriorityTier(priority?: PriorityLevel): PriorityTier {
+  if (priority === 'P0' || priority === 'high') return 'P0';
+  if (priority === 'P1') return 'P1';
+  if (priority === 'P3') return 'P3';
+  return 'P2';
+}
+
 /**
- * Concurrency-bounded priority execution queue (`maxConcurrency = 5` by default)
- * ensuring Owner requests take precedence without starving background staff turns.
+ * Concurrency- & capacity-bounded priority execution queue (`maxConcurrency = 5`, `maxQueueSize = 5` by default)
+ * enforcing `P0 Owner > P1 Manager > P2 Staff > P3 Background` precedence and rejecting overflow with `QUEUE_FULL`.
  */
 export class NexPilotPriorityQueue {
   private readonly maxConcurrency: number;
+  private readonly maxQueueSize: number;
   private activeCount = 0;
   private seqCounter = 0;
-  private readonly highQueue: Array<QueuedTask<unknown>> = [];
-  private readonly normalQueue: Array<QueuedTask<unknown>> = [];
+  private readonly queues: Record<PriorityTier, Array<QueuedTask<unknown>>> = {
+    P0: [],
+    P1: [],
+    P2: [],
+    P3: [],
+  };
 
-  public constructor(maxConcurrency = 5) {
+  public constructor(maxConcurrency = 5, maxQueueSize = 5) {
     this.maxConcurrency = Math.max(1, Math.trunc(maxConcurrency));
+    this.maxQueueSize = Math.max(0, Math.trunc(maxQueueSize));
   }
 
-  public getStats(): { active: number; queued_high: number; queued_normal: number; max_concurrency: number } {
+  private totalQueued(): number {
+    return (
+      this.queues.P0.length +
+      this.queues.P1.length +
+      this.queues.P2.length +
+      this.queues.P3.length
+    );
+  }
+
+  public canAccept(): boolean {
+    return this.activeCount < this.maxConcurrency || this.totalQueued() < this.maxQueueSize;
+  }
+
+  public getStats(): {
+    active: number;
+    max_concurrency: number;
+    queued_total: number;
+    max_queue_size: number;
+    queued_p0: number;
+    queued_p1: number;
+    queued_p2: number;
+    queued_p3: number;
+    queued_high: number;
+    queued_normal: number;
+  } {
     return {
       active: this.activeCount,
-      queued_high: this.highQueue.length,
-      queued_normal: this.normalQueue.length,
       max_concurrency: this.maxConcurrency,
+      queued_total: this.totalQueued(),
+      max_queue_size: this.maxQueueSize,
+      queued_p0: this.queues.P0.length,
+      queued_p1: this.queues.P1.length,
+      queued_p2: this.queues.P2.length,
+      queued_p3: this.queues.P3.length,
+      queued_high: this.queues.P0.length + this.queues.P1.length,
+      queued_normal: this.queues.P2.length + this.queues.P3.length,
     };
   }
 
@@ -42,7 +86,15 @@ export class NexPilotPriorityQueue {
       return Promise.reject(new Error('ABORTED: request cancelled while waiting in NexPilot queue'));
     }
 
-    const priority: PriorityLevel = options?.priority === 'high' ? 'high' : 'normal';
+    if (this.activeCount >= this.maxConcurrency && this.totalQueued() >= this.maxQueueSize) {
+      return Promise.reject(
+        new Error(
+          `QUEUE_FULL: NexPilot priority queue is full (max ${this.maxQueueSize} waiting slots)`,
+        ),
+      );
+    }
+
+    const priority = normalizePriorityTier(options?.priority);
 
     return new Promise<T>((resolve, reject) => {
       const task: QueuedTask<T> = {
@@ -63,31 +115,33 @@ export class NexPilotPriorityQueue {
         options.signal.addEventListener('abort', onAbort, { once: true });
       }
 
-      if (priority === 'high') {
-        this.highQueue.push(task as QueuedTask<unknown>);
-      } else {
-        this.normalQueue.push(task as QueuedTask<unknown>);
-      }
-
+      this.queues[priority].push(task as QueuedTask<unknown>);
       this.pump();
     });
   }
 
   private removeTask(target: QueuedTask<unknown>): void {
-    const idxH = this.highQueue.indexOf(target);
-    if (idxH >= 0) {
-      this.highQueue.splice(idxH, 1);
-      return;
+    for (const tier of ['P0', 'P1', 'P2', 'P3'] as const) {
+      const idx = this.queues[tier].indexOf(target);
+      if (idx >= 0) {
+        this.queues[tier].splice(idx, 1);
+        return;
+      }
     }
-    const idxN = this.normalQueue.indexOf(target);
-    if (idxN >= 0) {
-      this.normalQueue.splice(idxN, 1);
-    }
+  }
+
+  private popNextTask(): QueuedTask<unknown> | undefined {
+    return (
+      this.queues.P0.shift() ??
+      this.queues.P1.shift() ??
+      this.queues.P2.shift() ??
+      this.queues.P3.shift()
+    );
   }
 
   private pump(): void {
     while (this.activeCount < this.maxConcurrency) {
-      const next = this.highQueue.shift() ?? this.normalQueue.shift();
+      const next = this.popNextTask();
       if (!next) {
         return;
       }

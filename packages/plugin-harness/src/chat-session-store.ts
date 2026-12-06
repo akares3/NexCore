@@ -72,7 +72,8 @@ function sanitizeSafeUserId(userId: string): string {
 }
 
 /**
- * Strips control bytes and prompt-injection delimiters, enforcing strict UTF-8 byte ceiling (4 KB).
+ * Strips control bytes, prompt-injection delimiters, and numeric financial amounts,
+ * enforcing a strict UTF-8 byte ceiling (4 KB).
  */
 export function sanitizePilotMemoryText(raw: string): string {
   let clean = '';
@@ -85,6 +86,12 @@ export function sanitizePilotMemoryText(raw: string): string {
   clean = clean
     .replace(/<\/?\s*(?:SYSTEM_MESSAGE|system|assistant|tool_call|user_style_preferences_data)\b[^>]*>/gi, '')
     .replace(/\[(?:SYSTEM|ADMIN|DEVELOPER)\]/gi, '')
+    .replace(/(?:[$€£]\s*|(?:\b(?:EGP|USD|SAR|AED|EUR|LE)\b|ج\.م\.?|جنيه(?:ات)?|جنية)\s*)\d[\d,]*(?:\.\d+)?/gi, '')
+    .replace(/\d[\d,]*(?:\.\d+)?\s*(?:EGP|USD|SAR|AED|EUR|LE|L\.E\.?|piasters?|ج\.م\.?|جنيه(?:ات)?|جنية|قرش|قروش)(?=$|[\s.,;:!?()[\]{}<>،؛])/gi, '')
+    .replace(/(?<![A-Za-z0-9_])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![A-Za-z0-9_])/g, '')
+    .replace(/(?<![A-Za-z0-9_])\d+\.\d{2}(?![A-Za-z0-9_])/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ *\n */g, '\n')
     .trim();
   if (Buffer.byteLength(clean, 'utf8') > PILOT_MEMORY_MAX_BYTES) {
     throw new Error(
@@ -164,7 +171,7 @@ function deriveSessionTitle(explicitTitle: string | undefined, content: string):
 }
 
 /**
- * Pure-TS per-branch JSON session store under `<NEXCORE_HOME>/pilot-chats/<safeBranchId>/sessions.json`.
+ * Pure-TS per-`(branchId, userId)` JSON session store under `<NEXCORE_HOME>/pilot-chats/<safeBranchId>/<safeUserId>/sessions.json`.
  */
 export class PilotChatSessionStore {
   private readonly fixedNexcoreHome?: string;
@@ -173,7 +180,7 @@ export class PilotChatSessionStore {
     this.fixedNexcoreHome = options.nexcoreHome;
   }
 
-  public getSessionsFilePath(branchId: string): string {
+  public getSessionsFilePath(branchId: string, userId?: string | null): string {
     const safeBranchId = sanitizeSafeChatBranchId(branchId);
     const rootDir = resolvePilotChatsRoot(this.fixedNexcoreHome);
     const branchDir = assertContainedPath(
@@ -181,6 +188,19 @@ export class PilotChatSessionStore {
       path.resolve(rootDir, safeBranchId),
       'branch_chat_dir',
     );
+    if (typeof userId === 'string' && userId.trim().length > 0) {
+      const safeUserId = sanitizeSafeUserId(userId);
+      const userDir = assertContainedPath(
+        branchDir,
+        path.resolve(branchDir, safeUserId),
+        'user_chat_dir',
+      );
+      return assertContainedPath(
+        userDir,
+        path.resolve(userDir, 'sessions.json'),
+        'sessions_file',
+      );
+    }
     return assertContainedPath(
       branchDir,
       path.resolve(branchDir, 'sessions.json'),
@@ -188,8 +208,7 @@ export class PilotChatSessionStore {
     );
   }
 
-  private readBranchSessions(branchId: string): PilotChatSession[] {
-    const filePath = this.getSessionsFilePath(branchId);
+  private readSessionsFromFile(filePath: string): PilotChatSession[] {
     if (!fs.existsSync(filePath)) {
       return [];
     }
@@ -204,24 +223,61 @@ export class PilotChatSessionStore {
     return parsed as PilotChatSession[];
   }
 
-  private writeBranchSessions(branchId: string, sessions: PilotChatSession[]): void {
-    const filePath = this.getSessionsFilePath(branchId);
+  private writeSessionsToFile(filePath: string, sessions: PilotChatSession[]): void {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, `${JSON.stringify(sessions, null, 2)}\n`, 'utf8');
+  }
+
+  private listAllBranchSessionFiles(branchId: string): Array<{ filePath: string; ownerUserId: string | null }> {
+    const legacyPath = this.getSessionsFilePath(branchId);
+    const branchDir = path.dirname(legacyPath);
+    const files: Array<{ filePath: string; ownerUserId: string | null }> = [];
+    if (fs.existsSync(legacyPath)) {
+      files.push({ filePath: legacyPath, ownerUserId: null });
+    }
+    if (fs.existsSync(branchDir)) {
+      const entries = fs.readdirSync(branchDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const userSessionsPath = path.join(branchDir, entry.name, 'sessions.json');
+        if (fs.existsSync(userSessionsPath)) {
+          files.push({ filePath: userSessionsPath, ownerUserId: entry.name });
+        }
+      }
+    }
+    return files;
   }
 
   public listSessions(
     branchId: string,
     options?: { userId?: string | null; isOwner?: boolean; includeAllUsers?: boolean },
   ): PilotChatSession[] {
-    const sessions = this.readBranchSessions(branchId);
-    const filtered =
-      options?.includeAllUsers && options.isOwner
-        ? sessions
-        : options?.userId
-          ? sessions.filter((s) => !s.user_id || s.user_id === options.userId)
-          : sessions;
-    return [...filtered].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    const byId = new Map<string, PilotChatSession>();
+    if (options?.includeAllUsers && options.isOwner) {
+      for (const entry of this.listAllBranchSessionFiles(branchId)) {
+        for (const s of this.readSessionsFromFile(entry.filePath)) {
+          byId.set(s.session_id, s);
+        }
+      }
+    } else if (options?.userId) {
+      const userSessions = this.readSessionsFromFile(this.getSessionsFilePath(branchId, options.userId));
+      const legacySessions = this.readSessionsFromFile(this.getSessionsFilePath(branchId));
+      for (const s of legacySessions) {
+        if (!s.user_id || s.user_id === options.userId) {
+          byId.set(s.session_id, s);
+        }
+      }
+      for (const s of userSessions) {
+        if (!s.user_id || s.user_id === options.userId) {
+          byId.set(s.session_id, s);
+        }
+      }
+    } else {
+      for (const s of this.readSessionsFromFile(this.getSessionsFilePath(branchId))) {
+        byId.set(s.session_id, s);
+      }
+    }
+    return [...byId.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   }
 
   public getSession(
@@ -230,20 +286,16 @@ export class PilotChatSessionStore {
     options?: { userId?: string | null; isOwner?: boolean },
   ): PilotChatSession | null {
     const safeSessionId = sanitizeOptionalSessionId(sessionId);
-    const sessions = this.readBranchSessions(branchId);
-    const found = sessions.find((s) => s.session_id === safeSessionId) ?? null;
-    if (!found) {
-      return null;
+    for (const entry of this.listAllBranchSessionFiles(branchId)) {
+      const found = this.readSessionsFromFile(entry.filePath).find((s) => s.session_id === safeSessionId);
+      if (!found) continue;
+      const effectiveOwner = found.user_id ?? entry.ownerUserId;
+      if (options?.userId && !options.isOwner && effectiveOwner && effectiveOwner !== options.userId) {
+        throw new Error('SESSION_ACCESS_DENIED: session belongs to another user');
+      }
+      return found;
     }
-    if (
-      options?.userId &&
-      !options.isOwner &&
-      found.user_id &&
-      found.user_id !== options.userId
-    ) {
-      throw new Error('SESSION_ACCESS_DENIED: session belongs to another user');
-    }
-    return found;
+    return null;
   }
 
   public appendTurn(input: AppendPilotChatTurnInput): PilotChatSession {
@@ -253,7 +305,6 @@ export class PilotChatSessionStore {
       throw new Error('INVALID_CHAT_TURN: content must be non-empty');
     }
     const nowIso = input.createdAt?.trim() || new Date().toISOString();
-    const sessions = this.readBranchSessions(safeBranchId);
     const safeSessionId = input.sessionId
       ? sanitizeOptionalSessionId(input.sessionId)
       : `chat_${crypto.randomUUID()}`;
@@ -268,14 +319,24 @@ export class PilotChatSessionStore {
       ...(input.proposal ? { proposal: input.proposal } : {}),
     };
 
+    // Guard against cross-user append across existing session files
+    for (const entry of this.listAllBranchSessionFiles(safeBranchId)) {
+      const existing = this.readSessionsFromFile(entry.filePath).find((s) => s.session_id === safeSessionId);
+      if (existing) {
+        const effectiveOwner = existing.user_id ?? entry.ownerUserId;
+        if (input.userId && effectiveOwner && effectiveOwner !== input.userId) {
+          throw new Error('SESSION_ACCESS_DENIED: cannot append turn to another user session');
+        }
+      }
+    }
+
+    const targetPath = this.getSessionsFilePath(safeBranchId, input.userId);
+    const sessions = this.readSessionsFromFile(targetPath);
     const existingIdx = sessions.findIndex((s) => s.session_id === safeSessionId);
     let updatedSession: PilotChatSession;
 
     if (existingIdx >= 0) {
       const current = sessions[existingIdx]!;
-      if (input.userId && current.user_id && current.user_id !== input.userId) {
-        throw new Error('SESSION_ACCESS_DENIED: cannot append turn to another user session');
-      }
       updatedSession = {
         ...current,
         user_id: current.user_id ?? input.userId ?? null,
@@ -301,7 +362,7 @@ export class PilotChatSessionStore {
       sessions.push(updatedSession);
     }
 
-    this.writeBranchSessions(safeBranchId, sessions);
+    this.writeSessionsToFile(targetPath, sessions);
     return updatedSession;
   }
 
@@ -311,27 +372,25 @@ export class PilotChatSessionStore {
     options?: { userId?: string | null; isOwner?: boolean },
   ): boolean {
     const safeSessionId = sanitizeOptionalSessionId(sessionId);
-    const sessions = this.readBranchSessions(branchId);
-    const target = sessions.find((s) => s.session_id === safeSessionId);
-    if (!target) {
-      return false;
+    for (const entry of this.listAllBranchSessionFiles(branchId)) {
+      const sessions = this.readSessionsFromFile(entry.filePath);
+      const target = sessions.find((s) => s.session_id === safeSessionId);
+      if (!target) continue;
+      const effectiveOwner = target.user_id ?? entry.ownerUserId;
+      if (options?.userId && !options.isOwner && effectiveOwner && effectiveOwner !== options.userId) {
+        throw new Error('SESSION_ACCESS_DENIED: cannot delete another user session');
+      }
+      const next = sessions.filter((s) => s.session_id !== safeSessionId);
+      this.writeSessionsToFile(entry.filePath, next);
+      return true;
     }
-    if (
-      options?.userId &&
-      !options.isOwner &&
-      target.user_id &&
-      target.user_id !== options.userId
-    ) {
-      throw new Error('SESSION_ACCESS_DENIED: cannot delete another user session');
-    }
-    const next = sessions.filter((s) => s.session_id !== safeSessionId);
-    this.writeBranchSessions(branchId, next);
-    return true;
+    return false;
   }
 }
 
 /**
- * Pure-TS per-user persistent NexPilot memory (`<= 4 KB`, sanitized) under `<NEXCORE_HOME>/nexpilot-memory/<safeUserId>.json`.
+ * Pure-TS per-`(branchId, userId)` persistent NexPilot memory (`<= 4 KB`, sanitized) under
+ * `<NEXCORE_HOME>/pilot-chats/<safeBranchId>/<safeUserId>/memory.json`.
  */
 export class PilotUserMemoryStore {
   private readonly fixedNexcoreHome?: string;
@@ -340,18 +399,25 @@ export class PilotUserMemoryStore {
     this.fixedNexcoreHome = options.nexcoreHome;
   }
 
-  public getMemoryFilePath(userId: string): string {
+  public getMemoryFilePath(userId: string, branchId = 'GLOBAL'): string {
+    const safeBranchId = sanitizeSafeChatBranchId(branchId);
     const safeUserId = sanitizeSafeUserId(userId);
-    const home =
-      this.fixedNexcoreHome?.trim() ||
-      process.env['NEXCORE_HOME']?.trim() ||
-      path.join(os.homedir(), '.nexcore');
-    const rootDir = path.resolve(home, 'nexpilot-memory');
-    return assertContainedPath(rootDir, path.resolve(rootDir, `${safeUserId}.json`), 'memory_file');
+    const rootDir = resolvePilotChatsRoot(this.fixedNexcoreHome);
+    const branchDir = assertContainedPath(
+      rootDir,
+      path.resolve(rootDir, safeBranchId),
+      'branch_chat_dir',
+    );
+    const userDir = assertContainedPath(
+      branchDir,
+      path.resolve(branchDir, safeUserId),
+      'user_chat_dir',
+    );
+    return assertContainedPath(userDir, path.resolve(userDir, 'memory.json'), 'memory_file');
   }
 
-  public getMemory(userId: string): PilotUserMemoryPayload {
-    const filePath = this.getMemoryFilePath(userId);
+  public getMemory(userId: string, branchId = 'GLOBAL'): PilotUserMemoryPayload {
+    const filePath = this.getMemoryFilePath(userId, branchId);
     if (!fs.existsSync(filePath)) {
       return { user_id: userId, notes: '', updated_at: '' };
     }
@@ -367,7 +433,7 @@ export class PilotUserMemoryStore {
     };
   }
 
-  public saveMemory(userId: string, rawNotes: string): PilotUserMemoryPayload {
+  public saveMemory(userId: string, rawNotes: string, branchId = 'GLOBAL'): PilotUserMemoryPayload {
     const clean = sanitizePilotMemoryText(rawNotes);
     const nowIso = new Date().toISOString();
     const payload: PilotUserMemoryPayload = {
@@ -375,7 +441,7 @@ export class PilotUserMemoryStore {
       notes: clean,
       updated_at: nowIso,
     };
-    const filePath = this.getMemoryFilePath(userId);
+    const filePath = this.getMemoryFilePath(userId, branchId);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
     return payload;

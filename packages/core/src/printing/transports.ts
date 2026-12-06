@@ -380,6 +380,8 @@ function normalizePrinterProfile(
     return undefined;
   }
   const obj = raw as Partial<PrinterEndpointProfile>;
+  const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : true;
+  const shouldStrictlyValidate = strictValidation && enabled;
   const transportMode = isValidTransportMode(obj.transport_mode)
     ? obj.transport_mode
     : fallback.transport_mode;
@@ -388,7 +390,7 @@ function normalizePrinterProfile(
     typeof obj.tcp_host === 'string' && obj.tcp_host.trim().length > 0
       ? obj.tcp_host.trim()
       : fallback.tcp_host;
-  if (strictValidation && transportMode === 'tcp_9100' && !tcpHost) {
+  if (shouldStrictlyValidate && transportMode === 'tcp_9100' && !tcpHost) {
     throw new Error('TCP_PRINTER_HOST_REQUIRED: profile tcp_host must be non-empty');
   }
   const tcpPort =
@@ -400,7 +402,7 @@ function normalizePrinterProfile(
       : fallback.tcp_port;
   const windowsPrinterName =
     typeof obj.windows_printer_name === 'string' && obj.windows_printer_name.trim().length > 0
-      ? strictValidation && transportMode === 'windows_spooler'
+      ? shouldStrictlyValidate && transportMode === 'windows_spooler'
         ? assertValidWindowsPrinterName(obj.windows_printer_name)
         : WINDOWS_PRINTER_NAME_REGEX.test(obj.windows_printer_name.trim())
           ? obj.windows_printer_name.trim()
@@ -411,6 +413,7 @@ function normalizePrinterProfile(
     : fallback.arabic_codepage;
 
   return {
+    enabled,
     transport_mode: transportMode,
     paper_width: paperWidth,
     tcp_host: tcpHost,
@@ -447,7 +450,9 @@ export function resolveHardwarePrintConfig(
   }
 
   try {
-    const parsed = JSON.parse(row.value_json) as Partial<PrintHardwareConfig>;
+    const parsed = JSON.parse(row.value_json) as Partial<PrintHardwareConfig> & {
+      station_profiles?: PrintHardwareConfig['profiles'];
+    };
     const baseProfile: PrinterEndpointProfile = {
       transport_mode: isValidTransportMode(parsed.transport_mode)
         ? parsed.transport_mode
@@ -479,7 +484,9 @@ export function resolveHardwarePrintConfig(
     const rawProfiles =
       typeof parsed.profiles === 'object' && parsed.profiles !== null
         ? parsed.profiles
-        : undefined;
+        : typeof parsed.station_profiles === 'object' && parsed.station_profiles !== null
+          ? parsed.station_profiles
+          : undefined;
     const receiptProfile = normalizePrinterProfile(rawProfiles?.receipt, baseProfile);
     const kitchenProfile = normalizePrinterProfile(rawProfiles?.kitchen, baseProfile);
     const barProfile = normalizePrinterProfile(rawProfiles?.bar, baseProfile);
@@ -635,15 +642,18 @@ export function resolveProfileForPrintJob(
     windows_printer_name: config.windows_printer_name,
     arabic_codepage: config.arabic_codepage ?? 'cp1256',
   };
+  const pickEnabled = (candidate?: PrinterEndpointProfile): PrinterEndpointProfile | undefined =>
+    candidate && candidate.enabled !== false ? candidate : undefined;
+
   const station = (stationOverride ?? '').toLowerCase();
   const pName = job.printer_name.toLowerCase();
   if (station === 'bar' || pName.includes('bar')) {
-    return config.profiles?.bar ?? config.profiles?.kitchen ?? baseProfile;
+    return pickEnabled(config.profiles?.bar) ?? pickEnabled(config.profiles?.kitchen) ?? baseProfile;
   }
   if (job.document_type === 'prep_ticket' || station === 'kitchen' || pName.includes('kitchen')) {
-    return config.profiles?.kitchen ?? baseProfile;
+    return pickEnabled(config.profiles?.kitchen) ?? baseProfile;
   }
-  return config.profiles?.receipt ?? baseProfile;
+  return pickEnabled(config.profiles?.receipt) ?? baseProfile;
 }
 
 /**

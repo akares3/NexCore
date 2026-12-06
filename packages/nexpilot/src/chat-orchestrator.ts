@@ -11,7 +11,7 @@ import { AcpCliProviderAdapter } from './acp-adapter.js';
 import { OllamaProviderAdapter } from './ollama-adapter.js';
 import { OpenAiCompatibleProviderAdapter } from './openai-compatible-adapter.js';
 import { buildNexPilotPersonaPrompt } from './persona-prompt.js';
-import { NexPilotPriorityQueue } from './priority-queue.js';
+import { NexPilotPriorityQueue, type PriorityLevel } from './priority-queue.js';
 import type {
   NexPilotModelDescriptor,
   NexPilotProviderAdapter,
@@ -62,6 +62,7 @@ export interface NexPilotChatOrchestratorOptions {
   recorder?: ChatTurnRecorder;
   defaultTimeoutMs?: number;
   maxConcurrency?: number;
+  maxQueueSize?: number;
   nexcoreHome?: string;
 }
 
@@ -72,6 +73,7 @@ export interface NexPilotChatTurnInput {
   engineId: string;
   prompt: string;
   actorUserId?: string;
+  priority?: PriorityLevel;
   allowFallback?: boolean;
   nexcoreHome?: string;
   model?: string;
@@ -400,7 +402,14 @@ export class NexPilotChatOrchestrator {
     };
     this.recorder = options?.recorder;
     this.defaultTimeoutMs = options?.defaultTimeoutMs ?? 45_000;
-    this.queue = new NexPilotPriorityQueue(options?.maxConcurrency ?? 5);
+    this.queue = new NexPilotPriorityQueue(
+      options?.maxConcurrency ?? 5,
+      options?.maxQueueSize ?? 5,
+    );
+  }
+
+  public canAcceptTurn(): boolean {
+    return this.queue.canAccept();
   }
 
   public getAdapter(engineId: NexPilotChatEngineId): NexPilotProviderAdapter {
@@ -496,7 +505,13 @@ export class NexPilotChatOrchestrator {
       }
     }
 
-    const priority = policy?.role_code === 'owner' || !policy ? 'high' : 'normal';
+    const priority: PriorityLevel =
+      input.priority ??
+      (!policy || policy.role_code === 'owner'
+        ? 'P0'
+        : policy.role_code === 'manager'
+          ? 'P1'
+          : 'P2');
     return this.queue.enqueue(() => this.executeChatTurn(input, policy), {
       priority,
       signal: input.signal,
@@ -592,7 +607,10 @@ export class NexPilotChatOrchestrator {
     // Fetch read-only branch context strictly as role_ai_agent ∩ subject_user
     const branchContext = fetchReadOnlyBranchContext(input.db, input.branchId, input.actorUserId);
     const userMemoryNotes = input.actorUserId
-      ? new PilotUserMemoryStore({ nexcoreHome: input.nexcoreHome }).getMemory(input.actorUserId).notes
+      ? new PilotUserMemoryStore({ nexcoreHome: input.nexcoreHome }).getMemory(
+          input.actorUserId,
+          input.branchId,
+        ).notes
       : null;
     const systemPrompt = buildNexPilotPersonaPrompt({
       branchId: input.branchId,
@@ -695,7 +713,22 @@ export class NexPilotChatOrchestrator {
 
     if (assistantText) {
       const specs = extractProposalSpecs(assistantText);
+      const canPropose =
+        !policy || policy.role_code === 'owner' || policy.access_level === 'read_and_propose';
       for (const spec of specs) {
+        if (!canPropose) {
+          const deniedMsg =
+            'NEXPILOT_PROPOSAL_ACCESS_DENIED: صلاحية المستخدم مضبوطة على قراءة فقط ولا تسمح بإنشاء مقترحات';
+          proposalErrors.push({
+            action_name: spec.actionName,
+            error: deniedMsg,
+          });
+          input.onChunk?.({
+            type: 'error',
+            error: `PROPOSAL_REJECTED (${spec.actionName}): ${deniedMsg}`,
+          });
+          continue;
+        }
         try {
           const proposal = createDryRunProposal(input.db, {
             branchId: input.branchId,

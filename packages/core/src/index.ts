@@ -179,12 +179,14 @@ export {
   createJsonRpcStreamFramer,
   createMcpHttpServer,
   handleMcpJsonRpcRequest,
+  startMcpHttpBridge,
   startMcpServer,
   startMcpStdioServer,
 } from './mcp-server.js';
 export type {
   JsonRpcRequestObject,
   JsonRpcResponseObject,
+  McpHttpBridgeOptions,
   McpServeOptions,
   McpStdioOptions,
   McpTokenAuthResult,

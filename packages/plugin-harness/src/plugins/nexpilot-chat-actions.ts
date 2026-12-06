@@ -503,6 +503,7 @@ export const nexpilotQuickPromptDeleteAction = defineAction<
 
 export interface PilotMemoryGetInput {
   user_id?: string;
+  branch_id?: string;
 }
 
 export const nexpilotMemoryGetAction = defineAction<PilotMemoryGetInput, PilotUserMemoryPayload>({
@@ -519,12 +520,17 @@ export const nexpilotMemoryGetAction = defineAction<PilotMemoryGetInput, PilotUs
     type: 'object',
     properties: {
       user_id: { type: 'string', description: 'Optional user ID (must match caller unless Owner).' },
+      branch_id: { type: 'string', description: 'Optional branch ID scope for chat/memory isolation.' },
     },
     additionalProperties: false,
   },
   validate(raw) {
     const obj = asObject(raw, 'nexpilot.memory.get');
-    return { user_id: optionalStr(obj, 'user_id') };
+    const branchId = optionalStr(obj, 'branch_id');
+    if (branchId) {
+      sanitizeSafeChatBranchId(branchId);
+    }
+    return { user_id: optionalStr(obj, 'user_id'), branch_id: branchId };
   },
   getEntityId: (input) => input.user_id ?? 'self',
   handler(ctx, input) {
@@ -539,13 +545,16 @@ export const nexpilotMemoryGetAction = defineAction<PilotMemoryGetInput, PilotUs
         throw new Error('RBAC_DENIED: users can only read their own NexPilot memory');
       }
     }
+    const branchId = sanitizeSafeChatBranchId(input.branch_id ?? resolveDefaultBranchId(ctx.db));
+    assertBranchScopeForUser(ctx, branchId);
     const store = new PilotUserMemoryStore();
-    return store.getMemory(targetId);
+    return store.getMemory(targetId, branchId);
   },
 });
 
 export interface PilotMemorySaveInput {
   user_id?: string;
+  branch_id?: string;
   notes: string;
 }
 
@@ -555,7 +564,7 @@ export const nexpilotMemorySaveAction = defineAction<PilotMemorySaveInput, Pilot
   permissionCode: 'core.rbac.override',
   additionalPermissionCodes: ['pos.order.read', 'accounting.reports.read'],
   description:
-    'Saves sanitized personal NexPilot memory for the caller (<= 4 KB UTF-8, prompt tags stripped).',
+    'Saves sanitized personal NexPilot memory for the caller (<= 4 KB UTF-8, prompt tags and financial amounts stripped).',
   supportsIdempotency: true,
   supportsDryRun: true,
   isWrite: true,
@@ -564,6 +573,7 @@ export const nexpilotMemorySaveAction = defineAction<PilotMemorySaveInput, Pilot
     type: 'object',
     properties: {
       user_id: { type: 'string', description: 'Optional user ID (must match caller unless Owner).' },
+      branch_id: { type: 'string', description: 'Optional branch ID scope for chat/memory isolation.' },
       notes: { type: 'string', description: 'Personal context notes (max 4 KB UTF-8).' },
     },
     required: ['notes'],
@@ -571,9 +581,14 @@ export const nexpilotMemorySaveAction = defineAction<PilotMemorySaveInput, Pilot
   },
   validate(raw) {
     const obj = asObject(raw, 'nexpilot.memory.save');
+    const branchId = optionalStr(obj, 'branch_id');
+    if (branchId) {
+      sanitizeSafeChatBranchId(branchId);
+    }
     const notes = typeof obj['notes'] === 'string' ? obj['notes'] : '';
     return {
       user_id: optionalStr(obj, 'user_id'),
+      branch_id: branchId,
       notes,
     };
   },
@@ -590,6 +605,8 @@ export const nexpilotMemorySaveAction = defineAction<PilotMemorySaveInput, Pilot
         throw new Error('RBAC_DENIED: users can only update their own NexPilot memory');
       }
     }
+    const branchId = sanitizeSafeChatBranchId(input.branch_id ?? resolveDefaultBranchId(ctx.db));
+    assertBranchScopeForUser(ctx, branchId);
     const store = new PilotUserMemoryStore();
     if (ctx.dryRun) {
       return {
@@ -598,6 +615,6 @@ export const nexpilotMemorySaveAction = defineAction<PilotMemorySaveInput, Pilot
         updated_at: new Date().toISOString(),
       };
     }
-    return store.saveMemory(targetId, input.notes);
+    return store.saveMemory(targetId, input.notes, branchId);
   },
 });

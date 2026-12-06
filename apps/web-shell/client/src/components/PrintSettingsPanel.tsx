@@ -125,9 +125,14 @@ export function PrintSettingsPanel(props: {
   const [hwCashDrawer, setHwCashDrawer] = useState<boolean>(
     initialHw?.open_cash_drawer ?? false,
   );
-  const [stationProfiles, setStationProfiles] = useState<Record<string, PrintStationProfileDto>>(
-    initialHw?.station_profiles ?? {},
-  );
+  const [stationProfiles, setStationProfiles] = useState<{
+    receipt?: PrintStationProfileDto;
+    kitchen?: PrintStationProfileDto;
+    bar?: PrintStationProfileDto;
+  }>(initialHw?.profiles ?? {});
+  const [testStationProfile, setTestStationProfile] = useState<
+    'default' | 'receipt' | 'kitchen' | 'bar'
+  >('default');
   const [hwSaving, setHwSaving] = useState<boolean>(false);
   const [hwTesting, setHwTesting] = useState<boolean>(false);
   const [hwRetrying, setHwRetrying] = useState<boolean>(false);
@@ -146,8 +151,8 @@ export function PrintSettingsPanel(props: {
       setHwWindowsPrinter(hw.windows_printer_name);
       setHwArabicCodepage(hw.arabic_codepage ?? 'cp1256');
       setHwCashDrawer(hw.open_cash_drawer);
-      if (hw.station_profiles) {
-        setStationProfiles(hw.station_profiles);
+      if (hw.profiles) {
+        setStationProfiles(hw.profiles);
       }
       setPrintJobs(jobs);
     } catch {
@@ -178,7 +183,7 @@ export function PrintSettingsPanel(props: {
           windows_printer_name: hwWindowsPrinter.trim() || 'POS-80',
           arabic_codepage: hwArabicCodepage,
           open_cash_drawer: hwCashDrawer,
-          station_profiles: stationProfiles,
+          profiles: stationProfiles,
         },
       });
       props.notify('success', tx('تم حفظ إعدادات الطابعة', 'Printer settings saved'));
@@ -198,6 +203,7 @@ export function PrintSettingsPanel(props: {
         deviceId: props.activeDeviceId,
         paperWidth: hwPaperWidth,
         openCashDrawer: hwCashDrawer,
+        ...(testStationProfile !== 'default' ? { profile: testStationProfile } : {}),
       });
       if (result.status === 'failed' && result.error) {
         props.notify('error', result.error);
@@ -634,6 +640,21 @@ export function PrintSettingsPanel(props: {
               >
                 {t('retryBtn')}
               </Button>
+              <select
+                aria-label={tx('محطة الاختبار', 'Test Station')}
+                value={testStationProfile}
+                onChange={(e) =>
+                  setTestStationProfile(
+                    e.target.value as 'default' | 'receipt' | 'kitchen' | 'bar',
+                  )
+                }
+                className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 text-xs text-[var(--ink-primary)]"
+              >
+                <option value="default">{tx('الافتراضية', 'Default')}</option>
+                <option value="receipt">{tx('الكاشير', 'Receipt')}</option>
+                <option value="kitchen">{tx('المطبخ', 'Kitchen')}</option>
+                <option value="bar">{tx('البار', 'Bar')}</option>
+              </select>
               <Button
                 type="button"
                 variant="secondary"

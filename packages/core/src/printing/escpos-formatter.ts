@@ -5,6 +5,7 @@ export type EscPosArabicCodepage = 'utf8' | 'cp1256' | 'cp864';
 export type PrintTransportMode = 'tcp_9100' | 'windows_spooler' | 'browser_preview';
 
 export interface PrinterEndpointProfile {
+  enabled?: boolean;
   transport_mode: PrintTransportMode;
   paper_width: EscPosPaperWidth;
   tcp_host: string;

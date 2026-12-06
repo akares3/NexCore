@@ -1102,6 +1102,7 @@ export async function testPrintHardwareApi(params: {
   deviceId: string;
   paperWidth?: '80mm' | '58mm';
   openCashDrawer?: boolean;
+  profile?: 'receipt' | 'kitchen' | 'bar';
 }): Promise<{
   job_id: string;
   status: 'queued' | 'printed' | 'failed';
@@ -1116,6 +1117,7 @@ export async function testPrintHardwareApi(params: {
       branch_id: params.branchId,
       paper_width: params.paperWidth,
       open_cash_drawer: params.openCashDrawer,
+      ...(params.profile ? { profile: params.profile } : {}),
     }),
   });
   if (res.status === 404) {
@@ -1125,6 +1127,7 @@ export async function testPrintHardwareApi(params: {
         branch_id: params.branchId,
         paper_width: params.paperWidth,
         open_cash_drawer: params.openCashDrawer,
+        ...(params.profile ? { profile: params.profile } : {}),
       },
       deviceId: params.deviceId,
     });
@@ -1669,16 +1672,16 @@ export async function updateCustomerApi(
 }
 
 export async function fetchPilotPolicyApi(): Promise<{
-  current_user_policy: UserNexPilotPolicyDto;
+  caller_policy: UserNexPilotPolicyDto | null;
   users: UserNexPilotPolicyDto[];
 }> {
   const res = await apiGet<{
     ok: boolean;
-    current_user_policy: UserNexPilotPolicyDto;
+    caller_policy: UserNexPilotPolicyDto | null;
     users: UserNexPilotPolicyDto[];
   }>('/api/nexpilot/policy');
   return {
-    current_user_policy: res.current_user_policy,
+    caller_policy: res.caller_policy ?? null,
     users: res.users ?? [],
   };
 }
@@ -1687,6 +1690,7 @@ export async function setPilotUserAccessApi(params: {
   user_id: string;
   allow_cli_agent?: boolean;
   allow_direct_api?: boolean;
+  access_level?: 'read_only' | 'read_and_propose';
 }): Promise<UserNexPilotPolicyDto> {
   const res = await apiPost<{ ok: boolean; policy: UserNexPilotPolicyDto }>(
     '/api/nexpilot/policy/user',
@@ -1715,8 +1719,14 @@ export async function savePilotDirectApiConfigApi(params: {
   return res.config;
 }
 
-export async function fetchPilotMemoryApi(userId?: string): Promise<PilotUserMemoryDto> {
-  const qs = userId ? `?user_id=${encodeURIComponent(userId)}` : '';
+export async function fetchPilotMemoryApi(
+  branchId?: string,
+  userId?: string,
+): Promise<PilotUserMemoryDto> {
+  const sp = new URLSearchParams();
+  if (branchId) sp.set('branch_id', branchId);
+  if (userId) sp.set('user_id', userId);
+  const qs = sp.toString() ? `?${sp.toString()}` : '';
   const res = await apiGet<{ ok: boolean; memory: PilotUserMemoryDto }>(
     `/api/nexpilot/memory${qs}`,
   );
@@ -1724,7 +1734,8 @@ export async function fetchPilotMemoryApi(userId?: string): Promise<PilotUserMem
 }
 
 export async function savePilotMemoryApi(params: {
-  content: string;
+  notes: string;
+  branch_id?: string;
   user_id?: string;
 }): Promise<PilotUserMemoryDto> {
   const res = await apiPost<{ ok: boolean; memory: PilotUserMemoryDto }>(

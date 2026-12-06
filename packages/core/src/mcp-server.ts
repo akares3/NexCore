@@ -17,6 +17,11 @@ export interface McpServeOptions {
   token: string;
   db?: DatabaseSync;
   watchParentPid?: boolean;
+  isAuthSessionActive?: (sessionId: string) => boolean;
+}
+
+export interface McpAuthValidationOptions {
+  isAuthSessionActive?: (sessionId: string) => boolean;
 }
 
 export interface McpStdioOptions {
@@ -27,6 +32,14 @@ export interface McpStdioOptions {
   output?: NodeJS.WritableStream;
   watchParentPid?: boolean;
   onExit?: (code: number) => void;
+}
+
+export interface McpHttpBridgeOptions {
+  url: string;
+  token: string;
+  input?: NodeJS.ReadableStream;
+  output?: NodeJS.WritableStream;
+  watchParentPid?: boolean;
 }
 
 export interface McpTokenAuthResult {
@@ -173,6 +186,7 @@ export function authenticateMcpToken(
   provided: string | undefined,
   staticToken: string,
   db?: DatabaseSync,
+  options?: McpAuthValidationOptions,
 ): McpTokenAuthResult {
   if (!provided) {
     return { authorized: false, source: 'none' };
@@ -236,11 +250,38 @@ export function authenticateMcpToken(
         }
       }
 
+      if (authSessionId && options?.isAuthSessionActive && !options.isAuthSessionActive(authSessionId)) {
+        return { authorized: false, source: 'none' };
+      }
+
       if (subjectUserId) {
         const subjectUser = db
-          .prepare('SELECT is_active FROM users WHERE id = ?')
-          .get(subjectUserId) as { is_active: number } | undefined;
+          .prepare(
+            `SELECT u.is_active, r.code AS role_code
+             FROM users u
+             JOIN roles r ON r.id = u.role_id
+             WHERE u.id = ?`,
+          )
+          .get(subjectUserId) as { is_active: number; role_code: string } | undefined;
         if (!subjectUser || subjectUser.is_active !== 1) {
+          return { authorized: false, source: 'none' };
+        }
+        const policyRow = db
+          .prepare("SELECT value_json FROM settings WHERE key = ? AND branch_id = 'GLOBAL'")
+          .get(`nexpilot_user_policy:${subjectUserId}`) as { value_json: string } | undefined;
+        let allowCliAgent = subjectUser.role_code === 'owner';
+        if (policyRow) {
+          try {
+            const parsedPolicy = JSON.parse(policyRow.value_json) as { allow_cli_agent?: boolean };
+            allowCliAgent =
+              subjectUser.role_code === 'owner'
+                ? parsedPolicy.allow_cli_agent !== false
+                : parsedPolicy.allow_cli_agent === true;
+          } catch {
+            allowCliAgent = subjectUser.role_code === 'owner';
+          }
+        }
+        if (!allowCliAgent) {
           return { authorized: false, source: 'none' };
         }
       }
@@ -266,6 +307,7 @@ function authenticateBearerHeader(
   headerValue: string | undefined,
   staticToken: string,
   db?: DatabaseSync,
+  options?: McpAuthValidationOptions,
 ): McpTokenAuthResult {
   if (!headerValue) {
     return { authorized: false, source: 'none' };
@@ -275,7 +317,7 @@ function authenticateBearerHeader(
     return { authorized: false, source: 'none' };
   }
   const provided = headerValue.slice(prefix.length);
-  return authenticateMcpToken(provided, staticToken, db);
+  return authenticateMcpToken(provided, staticToken, db, options);
 }
 
 const MAX_MCP_BODY_BYTES = 1024 * 1024; // 1 MiB hard cap
@@ -575,6 +617,40 @@ function createScopedProposalRecord(
   });
 
   const previewHumanActorId = auth.subjectUserId ?? auth.issuedByUserId ?? 'user_owner_default';
+  if (auth.subjectUserId) {
+    const subjRow = db
+      .prepare(
+        `SELECT r.code AS role_code
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         WHERE u.id = ? AND u.is_active = 1`,
+      )
+      .get(auth.subjectUserId) as { role_code: string } | undefined;
+    if (subjRow && subjRow.role_code !== 'owner') {
+      const policyRow = db
+        .prepare("SELECT value_json FROM settings WHERE key = ? AND branch_id = 'GLOBAL'")
+        .get(`nexpilot_user_policy:${auth.subjectUserId}`) as { value_json: string } | undefined;
+      let accessLevel: 'read_only' | 'read_and_propose' = 'read_only';
+      if (policyRow) {
+        try {
+          const parsedPolicy = JSON.parse(policyRow.value_json) as { access_level?: string };
+          if (parsedPolicy.access_level === 'read_and_propose') {
+            accessLevel = 'read_and_propose';
+          }
+        } catch {
+          accessLevel = 'read_only';
+        }
+      }
+      if (accessLevel !== 'read_and_propose') {
+        throw new McpGuardError(
+          'NEXPILOT_PROPOSAL_ACCESS_DENIED',
+          `User '${auth.subjectUserId}' NexPilot access_level is read_only`,
+          403,
+          -32003,
+        );
+      }
+    }
+  }
   const dryPreview = executeRegisteredAction(actionName, prepared.payload, {
     db,
     actorType: 'user',
@@ -1280,6 +1356,172 @@ export function startMcpStdioServer(options: McpStdioOptions): { close: () => vo
   return { close };
 }
 
+/**
+ * Proxies newline-delimited / Content-Length stdio MCP JSON-RPC frames directly to a Hub `/mcp` HTTP endpoint
+ * using a bearer token, with zero local SQLite database access (`NEXCORE_DB`-free terminal mode).
+ */
+export async function startMcpHttpBridge(options: McpHttpBridgeOptions): Promise<void> {
+  const input = options.input ?? process.stdin;
+  const output = options.output ?? process.stdout;
+  const parsedEndpoint = new URL(options.url);
+  if (!parsedEndpoint.pathname || parsedEndpoint.pathname === '/') {
+    parsedEndpoint.pathname = '/mcp';
+  }
+  const targetUrl = parsedEndpoint.toString();
+  const token = options.token.trim();
+
+  await new Promise<void>((resolve) => {
+    let closed = false;
+    let stdinEnded = false;
+    const inFlight = new Set<Promise<void>>();
+
+    const maybeFinish = (): void => {
+      if (stdinEnded && inFlight.size === 0 && !closed) {
+        closed = true;
+        cleanup();
+        resolve();
+      }
+    };
+
+    const writeFrame = (payload: unknown): void => {
+      if (!closed) {
+        output.write(`${JSON.stringify(payload)}\n`);
+      }
+    };
+
+    const forwardMessage = (parsed: unknown): void => {
+      const requestId =
+        !Array.isArray(parsed) &&
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        'id' in parsed
+          ? ((parsed as { id?: string | number | null }).id ?? null)
+          : null;
+
+      const task = (async () => {
+        try {
+          const response = await fetch(targetUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify(parsed),
+          });
+          if (response.status === 202) {
+            return;
+          }
+          const rawBody = await response.text();
+          if (response.ok) {
+            const trimmed = rawBody.trim();
+            if (trimmed) {
+              output.write(`${trimmed}\n`);
+            }
+            return;
+          }
+          let errorMsg = `HTTP ${response.status}`;
+          if (rawBody.trim()) {
+            try {
+              const errJson = JSON.parse(rawBody) as { error?: string | { message?: string } };
+              if (typeof errJson.error === 'string' && errJson.error) {
+                errorMsg = errJson.error;
+              } else if (
+                errJson.error &&
+                typeof errJson.error === 'object' &&
+                typeof errJson.error.message === 'string'
+              ) {
+                errorMsg = errJson.error.message;
+              }
+            } catch {
+              errorMsg = rawBody.trim();
+            }
+          }
+          const rpcCode = response.status === 401 ? -32001 : response.status === 403 ? -32003 : -32000;
+          const errFrame: JsonRpcResponseObject = {
+            jsonrpc: '2.0',
+            id: requestId,
+            error: {
+              code: rpcCode,
+              message: errorMsg,
+              data: { httpStatus: response.status },
+            },
+          };
+          writeFrame(errFrame);
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const errFrame: JsonRpcResponseObject = {
+            jsonrpc: '2.0',
+            id: requestId,
+            error: {
+              code: -32000,
+              message: `HUB_BRIDGE_NETWORK_ERROR: ${msg}`,
+            },
+          };
+          writeFrame(errFrame);
+        }
+      })();
+
+      inFlight.add(task);
+      void task.finally(() => {
+        inFlight.delete(task);
+        maybeFinish();
+      });
+    };
+
+    const framer = createJsonRpcStreamFramer(forwardMessage, (err) => {
+      writeFrame({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32700, message: `Parse error: ${err.message}` },
+      });
+    });
+
+    const onData = (chunk: Buffer | string): void => {
+      framer.push(chunk);
+    };
+    const onEnd = (): void => {
+      stdinEnded = true;
+      maybeFinish();
+    };
+    const onClose = (): void => {
+      if (!closed) {
+        closed = true;
+        cleanup();
+        resolve();
+      }
+    };
+
+    let ppidTimer: NodeJS.Timeout | null = null;
+    if (options.watchParentPid) {
+      const parentPid = process.ppid;
+      ppidTimer = setInterval(() => {
+        try {
+          process.kill(parentPid, 0);
+        } catch {
+          onClose();
+        }
+      }, 100);
+      ppidTimer.unref();
+    }
+
+    const cleanup = (): void => {
+      input.off('data', onData);
+      input.off('end', onEnd);
+      process.off('SIGINT', onClose);
+      process.off('SIGTERM', onClose);
+      if (ppidTimer) {
+        clearInterval(ppidTimer);
+        ppidTimer = null;
+      }
+    };
+
+    input.on('data', onData);
+    input.on('end', onEnd);
+    process.on('SIGINT', onClose);
+    process.on('SIGTERM', onClose);
+  });
+}
+
 async function readJsonBody(
   req: http.IncomingMessage,
   maxBytes = MAX_MCP_BODY_BYTES,
@@ -1332,7 +1574,9 @@ export function createMcpHttpServer(options: McpServeOptions): http.Server {
   return http.createServer((req, res) => {
     const authHeader = req.headers.authorization;
     const normalizedAuth = typeof authHeader === 'string' ? authHeader : undefined;
-    const auth = authenticateBearerHeader(normalizedAuth, options.token, options.db);
+    const auth = authenticateBearerHeader(normalizedAuth, options.token, options.db, {
+      isAuthSessionActive: options.isAuthSessionActive,
+    });
 
     if (!auth.authorized) {
       sendJson(res, 401, { ok: false, error: 'Unauthorized' });
