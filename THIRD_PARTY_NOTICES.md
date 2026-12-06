@@ -14,8 +14,10 @@ NexCore includes clean-room TypeScript adaptations inspired by or derived from p
 - **`ponytail` (`D:\Brave Downloads\Gits\ponytail`) — MIT License** (Copyright (c) 2026 DietrichGebert): Clean-room TypeScript pattern for `packages/nexpilot/src/auto-connector.ts` multi-agent MCP/skill bundle auto-installation with timestamped config backups and clean disconnect/token revocation.
 - **`OpenMausBot` — Apache-2.0 License** *(strictly core architecture outside `enterprise/` ONLY — ZERO `OpenMausBot/enterprise/` code, modules, or trademarks are copied or referenced)*: Clean-room TypeScript architectural inspiration for `Phase 11` embedded `NexPilot` RTL chat UX, unified `ACP` (`OpenCode` + `Antigravity`) + `Ollama` provider streaming adapters, and `Config` tab local agent diagnostics (`packages/nexpilot/src/{acp-adapter.ts,ollama-adapter.ts,chat-orchestrator.ts}`, `apps/web-shell/client/src/pages/PilotPage.tsx`), implemented 100% from scratch in pure TypeScript.
 
-## 2. Planned Phase 12 Permissive Attributions (Reserved)
-- Future `Phase 10–12` clean-room references (local training weights, e-invoicing adapters, hardware desktop bridge) will be logged here strictly under license separation.
+## 2. Active Phase 12 Permissive Attributions (`Hybrid NexPilot`)
+- **`humanizer` (`blader/humanizer`) — MIT License:** Clean-room writing-style inspiration for natural, concise Arabic/English business phrasing with zero robotic boilerplate in `packages/nexpilot/src/persona-prompt.ts` (`buildNexPilotPersonaPrompt`).
+- **`i-have-adhd` (`ayghri/i-have-adhd`) — MIT License:** Clean-room formatting inspiration for concise top-takeaway + short bullet summaries + clear next-action prompts in `packages/nexpilot/src/persona-prompt.ts`.
+- Future `Phase 13–14` clean-room references (hardware USB bridge, installer packaging, Egyptian e-invoicing ETA) will continue to be logged here strictly under license separation.
 
 ## 3. Strict Non-Copied Clean-Room References Only (Copyleft Isolation)
 - **`ERPNext` (`D:\Brave Downloads\Gits\erpnext`) — GNU GPLv3:** NO source code from ERPNext is copied or linked into NexCore; it serves strictly as an independent clean-room domain, accounting invariant, UX (`Espresso`) benchmark, and report specification reference written from scratch in TypeScript.

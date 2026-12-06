@@ -36,6 +36,9 @@ export interface McpTokenAuthResult {
   branchId?: string;
   allBranches?: boolean;
   issuedByUserId?: string;
+  subjectUserId?: string;
+  authSessionId?: string;
+  deploymentMode?: 'hub' | 'terminal';
 }
 
 export interface JsonRpcRequestObject {
@@ -204,15 +207,41 @@ export function authenticateMcpToken(
 
     if (row && row.revoked_at === null && row.expires_at > nowIso) {
       let allBranches = false;
+      let subjectUserId: string | undefined;
+      let authSessionId: string | undefined;
+      let deploymentMode: 'hub' | 'terminal' | undefined;
       const metaRow = db
         .prepare('SELECT value_json FROM settings WHERE key = ? AND branch_id = ?')
         .get(`mcp_token_meta:${row.id}`, row.branch_id) as { value_json: string } | undefined;
       if (metaRow) {
         try {
-          const parsedMeta = JSON.parse(metaRow.value_json) as { all_branches?: boolean };
+          const parsedMeta = JSON.parse(metaRow.value_json) as {
+            all_branches?: boolean;
+            subject_user_id?: string | null;
+            auth_session_id?: string | null;
+            deployment_mode?: string | null;
+          };
           allBranches = parsedMeta.all_branches === true;
+          if (typeof parsedMeta.subject_user_id === 'string' && parsedMeta.subject_user_id.trim()) {
+            subjectUserId = parsedMeta.subject_user_id.trim();
+          }
+          if (typeof parsedMeta.auth_session_id === 'string' && parsedMeta.auth_session_id.trim()) {
+            authSessionId = parsedMeta.auth_session_id.trim();
+          }
+          if (parsedMeta.deployment_mode === 'hub' || parsedMeta.deployment_mode === 'terminal') {
+            deploymentMode = parsedMeta.deployment_mode;
+          }
         } catch {
           allBranches = false;
+        }
+      }
+
+      if (subjectUserId) {
+        const subjectUser = db
+          .prepare('SELECT is_active FROM users WHERE id = ?')
+          .get(subjectUserId) as { is_active: number } | undefined;
+        if (!subjectUser || subjectUser.is_active !== 1) {
+          return { authorized: false, source: 'none' };
         }
       }
 
@@ -223,6 +252,9 @@ export function authenticateMcpToken(
         branchId: row.branch_id,
         allBranches,
         issuedByUserId: row.issued_by_user_id,
+        ...(subjectUserId ? { subjectUserId } : {}),
+        ...(authSessionId ? { authSessionId } : {}),
+        ...(deploymentMode ? { deploymentMode } : {}),
       };
     }
   }
@@ -501,6 +533,14 @@ function createScopedProposalRecord(
       -32003,
     );
   }
+  if (actionName === 'pos.shift.closeBlind' || actionName === 'pos.shift.closeWithExceptions') {
+    throw new McpGuardError(
+      'PROPOSAL_ACTION_FORBIDDEN',
+      `${actionName} cannot be proposed or simulated via NexPilot/MCP to preserve Blind Shift Close`,
+      403,
+      -32003,
+    );
+  }
 
   assertBranchScope(auth, rawPayload, db);
   const payload =
@@ -534,9 +574,12 @@ function createScopedProposalRecord(
     mode: 'strict',
   });
 
+  const previewHumanActorId = auth.subjectUserId ?? auth.issuedByUserId ?? 'user_owner_default';
   const dryPreview = executeRegisteredAction(actionName, prepared.payload, {
     db,
-    actorType: 'system',
+    actorType: 'user',
+    actorId: previewHumanActorId,
+    subjectUserId: auth.subjectUserId ?? null,
     dryRun: true,
     idempotencyKey: `dry_mcp_${proposalId}`,
     enforcePluginEntitlements: true,
@@ -671,6 +714,71 @@ function listScopedProposalRecords(
   return { proposals };
 }
 
+function buildFallbackInputSchema(actionName: string): Record<string, unknown> {
+  if (actionName === 'accounting.reports.vat') {
+    return {
+      type: 'object',
+      properties: {
+        branch_id: { type: 'string' },
+        year: { type: 'integer' },
+        month: { type: 'integer' },
+      },
+      additionalProperties: true,
+    };
+  }
+  if (actionName === 'accounting.reports.balances') {
+    return {
+      type: 'object',
+      properties: {
+        branch_id: { type: 'string' },
+        as_of_date: { type: 'string' },
+        include_closing: { type: 'boolean' },
+      },
+      additionalProperties: true,
+    };
+  }
+  if (actionName === 'accounting.ledgerPreview') {
+    return {
+      type: 'object',
+      properties: {
+        target_action: { type: 'string' },
+        payload: { type: 'object' },
+      },
+      required: ['target_action', 'payload'],
+      additionalProperties: true,
+    };
+  }
+  if (actionName === 'crm.customer.orders') {
+    return {
+      type: 'object',
+      properties: {
+        customer_id: { type: 'string' },
+        branch_id: { type: 'string' },
+        limit: { type: 'integer' },
+      },
+      required: ['customer_id'],
+      additionalProperties: true,
+    };
+  }
+  if (actionName === 'core.outbox.replay') {
+    return {
+      type: 'object',
+      properties: {
+        event_id: { type: 'string' },
+        all: { type: 'boolean' },
+      },
+      additionalProperties: true,
+    };
+  }
+  return {
+    type: 'object',
+    properties: {
+      branch_id: { type: 'string' },
+    },
+    additionalProperties: true,
+  };
+}
+
 function buildMcpToolList(
   db?: DatabaseSync,
   auth?: McpTokenAuthResult,
@@ -678,7 +786,7 @@ function buildMcpToolList(
   name: string;
   description: string;
   isWrite: boolean;
-  inputSchema: { type: 'object'; additionalProperties: boolean };
+  inputSchema: Record<string, unknown>;
 }> {
   const registered = listRegisteredActions().map((meta) => ({
     name: meta.name,
@@ -686,8 +794,21 @@ function buildMcpToolList(
       ? `[READ-ONLY/DRY-RUN PROPOSAL REQUIRED] ${meta.description}`
       : meta.description,
     isWrite: meta.isWrite,
-    inputSchema: { type: 'object' as const, additionalProperties: true },
+    inputSchema: meta.inputSchema ?? buildFallbackInputSchema(meta.name),
   }));
+
+  const proposalSchema: Record<string, unknown> = {
+    type: 'object',
+    properties: {
+      branch_id: { type: 'string' },
+      action_name: { type: 'string' },
+      payload: { type: 'object' },
+      summary_ar: { type: 'string' },
+      agent_id: { type: 'string' },
+    },
+    required: ['branch_id', 'action_name', 'payload'],
+    additionalProperties: true,
+  };
 
   const proposalTools = [
     {
@@ -695,36 +816,49 @@ function buildMcpToolList(
       description:
         'Validates a proposed write action via dry-run ROLLBACK and stores a pending approval draft for Owner/Manager PIN authorization.',
       isWrite: false,
-      inputSchema: { type: 'object' as const, additionalProperties: true },
+      inputSchema: proposalSchema,
     },
     {
       name: 'nexpilot.proposal.create',
       description:
         'Creates a validated Dry-Run proposal draft pending Owner/Manager PIN authorization (alias of nexpilot.proposal.propose).',
       isWrite: false,
-      inputSchema: { type: 'object' as const, additionalProperties: true },
+      inputSchema: proposalSchema,
     },
     {
       name: 'nexpilot.proposal.list',
       description:
         'Lists branch-scoped NexPilot proposals (strictly constrained to the authenticated MCP token branch scope).',
       isWrite: false,
-      inputSchema: { type: 'object' as const, additionalProperties: true },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          branch_id: { type: 'string' },
+          status: { type: 'string' },
+          limit: { type: 'integer' },
+        },
+        additionalProperties: true,
+      },
     },
   ];
 
+  const byName = new Map<string, { name: string; description: string; isWrite: boolean; inputSchema: Record<string, unknown> }>();
+  for (const tool of registered) {
+    byName.set(tool.name, tool);
+  }
   for (const pt of proposalTools) {
-    if (!registered.some((t) => t.name === pt.name)) {
-      registered.push(pt);
+    if (!byName.has(pt.name)) {
+      byName.set(pt.name, pt);
     }
   }
+  const deduplicated = Array.from(byName.values());
 
   if (db && auth && !auth.allBranches && auth.branchId) {
     const branchId = auth.branchId;
-    return registered.filter((tool) => isActionVisibleForBranch(db, tool.name, branchId));
+    return deduplicated.filter((tool) => isActionVisibleForBranch(db, tool.name, branchId));
   }
 
-  return registered;
+  return deduplicated;
 }
 
 /**
@@ -887,6 +1021,7 @@ export function handleMcpJsonRpcRequest(
         db: ctx.db,
         actorType: 'ai_agent',
         actorId: auditActorId,
+        subjectUserId: ctx.auth.subjectUserId ?? null,
         dryRun,
         idempotencyKey,
         enforcePluginEntitlements: true,

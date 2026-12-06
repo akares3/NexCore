@@ -1,10 +1,11 @@
 import crypto from 'node:crypto';
-import { defineAction, resolveBranchForWarehouse } from '@nexcore/core';
+import { defineAction } from '@nexcore/core';
 import {
   computeAvailableToSell,
   rebuildItemCostProjection,
   type ItemBalanceEntry,
 } from '../costing-engine.js';
+import { assertWarehouseBelongsToBranch, canActorViewItemCost } from '../stock-parity.js';
 import {
   assertInventoryPeriodOpen,
   postBalancedInventoryJournalEntry,
@@ -520,7 +521,7 @@ export const inventoryStockOpeningAction = defineAction<StockOpeningInput, Stock
     },
   }),
   handler: (ctx, input) => {
-    const branchId = resolveBranchForWarehouse(ctx.db, input.warehouse_id);
+    const branchId = assertWarehouseBelongsToBranch(ctx.db, input.warehouse_id);
     const nowIso = new Date().toISOString();
     const entryDate = input.entry_date ?? nowIso.slice(0, 10);
     assertInventoryPeriodOpen(ctx.db, branchId, entryDate);
@@ -681,6 +682,8 @@ export const inventoryRecordPurchaseAction = defineAction<
       subtotal_piasters: output.subtotal_piasters,
       vat_input_receivable_piasters: output.vat_input_receivable_piasters,
       total_piasters: output.total_piasters,
+      journal_entry_id: output.journal_entry_id,
+      schema_version: 1,
     },
   }),
   handler: (ctx, input) => {
@@ -698,7 +701,7 @@ export const inventoryRecordPurchaseAction = defineAction<
       );
     }
 
-    const branchId = input.branch_id ?? resolveBranchForWarehouse(ctx.db, input.warehouse_id);
+    const branchId = assertWarehouseBelongsToBranch(ctx.db, input.warehouse_id, input.branch_id);
     assertInventoryPeriodOpen(ctx.db, branchId, input.invoice_date);
     const invoiceId = input.id ?? `pinv_${crypto.randomUUID()}`;
     const createdBy = ctx.actorId ?? input.created_by;
@@ -1134,6 +1137,8 @@ export const inventoryPurchaseSettleAction = defineAction<
       paid_amount_piasters: output.paid_amount_piasters,
       remaining_payable_piasters: output.remaining_payable_piasters,
       paid_from_account_role: output.paid_from_account_role,
+      journal_entry_id: output.journal_entry_id,
+      schema_version: 1,
     },
   }),
   handler: (ctx, input) => {
@@ -1272,7 +1277,7 @@ export const inventoryRecordWasteAction = defineAction<RecordWasteInput, RecordW
     },
   }),
   handler: (ctx, input) => {
-    const branchId = resolveBranchForWarehouse(ctx.db, input.warehouse_id);
+    const branchId = assertWarehouseBelongsToBranch(ctx.db, input.warehouse_id);
     const nowIso = new Date().toISOString();
     const entryDate = input.entry_date ?? nowIso.slice(0, 10);
     assertInventoryPeriodOpen(ctx.db, branchId, entryDate);
@@ -1442,7 +1447,7 @@ export const inventoryStockReconcileAction = defineAction<
       throw new Error('RBAC_DENIED: stock reconciliation requires active manager, owner, or accountant approval');
     }
 
-    const branchId = resolveBranchForWarehouse(ctx.db, input.warehouse_id);
+    const branchId = assertWarehouseBelongsToBranch(ctx.db, input.warehouse_id);
     const stockCountId = `cnt_${crypto.randomUUID()}`;
     const nowIso = new Date().toISOString();
     const asOfDate = input.as_of_date ?? nowIso.slice(0, 10);
@@ -1780,10 +1785,14 @@ export interface StockBalancesInput {
   branch_id?: string;
 }
 
+export type StockBalanceRow = Omit<ItemBalanceEntry, 'avgCostMilliPiasters'> & {
+  avgCostMilliPiasters: number | null;
+};
+
 export interface StockBalancesOutput {
   warehouse_id: string;
   branch_id: string;
-  items: ItemBalanceEntry[];
+  items: StockBalanceRow[];
 }
 
 export const inventoryGetBalancesAction = defineAction<StockBalancesInput, StockBalancesOutput>({
@@ -1804,8 +1813,17 @@ export const inventoryGetBalancesAction = defineAction<StockBalancesInput, Stock
   },
   getEntityId: (input) => input.warehouse_id,
   handler: (ctx, input) => {
-    const branchId = input.branch_id ?? resolveBranchForWarehouse(ctx.db, input.warehouse_id);
-    const items = computeAvailableToSell(ctx.db, input.warehouse_id, branchId);
+    const branchId = assertWarehouseBelongsToBranch(ctx.db, input.warehouse_id, input.branch_id);
+    const canViewCost = canActorViewItemCost(
+      ctx.db,
+      ctx.actorType,
+      ctx.actorId,
+      ctx.subjectUserId,
+    );
+    const rawItems = computeAvailableToSell(ctx.db, input.warehouse_id, branchId);
+    const items: StockBalanceRow[] = canViewCost
+      ? rawItems
+      : rawItems.map((row) => ({ ...row, avgCostMilliPiasters: null }));
     return {
       warehouse_id: input.warehouse_id,
       branch_id: branchId,

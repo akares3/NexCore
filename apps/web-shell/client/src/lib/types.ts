@@ -59,6 +59,7 @@ export interface AuthUser {
   role_code: string;
   role_name: string;
   max_order_discount_bps: number;
+  must_change_default_pin?: boolean;
 }
 
 export interface PublicLoginUser {
@@ -319,6 +320,17 @@ export interface PrintConfigData {
   templates: ReceiptTemplateDefinition[];
 }
 
+export interface PrintStationProfileDto {
+  enabled: boolean;
+  printer_name?: string;
+  transport_mode: 'tcp_9100' | 'windows_spooler' | 'browser_preview';
+  paper_width: '80mm' | '58mm';
+  tcp_host: string;
+  tcp_port: number;
+  windows_printer_name: string;
+  arabic_codepage?: 'cp1256' | 'cp864' | 'utf8';
+}
+
 export interface PrintHardwareConfigDto {
   branch_id: string;
   transport_mode: 'tcp_9100' | 'windows_spooler' | 'browser_preview';
@@ -326,9 +338,76 @@ export interface PrintHardwareConfigDto {
   tcp_host: string;
   tcp_port: number;
   windows_printer_name: string;
+  arabic_codepage?: 'cp1256' | 'cp864' | 'utf8';
   open_cash_drawer: boolean;
   auto_print_receipt: boolean;
   auto_print_prep_ticket: boolean;
+  station_profiles?: Record<string, PrintStationProfileDto>;
+}
+
+export interface SecurityAutoLockConfigDto {
+  enabled: boolean;
+  idle_minutes: number;
+  updated_at?: string;
+}
+
+export interface BackupScheduleConfigDto {
+  enabled: boolean;
+  hour: number;
+  minute: number;
+  catch_up_after_hours: number;
+  retain_daily: number;
+  retain_weekly: number;
+  retain_monthly: number;
+  secondary_dir: string | null;
+  updated_at?: string;
+}
+
+export interface BackupSchedulerStatusDto {
+  enabled: boolean;
+  is_stale_over_24h: boolean;
+  hours_since_last_backup: number | null;
+  last_backup_at: string | null;
+  last_verified_at: string | null;
+  last_backup_id: string | null;
+  last_status: 'idle' | 'ok' | 'warning' | 'error';
+  secondary_copy_status: 'skipped' | 'copied' | 'warning' | null;
+  secondary_warning: string | null;
+  last_error: string | null;
+}
+
+export interface BranchShiftControlsDto {
+  branch_id: string;
+  write_off_approval_cap_piasters: number;
+  drawer_cash_alert_piasters: number;
+  kds_auto_fire_on_pay: boolean;
+  updated_at?: string;
+}
+
+export interface UserNexPilotPolicyDto {
+  user_id: string;
+  user_name?: string;
+  role_code: string;
+  allow_cli_agent: boolean;
+  allow_direct_api: boolean;
+  is_owner_default: boolean;
+  updated_at: string | null;
+  updated_by: string | null;
+}
+
+export interface DirectApiMaskedConfigDto {
+  configured: boolean;
+  provider_label: string;
+  base_url: string;
+  model: string;
+  api_key_masked: string | null;
+  updated_at: string | null;
+}
+
+export interface PilotUserMemoryDto {
+  user_id: string;
+  content: string;
+  updated_at: string | null;
 }
 
 export interface PrintQueueJobDto {
@@ -427,6 +506,8 @@ export interface BootstrapData {
   print_hardware_config?: PrintHardwareConfigDto;
   cloud_sync_status?: CloudSyncStatusDto;
   sync_status?: CloudSyncStatusDto;
+  security_auto_lock?: SecurityAutoLockConfigDto;
+  shift_controls?: BranchShiftControlsDto;
 }
 
 export interface OrderItemLine {

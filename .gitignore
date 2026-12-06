@@ -6,6 +6,12 @@ coverage/
 *.db-wal
 *.db-shm
 *.sqlite*
+*.nxcbk
+.backup-master.key
+.env
+.env.*
+*.pem
+license.key
 .nexcore-demo/
 .obsidian/
 .DS_Store

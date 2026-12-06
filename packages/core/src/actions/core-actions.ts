@@ -11,6 +11,13 @@ import {
   type RestoreBackupResult,
   type VerifyBackupResult,
 } from '../backup-engine.js';
+import {
+  getBackupSchedulerStatus,
+  readBackupScheduleConfig,
+  saveBackupScheduleConfig,
+  type BackupScheduleConfig,
+  type BackupSchedulerRuntimeStatus,
+} from '../backup-scheduler.js';
 import { defineAction } from '../define-action.js';
 import {
   replayDeadLetterEvents,
@@ -929,6 +936,9 @@ export interface McpTokenIssueInput {
   issued_by_user_id: string;
   all_branches?: boolean;
   label?: string;
+  subject_user_id?: string | null;
+  auth_session_id?: string | null;
+  deployment_mode?: 'hub' | 'terminal';
 }
 
 export interface McpTokenIssueOutput {
@@ -937,8 +947,94 @@ export interface McpTokenIssueOutput {
   branch_id: string;
   all_branches: boolean;
   label: string | null;
+  subject_user_id: string | null;
+  deployment_mode: 'hub' | 'terminal';
   expires_at: string;
   created_at: string;
+}
+
+/**
+ * Revokes all active MCP bearer tokens bound to a web session (`auth_session_id`)
+ * or a human user (`subject_user_id`), and disables their service accounts immediately.
+ */
+export function revokeMcpTokensForSessionOrUser(
+  db: DatabaseSync,
+  options: {
+    authSessionId?: string | null;
+    subjectUserId?: string | null;
+    reason?: string;
+  },
+): number {
+  const targetSession = options.authSessionId?.trim() || null;
+  const targetUser = options.subjectUserId?.trim() || null;
+  if (!targetSession && !targetUser) {
+    return 0;
+  }
+
+  const activeRows = db
+    .prepare(
+      `SELECT id, issued_by_user_id
+       FROM mcp_tokens
+       WHERE revoked_at IS NULL`,
+    )
+    .all() as Array<{ id: string; issued_by_user_id: string }>;
+
+  if (activeRows.length === 0) {
+    return 0;
+  }
+
+  const metaRows = db
+    .prepare("SELECT key, value_json FROM settings WHERE key LIKE 'mcp_token_meta:%'")
+    .all() as Array<{ key: string; value_json: string }>;
+  const metaMap = new Map<
+    string,
+    { subject_user_id?: string | null; auth_session_id?: string | null }
+  >();
+  for (const m of metaRows) {
+    const id = m.key.slice('mcp_token_meta:'.length);
+    try {
+      metaMap.set(
+        id,
+        JSON.parse(m.value_json) as {
+          subject_user_id?: string | null;
+          auth_session_id?: string | null;
+        },
+      );
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const reason = options.reason ?? 'session_or_user_revoked';
+  const revokeStmt = db.prepare(
+    'UPDATE mcp_tokens SET revoked_at = ?, revoke_reason = ? WHERE id = ? AND revoked_at IS NULL',
+  );
+  const disableSvcStmt = db.prepare(
+    "UPDATE users SET is_active = 0 WHERE id = ? AND role_id = 'role_ai_agent'",
+  );
+
+  let revokedCount = 0;
+  for (const row of activeRows) {
+    const meta = metaMap.get(row.id);
+    const metaSession =
+      typeof meta?.auth_session_id === 'string' ? meta.auth_session_id.trim() : null;
+    const metaUser =
+      typeof meta?.subject_user_id === 'string' ? meta.subject_user_id.trim() : null;
+    const sessionMatch = targetSession !== null && metaSession === targetSession;
+    const userMatch =
+      targetUser !== null &&
+      (metaUser === targetUser || (metaUser === null && row.issued_by_user_id === targetUser));
+    if (sessionMatch || userMatch) {
+      const res = revokeStmt.run(nowIso, reason, row.id);
+      if (Number(res.changes) > 0) {
+        revokedCount += 1;
+      }
+      disableSvcStmt.run(`mcp_token:${row.id}`);
+    }
+  }
+
+  return revokedCount;
 }
 
 function resolveActorRoleAndBranch(
@@ -1009,6 +1105,19 @@ export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpToken
   module: 'core',
   permissionCode: 'core.mcp.manage',
   description: 'Issues a revocable hashed MCP bearer token with an expiration TTL and branch isolation scope.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      branch_id: { type: 'string' },
+      ttl_hours: { type: 'integer' },
+      all_branches: { type: 'boolean' },
+      label: { type: 'string' },
+      subject_user_id: { type: 'string' },
+      deployment_mode: { type: 'string', enum: ['hub', 'terminal'] },
+    },
+    required: ['branch_id', 'ttl_hours'],
+    additionalProperties: true,
+  },
   supportsIdempotency: true,
   supportsDryRun: true,
   entityType: 'mcp_tokens',
@@ -1021,17 +1130,23 @@ export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpToken
     const rawAllBranches = obj['all_branches'];
     const allBranches =
       rawAllBranches === true || rawAllBranches === 1 || rawAllBranches === 'true';
+    const rawDeploy = optionalString(obj, 'deployment_mode');
+    const deploymentMode: 'hub' | 'terminal' = rawDeploy === 'terminal' ? 'terminal' : 'hub';
     return {
       branch_id: requireString(obj, 'branch_id', 'core.mcpToken.issue'),
       ttl_hours: ttlHours,
       issued_by_user_id: optionalString(obj, 'issued_by_user_id') ?? 'user_owner_default',
       all_branches: allBranches,
       label: optionalString(obj, 'label'),
+      subject_user_id: optionalString(obj, 'subject_user_id') ?? null,
+      auth_session_id: optionalString(obj, 'auth_session_id') ?? null,
+      deployment_mode: deploymentMode,
     };
   },
   getEntityId: (_input, output) => output.token_id,
   handler: (ctx, input) => {
     let effectiveIssuedBy = input.issued_by_user_id;
+    let effectiveSubjectUserId = input.subject_user_id ?? null;
     if (ctx.actorType === 'user' && ctx.actorId) {
       const actor = resolveActorRoleAndBranch(ctx.db, ctx.actorId);
       if (!actor) {
@@ -1043,7 +1158,15 @@ export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpToken
       if (actor.role_code !== 'owner' && actor.branch_id && input.branch_id !== actor.branch_id) {
         throw new Error('RBAC_DENIED: CROSS_BRANCH_TOKEN_DENIED');
       }
+      if (
+        actor.role_code !== 'owner' &&
+        effectiveSubjectUserId &&
+        effectiveSubjectUserId !== ctx.actorId
+      ) {
+        throw new Error('RBAC_DENIED: cannot issue MCP token on behalf of another user');
+      }
       effectiveIssuedBy = ctx.actorId;
+      effectiveSubjectUserId = effectiveSubjectUserId ?? ctx.actorId;
     }
 
     const tokenId = `mcp_${crypto.randomUUID()}`;
@@ -1054,6 +1177,8 @@ export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpToken
     const expiresAt = new Date(createdAtMs + input.ttl_hours * 3600_000).toISOString();
     const allBranches = Boolean(input.all_branches);
     const label = input.label ?? null;
+    const deploymentMode: 'hub' | 'terminal' = input.deployment_mode ?? 'hub';
+    const authSessionId = input.auth_session_id ?? null;
 
     ctx.db
       .prepare(
@@ -1069,7 +1194,13 @@ export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpToken
       label,
     });
 
-    if (allBranches || label !== null) {
+    if (
+      allBranches ||
+      label !== null ||
+      effectiveSubjectUserId !== null ||
+      authSessionId !== null ||
+      deploymentMode !== 'hub'
+    ) {
       ctx.db
         .prepare(
           `INSERT INTO settings (key, branch_id, value_json, updated_at)
@@ -1079,7 +1210,13 @@ export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpToken
         .run(
           `mcp_token_meta:${tokenId}`,
           input.branch_id,
-          JSON.stringify({ all_branches: allBranches, label }),
+          JSON.stringify({
+            all_branches: allBranches,
+            label,
+            subject_user_id: effectiveSubjectUserId,
+            auth_session_id: authSessionId,
+            deployment_mode: deploymentMode,
+          }),
           createdAt,
         );
     }
@@ -1090,6 +1227,8 @@ export const coreMcpTokenIssueAction = defineAction<McpTokenIssueInput, McpToken
       branch_id: input.branch_id,
       all_branches: allBranches,
       label,
+      subject_user_id: effectiveSubjectUserId,
+      deployment_mode: deploymentMode,
       expires_at: expiresAt,
       created_at: createdAt,
     };
@@ -1131,17 +1270,25 @@ export const coreMcpTokenListAction = defineAction<
   handler: (ctx, input) => {
     let restrictedBranchId = input.branch_id;
     let excludeAllBranches = false;
+    let selfUserOnlyId: string | null = null;
     if (ctx.actorType === 'user' && ctx.actorId) {
       const actor = resolveActorRoleAndBranch(ctx.db, ctx.actorId);
       if (!actor) {
         throw new Error('RBAC_DENIED: unknown actor');
       }
-      if (actor.role_code !== 'owner' && actor.branch_id) {
-        if (input.branch_id && input.branch_id !== actor.branch_id) {
-          throw new Error('RBAC_DENIED: CROSS_BRANCH_TOKEN_DENIED');
-        }
-        restrictedBranchId = actor.branch_id;
+      if (actor.role_code !== 'owner') {
         excludeAllBranches = true;
+        if (actor.branch_id) {
+          if (input.branch_id && input.branch_id !== actor.branch_id) {
+            throw new Error('RBAC_DENIED: CROSS_BRANCH_TOKEN_DENIED');
+          }
+          restrictedBranchId = actor.branch_id;
+        } else {
+          if (input.branch_id) {
+            throw new Error('RBAC_DENIED: CROSS_BRANCH_TOKEN_DENIED');
+          }
+          selfUserOnlyId = ctx.actorId;
+        }
       }
     }
 
@@ -1200,7 +1347,8 @@ export const coreMcpTokenListAction = defineAction<
           label: meta?.label ?? null,
         };
       })
-      .filter((t) => !(excludeAllBranches && t.all_branches));
+      .filter((t) => !(excludeAllBranches && t.all_branches))
+      .filter((t) => !selfUserOnlyId || t.issued_by_user_id === selfUserOnlyId);
 
     return { tokens };
   },
@@ -1834,6 +1982,13 @@ export const coreUserUpdateAction = defineAction<UserUpdateInput, UserUpdateOutp
         .run(nextName, nextRoleId, nextBranchId, nextActive, input.user_id);
     }
 
+    if (nextActive === 0) {
+      revokeMcpTokensForSessionOrUser(ctx.db, {
+        subjectUserId: input.user_id,
+        reason: 'user_deactivated',
+      });
+    }
+
     return {
       id: current.id,
       name: nextName,
@@ -2235,5 +2390,452 @@ export const coreBackupListAction = defineAction<BackupListInput, BackupListOutp
     ) as unknown as BackupListEntry[];
 
     return { backups };
+  },
+});
+
+// ============================================================
+// 23. Configurable Backup Schedule, Auto-Lock, Shift Controls & Self PIN Change (Phase 12)
+// ============================================================
+
+export interface BackupScheduleOutput {
+  schedule: BackupScheduleConfig;
+  status: BackupSchedulerRuntimeStatus;
+}
+
+export const coreBackupGetScheduleAction = defineAction<
+  Record<string, never>,
+  BackupScheduleOutput
+>({
+  name: 'core.backup.getSchedule',
+  module: 'core',
+  permissionCode: 'core.backup.read',
+  additionalPermissionCodes: ['core.backup.manage'],
+  description: 'Reads the configurable daily backup schedule and verification/staleness status.',
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'settings',
+  validate: () => ({}),
+  getEntityId: () => 'backup_schedule:GLOBAL',
+  handler: (ctx) => ({
+    schedule: readBackupScheduleConfig(ctx.db),
+    status: getBackupSchedulerStatus(ctx.db),
+  }),
+});
+
+export interface BackupScheduleSaveInput {
+  enabled?: boolean;
+  hour?: number;
+  minute?: number;
+  catch_up_after_hours?: number;
+  retain_daily?: number;
+  retain_weekly?: number;
+  retain_monthly?: number;
+  secondary_dir?: string | null;
+}
+
+export const coreBackupSaveScheduleAction = defineAction<
+  BackupScheduleSaveInput,
+  BackupScheduleOutput
+>({
+  name: 'core.backup.saveSchedule',
+  module: 'core',
+  permissionCode: 'core.backup.manage',
+  description: 'Updates the daily backup scheduler configuration (enabled, time, catch-up, retention, secondary directory).',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      enabled: { type: 'boolean' },
+      hour: { type: 'integer' },
+      minute: { type: 'integer' },
+      catch_up_after_hours: { type: 'integer' },
+      retain_daily: { type: 'integer' },
+      retain_weekly: { type: 'integer' },
+      retain_monthly: { type: 'integer' },
+      secondary_dir: { type: ['string', 'null'] },
+    },
+    additionalProperties: false,
+  },
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'settings',
+  validate: (raw) => {
+    const obj = asRecord(raw, 'core.backup.saveSchedule');
+    const secRaw = obj['secondary_dir'];
+    const secondaryDir =
+      secRaw === null
+        ? null
+        : typeof secRaw === 'string'
+          ? secRaw.trim() || null
+          : undefined;
+    return {
+      enabled: optionalBoolean(obj, 'enabled'),
+      hour: optionalInt(obj, 'hour'),
+      minute: optionalInt(obj, 'minute'),
+      catch_up_after_hours: optionalInt(obj, 'catch_up_after_hours'),
+      retain_daily: optionalInt(obj, 'retain_daily'),
+      retain_weekly: optionalInt(obj, 'retain_weekly'),
+      retain_monthly: optionalInt(obj, 'retain_monthly'),
+      secondary_dir: secondaryDir,
+    };
+  },
+  getEntityId: () => 'backup_schedule:GLOBAL',
+  handler: (ctx, input) => {
+    const schedule = saveBackupScheduleConfig(ctx.db, input);
+    return {
+      schedule,
+      status: getBackupSchedulerStatus(ctx.db),
+    };
+  },
+});
+
+export interface SecurityAutoLockConfig {
+  branch_id: string;
+  enabled: boolean;
+  idle_minutes: number;
+  updated_at: string;
+}
+
+export function readSecurityAutoLockConfig(
+  db: DatabaseSync,
+  branchId: string,
+): SecurityAutoLockConfig {
+  const row = db
+    .prepare('SELECT value_json, updated_at FROM settings WHERE key = ? AND branch_id = ?')
+    .get(`security_autolock:${branchId}`, branchId) as
+    | { value_json: string; updated_at: string }
+    | undefined;
+  if (!row) {
+    return { branch_id: branchId, enabled: true, idle_minutes: 5, updated_at: new Date(0).toISOString() };
+  }
+  try {
+    const parsed = JSON.parse(row.value_json) as Partial<SecurityAutoLockConfig>;
+    const idleMinutes =
+      typeof parsed.idle_minutes === 'number' && Number.isInteger(parsed.idle_minutes)
+        ? Math.max(1, Math.min(240, parsed.idle_minutes))
+        : 5;
+    return {
+      branch_id: branchId,
+      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
+      idle_minutes: idleMinutes,
+      updated_at: typeof parsed.updated_at === 'string' ? parsed.updated_at : row.updated_at,
+    };
+  } catch {
+    return { branch_id: branchId, enabled: true, idle_minutes: 5, updated_at: row.updated_at };
+  }
+}
+
+export const coreSecurityGetAutoLockAction = defineAction<
+  { branch_id?: string },
+  SecurityAutoLockConfig
+>({
+  name: 'core.security.getAutoLock',
+  module: 'core',
+  permissionCode: 'core.auth.login',
+  description: 'Reads shared-screen Auto-Lock idle timeout configuration for a branch.',
+  inputSchema: {
+    type: 'object',
+    properties: { branch_id: { type: 'string' } },
+    additionalProperties: false,
+  },
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'settings',
+  validate: (raw) => {
+    const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'core.security.getAutoLock');
+    return { branch_id: optionalString(obj, 'branch_id') };
+  },
+  getEntityId: (input) => `security_autolock:${input.branch_id ?? 'branch_br1'}`,
+  handler: (ctx, input) => {
+    const branchId = input.branch_id ?? 'branch_br1';
+    return readSecurityAutoLockConfig(ctx.db, branchId);
+  },
+});
+
+export const coreSecuritySaveAutoLockAction = defineAction<
+  { branch_id?: string; enabled?: boolean; idle_minutes?: number },
+  SecurityAutoLockConfig
+>({
+  name: 'core.security.saveAutoLock',
+  module: 'core',
+  permissionCode: 'core.branch.manage',
+  description: 'Saves shared-screen Auto-Lock idle timeout configuration for a branch.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      branch_id: { type: 'string' },
+      enabled: { type: 'boolean' },
+      idle_minutes: { type: 'integer' },
+    },
+    additionalProperties: false,
+  },
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'settings',
+  validate: (raw) => {
+    const obj = asRecord(raw, 'core.security.saveAutoLock');
+    const idleMinutes = optionalInt(obj, 'idle_minutes');
+    if (idleMinutes !== undefined && (idleMinutes < 1 || idleMinutes > 240)) {
+      throw new Error('idle_minutes must be between 1 and 240');
+    }
+    return {
+      branch_id: optionalString(obj, 'branch_id'),
+      enabled: optionalBoolean(obj, 'enabled'),
+      idle_minutes: idleMinutes,
+    };
+  },
+  getEntityId: (_input, output) => `security_autolock:${output.branch_id}`,
+  handler: (ctx, input) => {
+    const branchId = input.branch_id ?? 'branch_br1';
+    const current = readSecurityAutoLockConfig(ctx.db, branchId);
+    const nowIso = new Date().toISOString();
+    const next: SecurityAutoLockConfig = {
+      branch_id: branchId,
+      enabled: input.enabled ?? current.enabled,
+      idle_minutes: input.idle_minutes ?? current.idle_minutes,
+      updated_at: nowIso,
+    };
+    ctx.db
+      .prepare(
+        `INSERT INTO settings (key, branch_id, value_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(key, branch_id) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      )
+      .run(`security_autolock:${branchId}`, branchId, JSON.stringify(next), nowIso);
+    return next;
+  },
+});
+
+export interface BranchShiftControlsConfig {
+  branch_id: string;
+  write_off_approval_cap_piasters: number;
+  drawer_cash_alert_piasters: number;
+  kds_auto_fire_on_pay: boolean;
+  updated_at: string;
+}
+
+export function readBranchShiftControls(
+  db: DatabaseSync,
+  branchId: string,
+): BranchShiftControlsConfig {
+  const row = db
+    .prepare('SELECT value_json, updated_at FROM settings WHERE key = ? AND branch_id = ?')
+    .get(`shift_controls:${branchId}`, branchId) as
+    | { value_json: string; updated_at: string }
+    | undefined;
+  const defaults: BranchShiftControlsConfig = {
+    branch_id: branchId,
+    write_off_approval_cap_piasters: 50_000,
+    drawer_cash_alert_piasters: 500_000,
+    kds_auto_fire_on_pay: true,
+    updated_at: new Date(0).toISOString(),
+  };
+  if (!row) {
+    return defaults;
+  }
+  try {
+    const parsed = JSON.parse(row.value_json) as Partial<BranchShiftControlsConfig>;
+    return {
+      branch_id: branchId,
+      write_off_approval_cap_piasters:
+        typeof parsed.write_off_approval_cap_piasters === 'number' &&
+        Number.isInteger(parsed.write_off_approval_cap_piasters) &&
+        parsed.write_off_approval_cap_piasters >= 0
+          ? parsed.write_off_approval_cap_piasters
+          : defaults.write_off_approval_cap_piasters,
+      drawer_cash_alert_piasters:
+        typeof parsed.drawer_cash_alert_piasters === 'number' &&
+        Number.isInteger(parsed.drawer_cash_alert_piasters) &&
+        parsed.drawer_cash_alert_piasters >= 0
+          ? parsed.drawer_cash_alert_piasters
+          : defaults.drawer_cash_alert_piasters,
+      kds_auto_fire_on_pay:
+        typeof parsed.kds_auto_fire_on_pay === 'boolean'
+          ? parsed.kds_auto_fire_on_pay
+          : defaults.kds_auto_fire_on_pay,
+      updated_at: typeof parsed.updated_at === 'string' ? parsed.updated_at : row.updated_at,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export const coreShiftControlsGetAction = defineAction<
+  { branch_id?: string },
+  BranchShiftControlsConfig
+>({
+  name: 'core.shiftControls.get',
+  module: 'core',
+  permissionCode: 'pos.order.read',
+  additionalPermissionCodes: ['core.branch.manage'],
+  description: 'Reads branch shift cash controls (write-off cap, drawer alert threshold, KDS auto-fire).',
+  inputSchema: {
+    type: 'object',
+    properties: { branch_id: { type: 'string' } },
+    additionalProperties: false,
+  },
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'settings',
+  validate: (raw) => {
+    const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'core.shiftControls.get');
+    return { branch_id: optionalString(obj, 'branch_id') };
+  },
+  getEntityId: (input) => `shift_controls:${input.branch_id ?? 'branch_br1'}`,
+  handler: (ctx, input) => readBranchShiftControls(ctx.db, input.branch_id ?? 'branch_br1'),
+});
+
+export const coreShiftControlsSaveAction = defineAction<
+  {
+    branch_id?: string;
+    write_off_approval_cap_piasters?: number;
+    drawer_cash_alert_piasters?: number;
+    kds_auto_fire_on_pay?: boolean;
+  },
+  BranchShiftControlsConfig
+>({
+  name: 'core.shiftControls.save',
+  module: 'core',
+  permissionCode: 'core.branch.manage',
+  description: 'Updates branch shift cash controls (write-off cap, drawer cash alert limit, KDS auto-fire).',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      branch_id: { type: 'string' },
+      write_off_approval_cap_piasters: { type: 'integer' },
+      drawer_cash_alert_piasters: { type: 'integer' },
+      kds_auto_fire_on_pay: { type: 'boolean' },
+    },
+    additionalProperties: false,
+  },
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'settings',
+  validate: (raw) => {
+    const obj = asRecord(raw, 'core.shiftControls.save');
+    const cap = optionalInt(obj, 'write_off_approval_cap_piasters');
+    if (cap !== undefined && cap < 0) {
+      throw new Error('write_off_approval_cap_piasters must be >= 0');
+    }
+    const alert = optionalInt(obj, 'drawer_cash_alert_piasters');
+    if (alert !== undefined && alert < 0) {
+      throw new Error('drawer_cash_alert_piasters must be >= 0');
+    }
+    return {
+      branch_id: optionalString(obj, 'branch_id'),
+      write_off_approval_cap_piasters: cap,
+      drawer_cash_alert_piasters: alert,
+      kds_auto_fire_on_pay: optionalBoolean(obj, 'kds_auto_fire_on_pay'),
+    };
+  },
+  getEntityId: (_input, output) => `shift_controls:${output.branch_id}`,
+  handler: (ctx, input) => {
+    const branchId = input.branch_id ?? 'branch_br1';
+    const current = readBranchShiftControls(ctx.db, branchId);
+    const nowIso = new Date().toISOString();
+    const next: BranchShiftControlsConfig = {
+      branch_id: branchId,
+      write_off_approval_cap_piasters:
+        input.write_off_approval_cap_piasters ?? current.write_off_approval_cap_piasters,
+      drawer_cash_alert_piasters:
+        input.drawer_cash_alert_piasters ?? current.drawer_cash_alert_piasters,
+      kds_auto_fire_on_pay: input.kds_auto_fire_on_pay ?? current.kds_auto_fire_on_pay,
+      updated_at: nowIso,
+    };
+    ctx.db
+      .prepare(
+        `INSERT INTO settings (key, branch_id, value_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(key, branch_id) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      )
+      .run(`shift_controls:${branchId}`, branchId, JSON.stringify(next), nowIso);
+    return next;
+  },
+});
+
+export interface ChangeOwnPinInput {
+  user_id?: string;
+  current_pin: string;
+  new_pin: string;
+}
+
+export interface ChangeOwnPinOutput {
+  user_id: string;
+  pin_updated: boolean;
+  updated_at: string;
+}
+
+export const coreUserChangeOwnPinAction = defineAction<ChangeOwnPinInput, ChangeOwnPinOutput>({
+  name: 'core.user.changeOwnPin',
+  module: 'core',
+  permissionCode: 'core.auth.login',
+  description: 'Allows an authenticated user to change their own PIN after verifying current PIN and rejecting 0000.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      current_pin: { type: 'string' },
+      new_pin: { type: 'string' },
+    },
+    required: ['current_pin', 'new_pin'],
+    additionalProperties: false,
+  },
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'users',
+  validate: (raw) => {
+    const obj = asRecord(raw, 'core.user.changeOwnPin');
+    const currentPin = requireString(obj, 'current_pin', 'core.user.changeOwnPin');
+    const newPin = requireString(obj, 'new_pin', 'core.user.changeOwnPin').trim();
+    if (!/^\d{4,12}$/.test(newPin)) {
+      throw new Error('INVALID_PIN_FORMAT: new_pin must be 4 to 12 digits');
+    }
+    if (newPin === '0000') {
+      throw new Error('DEFAULT_PIN_FORBIDDEN: new_pin cannot be 0000');
+    }
+    return {
+      user_id: optionalString(obj, 'user_id'),
+      current_pin: currentPin,
+      new_pin: newPin,
+    };
+  },
+  getEntityId: (input, output) => output.user_id || input.user_id || 'self',
+  handler: (ctx, input) => {
+    const targetUserId = ctx.actorType === 'user' && ctx.actorId ? ctx.actorId : input.user_id;
+    if (!targetUserId) {
+      throw new Error('RBAC_DENIED: authenticated user required for core.user.changeOwnPin');
+    }
+    if (ctx.actorType === 'user' && input.user_id && input.user_id !== ctx.actorId) {
+      throw new Error('RBAC_DENIED: users can only change their own PIN via changeOwnPin');
+    }
+    const row = ctx.db
+      .prepare('SELECT id, pin_code_hash, is_active FROM users WHERE id = ?')
+      .get(targetUserId) as { id: string; pin_code_hash: string; is_active: number } | undefined;
+    if (!row || row.is_active !== 1) {
+      throw new Error('USER_NOT_FOUND_OR_INACTIVE');
+    }
+    if (!verifyPinOrPassword(input.current_pin, row.pin_code_hash)) {
+      throw new Error('INVALID_CURRENT_PIN: current PIN verification failed');
+    }
+    const nextHash = hashPinOrPassword(input.new_pin);
+    clearUserPinLockoutMirror(ctx.db, targetUserId);
+    ctx.db
+      .prepare(
+        `UPDATE users
+         SET pin_code_hash = ?, pin_failed_attempts = 0, pin_locked_until = NULL
+         WHERE id = ?`,
+      )
+      .run(nextHash, targetUserId);
+    return {
+      user_id: targetUserId,
+      pin_updated: true,
+      updated_at: new Date().toISOString(),
+    };
   },
 });

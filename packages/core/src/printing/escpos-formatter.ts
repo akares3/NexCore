@@ -1,6 +1,17 @@
 export type EscPosPaperWidth = '80mm' | '58mm';
 
+export type EscPosArabicCodepage = 'utf8' | 'cp1256' | 'cp864';
+
 export type PrintTransportMode = 'tcp_9100' | 'windows_spooler' | 'browser_preview';
+
+export interface PrinterEndpointProfile {
+  transport_mode: PrintTransportMode;
+  paper_width: EscPosPaperWidth;
+  tcp_host: string;
+  tcp_port: number;
+  windows_printer_name: string;
+  arabic_codepage?: EscPosArabicCodepage;
+}
 
 export interface PrintHardwareConfig {
   branch_id: string;
@@ -12,6 +23,12 @@ export interface PrintHardwareConfig {
   open_cash_drawer: boolean;
   auto_print_receipt: boolean;
   auto_print_prep_ticket: boolean;
+  arabic_codepage?: EscPosArabicCodepage;
+  profiles?: {
+    receipt?: PrinterEndpointProfile;
+    kitchen?: PrinterEndpointProfile;
+    bar?: PrinterEndpointProfile;
+  };
   updated_at: string;
 }
 
@@ -29,6 +46,7 @@ export interface EscPosPrintableJob {
 export interface EscPosFormatOptions {
   paperWidth?: EscPosPaperWidth;
   openCashDrawer?: boolean;
+  codepage?: EscPosArabicCodepage;
 }
 
 export interface TestPrintPayload {
@@ -44,8 +62,142 @@ export interface TestPrintPayload {
 }
 
 const ESC_INIT = Buffer.from([0x1b, 0x40]); // ESC @
+const ESC_SELECT_CP1256 = Buffer.from([0x1b, 0x74, 0x16]); // ESC t 22 (Windows-1256 Arabic)
+const ESC_SELECT_CP864 = Buffer.from([0x1b, 0x74, 0x1e]); // ESC t 30 (IBM CP864 Arabic)
 const ESC_CASH_DRAWER_KICK = Buffer.from([0x1b, 0x70, 0x00, 0x19, 0xfa]); // ESC p 0 25 250
 const GS_CUT_FULL = Buffer.from([0x0a, 0x0a, 0x1d, 0x56, 0x00]); // LF LF GS V 0
+
+const CP1256_ARABIC_MAP: Record<number, number> = {
+  0x060c: 0xa1, // Arabic comma
+  0x061b: 0xba, // Arabic semicolon
+  0x061f: 0xbf, // Arabic question mark
+  0x0621: 0xc1, // Hamza
+  0x0622: 0xc2, // Alef Madda
+  0x0623: 0xc3, // Alef Hamza above
+  0x0624: 0xc4, // Waw Hamza
+  0x0625: 0xc5, // Alef Hamza below
+  0x0626: 0xc6, // Yeh Hamza
+  0x0627: 0xc7, // Alef
+  0x0628: 0xc8, // Beh
+  0x0629: 0xc9, // Teh Marbuta
+  0x062a: 0xca, // Teh
+  0x062b: 0xcb, // Theh
+  0x062c: 0xcc, // Jeem
+  0x062d: 0xcd, // Hah
+  0x062e: 0xce, // Khah
+  0x062f: 0xcf, // Dal
+  0x0630: 0xd0, // Thal
+  0x0631: 0xd1, // Reh
+  0x0632: 0xd2, // Zain
+  0x0633: 0xd3, // Seen
+  0x0634: 0xd4, // Sheen
+  0x0635: 0xd5, // Sad
+  0x0636: 0xd6, // Dad
+  0x0637: 0xd8, // Tah
+  0x0638: 0xd9, // Zah
+  0x0639: 0xda, // Ain
+  0x063a: 0xdb, // Ghain
+  0x0640: 0xdc, // Tatweel
+  0x0641: 0xdd, // Feh
+  0x0642: 0xde, // Qaf
+  0x0643: 0xdf, // Kaf
+  0x0644: 0xe1, // Lam
+  0x0645: 0xe3, // Meem
+  0x0646: 0xe4, // Noon
+  0x0647: 0xe5, // Heh
+  0x0648: 0xe6, // Waw
+  0x0649: 0xec, // Alef Maksura
+  0x064a: 0xed, // Yeh
+  0x064b: 0xf0,
+  0x064c: 0xf1,
+  0x064d: 0xf2,
+  0x064e: 0xf3,
+  0x064f: 0xf5,
+  0x0650: 0xf6,
+  0x0651: 0xf8,
+  0x0652: 0xfa,
+};
+
+const CP864_ARABIC_MAP: Record<number, number> = {
+  0x060c: 0xac,
+  0x061b: 0xbb,
+  0x061f: 0xbf,
+  0x0621: 0xc1,
+  0x0622: 0xc2,
+  0x0623: 0xc3,
+  0x0624: 0xc4,
+  0x0625: 0xc5,
+  0x0626: 0xc6,
+  0x0627: 0xc7,
+  0x0628: 0xc8,
+  0x0629: 0xc9,
+  0x062a: 0xca,
+  0x062b: 0xcb,
+  0x062c: 0xcc,
+  0x062d: 0xcd,
+  0x062e: 0xce,
+  0x062f: 0xcf,
+  0x0630: 0xd0,
+  0x0631: 0xd1,
+  0x0632: 0xd2,
+  0x0633: 0xd3,
+  0x0634: 0xd4,
+  0x0635: 0xd5,
+  0x0636: 0xd6,
+  0x0637: 0xd7,
+  0x0638: 0xd8,
+  0x0639: 0xd9,
+  0x063a: 0xda,
+  0x0640: 0xe0,
+  0x0641: 0xe1,
+  0x0642: 0xe2,
+  0x0643: 0xe3,
+  0x0644: 0xe4,
+  0x0645: 0xe5,
+  0x0646: 0xe6,
+  0x0647: 0xe7,
+  0x0648: 0xe8,
+  0x0649: 0xe9,
+  0x064a: 0xea,
+  0x0660: 0xb0,
+  0x0661: 0xb1,
+  0x0662: 0xb2,
+  0x0663: 0xb3,
+  0x0664: 0xb4,
+  0x0665: 0xb5,
+  0x0666: 0xb6,
+  0x0667: 0xb7,
+  0x0668: 0xb8,
+  0x0669: 0xb9,
+};
+
+export function encodeTextForEscPos(text: string, codepage: EscPosArabicCodepage = 'utf8'): Buffer {
+  if (codepage === 'utf8') {
+    return Buffer.from(text, 'utf8');
+  }
+  const map = codepage === 'cp864' ? CP864_ARABIC_MAP : CP1256_ARABIC_MAP;
+  const bytes: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes.push(code);
+      continue;
+    }
+    if (code >= 0x0660 && code <= 0x0669 && codepage === 'cp1256') {
+      bytes.push(0x30 + (code - 0x0660));
+      continue;
+    }
+    const mapped = map[code];
+    if (mapped !== undefined) {
+      bytes.push(mapped);
+    } else if (code === 0x2014 || code === 0x2013) {
+      bytes.push(0x2d);
+    } else {
+      bytes.push(0x3f); // '?'
+    }
+  }
+  return Buffer.from(bytes);
+}
 
 export function getColumnsForPaperWidth(paperWidth: EscPosPaperWidth): 32 | 48 {
   return paperWidth === '58mm' ? 32 : 48;
@@ -242,11 +394,42 @@ export function formatEscPosDocument(
         const lineTotal =
           readNumberField(item, 'line_total_piasters') ??
           readNumberField(item, 'unit_price_piasters');
+        const notes = readStringField(item, 'notes');
         const left = `${qty}x ${name}`;
         if (job.document_type === 'prep_ticket' || lineTotal === null) {
           lines.push(...wrapLine(left, cols));
+          if (notes) {
+            lines.push(...wrapLine(`  * ${notes}`, cols));
+          }
         } else {
           lines.push(...formatTwoColumns(left, formatPiasters(lineTotal), cols));
+        }
+      }
+      structuredRendered = true;
+    }
+
+    const stations = parsedPayload['stations'];
+    if (Array.isArray(stations) && stations.length > 0 && !Array.isArray(items)) {
+      for (const stRaw of stations) {
+        const stObj = asRecord(stRaw);
+        if (!stObj) continue;
+        const stName = readStringField(stObj, 'station') ?? 'kitchen';
+        lines.push(divider);
+        lines.push(...formatTwoColumns('Station:', stName.toUpperCase(), cols));
+        const stItems = stObj['items'];
+        if (Array.isArray(stItems)) {
+          for (const itemRaw of stItems) {
+            const item = asRecord(itemRaw);
+            if (!item) continue;
+            const name =
+              readStringField(item, 'item_name') ?? readStringField(item, 'name') ?? 'Item';
+            const qty = readNumberField(item, 'quantity') ?? 1;
+            const notes = readStringField(item, 'notes');
+            lines.push(...wrapLine(`${qty}x ${name}`, cols));
+            if (notes) {
+              lines.push(...wrapLine(`  * ${notes}`, cols));
+            }
+          }
         }
       }
       structuredRendered = true;
@@ -306,8 +489,15 @@ export function formatEscPosDocument(
   }
 
   lines.push(doubleDivider);
-  const bodyBuf = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
-  const chunks: Buffer[] = [ESC_INIT, bodyBuf];
+  const codepage: EscPosArabicCodepage = options?.codepage ?? 'utf8';
+  const bodyBuf = encodeTextForEscPos(`${lines.join('\n')}\n`, codepage);
+  const chunks: Buffer[] = [ESC_INIT];
+  if (codepage === 'cp1256') {
+    chunks.push(ESC_SELECT_CP1256);
+  } else if (codepage === 'cp864') {
+    chunks.push(ESC_SELECT_CP864);
+  }
+  chunks.push(bodyBuf);
   if (options?.openCashDrawer) {
     chunks.push(ESC_CASH_DRAWER_KICK);
   }

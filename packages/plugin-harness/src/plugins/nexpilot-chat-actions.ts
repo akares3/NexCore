@@ -3,10 +3,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { defineAction, type ActionTransactionContext } from '@nexcore/core';
 import {
   PilotChatSessionStore,
+  PilotUserMemoryStore,
   sanitizeSafeChatBranchId,
   type ChatTurnRole,
   type PilotChatProposalRef,
   type PilotChatSession,
+  type PilotUserMemoryPayload,
 } from '../chat-session-store.js';
 import {
   PilotQuickPromptStore,
@@ -42,9 +44,14 @@ function optionalStr(obj: Record<string, unknown>, key: string): string | undefi
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-function assertBranchScopeForUser(ctx: ActionTransactionContext, branchId: string): void {
-  if (ctx.actorType !== 'user' || !ctx.actorId) {
-    return;
+function assertBranchScopeForUser(
+  ctx: ActionTransactionContext,
+  branchId: string,
+): { userId: string | null; isOwner: boolean } {
+  const effectiveUserId =
+    ctx.actorType === 'ai_agent' ? (ctx.subjectUserId ?? ctx.actorId) : ctx.actorId;
+  if (ctx.actorType === 'system' || !effectiveUserId) {
+    return { userId: effectiveUserId ?? null, isOwner: ctx.actorType === 'system' };
   }
   const row = ctx.db
     .prepare(
@@ -53,16 +60,17 @@ function assertBranchScopeForUser(ctx: ActionTransactionContext, branchId: strin
        JOIN roles r ON r.id = u.role_id
        WHERE u.id = ? AND u.is_active = 1`,
     )
-    .get(ctx.actorId) as { role_code: string; branch_id: string | null } | undefined;
+    .get(effectiveUserId) as { role_code: string; branch_id: string | null } | undefined;
 
   if (!row) {
     throw new Error('RBAC_DENIED: active user required for NexPilot chat');
   }
   if (row.role_code === 'manager' && row.branch_id && row.branch_id !== branchId) {
     throw new Error(
-      `BRANCH_ACCESS_DENIED: manager '${ctx.actorId}' cannot access NexPilot chats for branch '${branchId}'`,
+      `BRANCH_ACCESS_DENIED: manager '${effectiveUserId}' cannot access NexPilot chats for branch '${branchId}'`,
     );
   }
+  return { userId: effectiveUserId, isOwner: row.role_code === 'owner' };
 }
 
 function resolveDefaultBranchId(db: DatabaseSync): string {
@@ -88,7 +96,7 @@ export const nexpilotChatListSessionsAction = defineAction<
   name: 'nexpilot.chat.listSessions',
   module: 'pilot',
   permissionCode: 'accounting.reports.read',
-  additionalPermissionCodes: ['core.audit.read', 'core.rbac.override'],
+  additionalPermissionCodes: ['pos.order.read', 'core.audit.read', 'core.rbac.override'],
   description: 'Lists local NexPilot chat sessions isolated strictly to the requested branch.',
   supportsIdempotency: false,
   supportsDryRun: true,
@@ -109,11 +117,14 @@ export const nexpilotChatListSessionsAction = defineAction<
     const branchId = sanitizeSafeChatBranchId(
       input.branch_id ?? resolveDefaultBranchId(ctx.db),
     );
-    assertBranchScopeForUser(ctx, branchId);
+    const scope = assertBranchScopeForUser(ctx, branchId);
     const store = new PilotChatSessionStore();
     return {
       branch_id: branchId,
-      sessions: store.listSessions(branchId),
+      sessions: store.listSessions(branchId, {
+        userId: scope.userId,
+        isOwner: scope.isOwner,
+      }),
     };
   },
 });
@@ -135,7 +146,7 @@ export const nexpilotChatGetSessionAction = defineAction<
   name: 'nexpilot.chat.getSession',
   module: 'pilot',
   permissionCode: 'accounting.reports.read',
-  additionalPermissionCodes: ['core.audit.read', 'core.rbac.override'],
+  additionalPermissionCodes: ['pos.order.read', 'core.audit.read', 'core.rbac.override'],
   description: 'Reads a single branch-scoped NexPilot chat session.',
   supportsIdempotency: false,
   supportsDryRun: true,
@@ -153,11 +164,14 @@ export const nexpilotChatGetSessionAction = defineAction<
     return `${input.branch_id}:${input.session_id}`;
   },
   handler(ctx, input) {
-    assertBranchScopeForUser(ctx, input.branch_id);
+    const scope = assertBranchScopeForUser(ctx, input.branch_id);
     const store = new PilotChatSessionStore();
     return {
       branch_id: input.branch_id,
-      session: store.getSession(input.branch_id, input.session_id),
+      session: store.getSession(input.branch_id, input.session_id, {
+        userId: scope.userId,
+        isOwner: scope.isOwner,
+      }),
     };
   },
 });
@@ -180,7 +194,7 @@ export const nexpilotChatAppendTurnAction = defineAction<
   name: 'nexpilot.chat.appendTurn',
   module: 'pilot',
   permissionCode: 'core.rbac.override',
-  additionalPermissionCodes: ['core.module.manage'],
+  additionalPermissionCodes: ['pos.order.read', 'accounting.reports.read', 'core.module.manage'],
   description: 'Appends a user or assistant turn to a branch-scoped NexPilot chat session.',
   supportsIdempotency: true,
   supportsDryRun: true,
@@ -230,12 +244,13 @@ export const nexpilotChatAppendTurnAction = defineAction<
     return output?.session_id ?? input.session_id ?? input.branch_id;
   },
   handler(ctx, input) {
-    assertBranchScopeForUser(ctx, input.branch_id);
+    const scope = assertBranchScopeForUser(ctx, input.branch_id);
     if (ctx.dryRun) {
       const nowIso = new Date().toISOString();
       return {
         session_id: input.session_id ?? `chat_${crypto.randomUUID()}`,
         branch_id: input.branch_id,
+        user_id: scope.userId,
         title: input.title ?? input.content.slice(0, 48),
         engine: input.engine ?? 'opencode',
         ...(input.model ? { model: input.model } : {}),
@@ -258,6 +273,7 @@ export const nexpilotChatAppendTurnAction = defineAction<
     const store = new PilotChatSessionStore();
     return store.appendTurn({
       branchId: input.branch_id,
+      userId: scope.userId,
       sessionId: input.session_id,
       title: input.title,
       engine: input.engine,
@@ -287,7 +303,7 @@ export const nexpilotChatDeleteSessionAction = defineAction<
   name: 'nexpilot.chat.deleteSession',
   module: 'pilot',
   permissionCode: 'core.rbac.override',
-  additionalPermissionCodes: ['core.module.manage'],
+  additionalPermissionCodes: ['pos.order.read', 'accounting.reports.read', 'core.module.manage'],
   description: 'Deletes a branch-scoped NexPilot chat session.',
   supportsIdempotency: true,
   supportsDryRun: true,
@@ -306,19 +322,26 @@ export const nexpilotChatDeleteSessionAction = defineAction<
     return `${input.branch_id}:${input.session_id}`;
   },
   handler(ctx, input) {
-    assertBranchScopeForUser(ctx, input.branch_id);
+    const scope = assertBranchScopeForUser(ctx, input.branch_id);
     const store = new PilotChatSessionStore();
     if (ctx.dryRun) {
       return {
         branch_id: input.branch_id,
         session_id: input.session_id,
-        deleted: store.getSession(input.branch_id, input.session_id) !== null,
+        deleted:
+          store.getSession(input.branch_id, input.session_id, {
+            userId: scope.userId,
+            isOwner: scope.isOwner,
+          }) !== null,
       };
     }
     return {
       branch_id: input.branch_id,
       session_id: input.session_id,
-      deleted: store.deleteSession(input.branch_id, input.session_id),
+      deleted: store.deleteSession(input.branch_id, input.session_id, {
+        userId: scope.userId,
+        isOwner: scope.isOwner,
+      }),
     };
   },
 });
@@ -475,5 +498,106 @@ export const nexpilotQuickPromptDeleteAction = defineAction<
       id: input.id,
       deleted: store.deleteQuickPrompt(input.id),
     };
+  },
+});
+
+export interface PilotMemoryGetInput {
+  user_id?: string;
+}
+
+export const nexpilotMemoryGetAction = defineAction<PilotMemoryGetInput, PilotUserMemoryPayload>({
+  name: 'nexpilot.memory.get',
+  module: 'pilot',
+  permissionCode: 'accounting.reports.read',
+  additionalPermissionCodes: ['pos.order.read', 'core.audit.read', 'core.rbac.override'],
+  description: 'Reads the current authenticated user sanitized NexPilot memory (<= 4 KB).',
+  supportsIdempotency: false,
+  supportsDryRun: true,
+  isWrite: false,
+  entityType: 'nexpilot_memory',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      user_id: { type: 'string', description: 'Optional user ID (must match caller unless Owner).' },
+    },
+    additionalProperties: false,
+  },
+  validate(raw) {
+    const obj = asObject(raw, 'nexpilot.memory.get');
+    return { user_id: optionalStr(obj, 'user_id') };
+  },
+  getEntityId: (input) => input.user_id ?? 'self',
+  handler(ctx, input) {
+    const callerId =
+      ctx.actorType === 'ai_agent' ? (ctx.subjectUserId ?? ctx.actorId) : ctx.actorId;
+    const targetId = input.user_id ?? callerId ?? 'user_owner_default';
+    if (ctx.actorType !== 'system' && callerId && targetId !== callerId) {
+      const roleRow = ctx.db
+        .prepare('SELECT r.code AS role_code FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?')
+        .get(callerId) as { role_code: string } | undefined;
+      if (roleRow?.role_code !== 'owner') {
+        throw new Error('RBAC_DENIED: users can only read their own NexPilot memory');
+      }
+    }
+    const store = new PilotUserMemoryStore();
+    return store.getMemory(targetId);
+  },
+});
+
+export interface PilotMemorySaveInput {
+  user_id?: string;
+  notes: string;
+}
+
+export const nexpilotMemorySaveAction = defineAction<PilotMemorySaveInput, PilotUserMemoryPayload>({
+  name: 'nexpilot.memory.save',
+  module: 'pilot',
+  permissionCode: 'core.rbac.override',
+  additionalPermissionCodes: ['pos.order.read', 'accounting.reports.read'],
+  description:
+    'Saves sanitized personal NexPilot memory for the caller (<= 4 KB UTF-8, prompt tags stripped).',
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'nexpilot_memory',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      user_id: { type: 'string', description: 'Optional user ID (must match caller unless Owner).' },
+      notes: { type: 'string', description: 'Personal context notes (max 4 KB UTF-8).' },
+    },
+    required: ['notes'],
+    additionalProperties: false,
+  },
+  validate(raw) {
+    const obj = asObject(raw, 'nexpilot.memory.save');
+    const notes = typeof obj['notes'] === 'string' ? obj['notes'] : '';
+    return {
+      user_id: optionalStr(obj, 'user_id'),
+      notes,
+    };
+  },
+  getEntityId: (input) => input.user_id ?? 'self',
+  handler(ctx, input) {
+    const callerId =
+      ctx.actorType === 'ai_agent' ? (ctx.subjectUserId ?? ctx.actorId) : ctx.actorId;
+    const targetId = input.user_id ?? callerId ?? 'user_owner_default';
+    if (ctx.actorType !== 'system' && callerId && targetId !== callerId) {
+      const roleRow = ctx.db
+        .prepare('SELECT r.code AS role_code FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?')
+        .get(callerId) as { role_code: string } | undefined;
+      if (roleRow?.role_code !== 'owner') {
+        throw new Error('RBAC_DENIED: users can only update their own NexPilot memory');
+      }
+    }
+    const store = new PilotUserMemoryStore();
+    if (ctx.dryRun) {
+      return {
+        user_id: targetId,
+        notes: input.notes,
+        updated_at: new Date().toISOString(),
+      };
+    }
+    return store.saveMemory(targetId, input.notes);
   },
 });

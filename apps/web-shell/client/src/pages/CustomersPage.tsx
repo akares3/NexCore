@@ -25,6 +25,7 @@ import {
   apiGet,
   callKernelAction,
   fetchDocumentContext,
+  updateCustomerApi,
 } from '../lib/api';
 import {
   formatDateShort,
@@ -73,10 +74,12 @@ export function CustomersPage(props: {
 
   // Add/Edit Customer Drawer
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+  const [editingCustomerId, setEditingCustomerId] = useState<string | null>(null);
   const [name, setName] = useState<string>('');
   const [phone, setPhone] = useState<string>('');
   const [address, setAddress] = useState<string>('');
   const [email, setEmail] = useState<string>('');
+  const [taxId, setTaxId] = useState<string>('');
   const [saveBusy, setSaveBusy] = useState<boolean>(false);
 
   // Inspect Customer Profile & Timeline Drawer
@@ -90,12 +93,17 @@ export function CustomersPage(props: {
     props.bootstrap.devices[0]?.id ??
     'device_srv_br1';
 
-  const loadCustomers = async (qStr = search): Promise<void> => {
+  const loadCustomers = async (
+    qStr = search,
+    seg: CustomerSegment = segment,
+  ): Promise<void> => {
     setLoading(true);
     try {
-      const url = qStr.trim()
-        ? `/api/customers?q=${encodeURIComponent(qStr.trim())}`
-        : '/api/customers';
+      const qs = new URLSearchParams();
+      if (qStr.trim()) qs.set('q', qStr.trim());
+      if (seg && seg !== 'all') qs.set('segment', seg);
+      if (activeBranchId) qs.set('branch_id', activeBranchId);
+      const url = qs.toString() ? `/api/customers?${qs.toString()}` : '/api/customers';
       const res = await apiGet<{
         ok: boolean;
         error?: string;
@@ -110,8 +118,11 @@ export function CustomersPage(props: {
   };
 
   useEffect(() => {
-    void loadCustomers('');
-  }, []);
+    const timer = window.setTimeout(() => {
+      void loadCustomers(search, segment);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [search, segment, activeBranchId]);
 
   useEffect(() => {
     if (props.quickAction) {
@@ -159,27 +170,42 @@ export function CustomersPage(props: {
 
   const handleSaveCustomer = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
-    if (!name.trim() || !phone.trim()) return;
+    if (!name.trim()) return;
+    if (!editingCustomerId && !phone.trim()) return;
     setSaveBusy(true);
     try {
-      await callKernelAction({
-        action: 'crm.customer.upsert',
-        payload: {
+      if (editingCustomerId) {
+        const updated = await updateCustomerApi(editingCustomerId, {
           name: name.trim(),
-          phone: phone.trim(),
-          address: address.trim() || undefined,
-          email: email.trim() || undefined,
-        },
-        actorId: props.user.id,
-        deviceId: activeDeviceId,
-      });
+          ...(phone.trim() && !phone.includes('•') ? { phone: phone.trim() } : {}),
+          address: address.trim() || null,
+          email: email.trim() || null,
+          tax_id: taxId.trim() || null,
+        });
+        setSelectedCustomer(updated);
+      } else {
+        await callKernelAction({
+          action: 'crm.customer.upsert',
+          payload: {
+            name: name.trim(),
+            phone: phone.trim(),
+            address: address.trim() || undefined,
+            email: email.trim() || undefined,
+            tax_id: taxId.trim() || undefined,
+          },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        });
+      }
       setDrawerOpen(false);
+      setEditingCustomerId(null);
       setName('');
       setPhone('');
       setAddress('');
       setEmail('');
-      props.notify('success', 'تم حفظ بيانات العميل في NexCRM بنجاح.');
-      await Promise.all([loadCustomers(search), props.onRefresh()]);
+      setTaxId('');
+      props.notify('success', tx('تم حفظ بيانات العميل بنجاح', 'Customer saved'));
+      await Promise.all([loadCustomers(search, segment), props.onRefresh()]);
     } catch (err: unknown) {
       props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
     } finally {
@@ -429,7 +455,7 @@ export function CustomersPage(props: {
               onChange={(e) => setPhone(e.target.value)}
               placeholder="010xxxxxxxx"
               className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)] tabular-nums"
-              required
+              required={!editingCustomerId}
             />
           </div>
           <div>
@@ -441,6 +467,18 @@ export function CustomersPage(props: {
               value={address}
               onChange={(e) => setAddress(e.target.value)}
               className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {t('taxIdLabel')}
+            </label>
+            <input
+              type="text"
+              value={taxId}
+              onChange={(e) => setTaxId(e.target.value)}
+              dir="ltr"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)] tabular-nums"
             />
           </div>
           <div>
@@ -520,16 +558,37 @@ export function CustomersPage(props: {
                     مرتجعات: {selectedCustomer.refunded_orders_count}
                   </Badge>
                 ) : null}
+                {selectedCustomer.tax_id ? (
+                  <Badge tone="neutral">{selectedCustomer.tax_id}</Badge>
+                ) : null}
               </div>
-              <a
-                href={selectedCustomer.whatsapp_url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex min-h-[var(--control-height)] items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3.5 py-1.5 text-xs font-bold text-[var(--tone-success-ink)] hover:opacity-90"
-              >
-                <MessageCircle className="h-4 w-4" aria-hidden="true" />
-                <span>مراسلة عبر واتساب</span>
-              </a>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setEditingCustomerId(selectedCustomer.id);
+                    setName(selectedCustomer.name);
+                    setPhone('');
+                    setAddress(selectedCustomer.address ?? '');
+                    setEmail(selectedCustomer.email ?? '');
+                    setTaxId(selectedCustomer.tax_id ?? '');
+                    setDrawerOpen(true);
+                  }}
+                >
+                  {t('editCustomerBtn')}
+                </Button>
+                <a
+                  href={selectedCustomer.whatsapp_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex min-h-[var(--control-height)] items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3.5 py-1.5 text-xs font-bold text-[var(--tone-success-ink)] hover:opacity-90"
+                >
+                  <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                  <span>واتساب</span>
+                </a>
+              </div>
             </div>
 
             {customerContext && customerContext.connections.length > 0 ? (

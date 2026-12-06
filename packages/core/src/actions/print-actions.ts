@@ -5,7 +5,9 @@ import { defineAction } from '../define-action.js';
 import {
   buildTestPrintPayload,
   formatEscPosDocument,
+  type EscPosArabicCodepage,
   type EscPosPaperWidth,
+  type PrinterEndpointProfile,
   type PrintHardwareConfig,
   type PrintTransportMode,
 } from '../printing/escpos-formatter.js';
@@ -18,6 +20,7 @@ import {
   createPrintTransportForConfig,
   InMemoryPrintTransport,
   resolveHardwarePrintConfig,
+  resolveProfileForPrintJob,
   saveHardwarePrintConfig,
   type PrintJobRow,
   type PrintTransport,
@@ -84,16 +87,66 @@ function parsePaperWidth(raw: string | undefined): EscPosPaperWidth | undefined 
   throw new Error(`INVALID_PAPER_WIDTH: '${raw}'`);
 }
 
+function parseArabicCodepage(raw: string | undefined): EscPosArabicCodepage | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === 'cp1256' || raw === 'cp864' || raw === 'utf8') {
+    return raw;
+  }
+  throw new Error(`INVALID_ARABIC_CODEPAGE: '${raw}'`);
+}
+
+function parseProfileInput(raw: unknown): PrinterEndpointProfile | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('printer profile must be an object');
+  }
+  const obj = raw as Record<string, unknown>;
+  const transportMode = parseTransportMode(optionalString(obj, 'transport_mode')) ?? 'browser_preview';
+  const paperWidth = parsePaperWidth(optionalString(obj, 'paper_width')) ?? '80mm';
+  const tcpHost = optionalString(obj, 'tcp_host') ?? '127.0.0.1';
+  const tcpPort = optionalInt(obj, 'tcp_port') ?? 9100;
+  const winName = optionalString(obj, 'windows_printer_name') ?? 'POS-80';
+  const codepage = parseArabicCodepage(optionalString(obj, 'arabic_codepage'));
+  return {
+    transport_mode: transportMode,
+    paper_width: paperWidth,
+    tcp_host: tcpHost,
+    tcp_port: tcpPort,
+    windows_printer_name: winName,
+    ...(codepage ? { arabic_codepage: codepage } : {}),
+  };
+}
+
 function resolvePrinterActorScope(ctx: {
   db: DatabaseSync;
   actorType: 'user' | 'ai_agent' | 'system';
   actorId: string | null;
+  subjectUserId?: string | null;
 }): { isOwnerOrSystem: boolean; lockedBranchId: string | null } {
   if (ctx.actorType === 'system') {
     return { isOwnerOrSystem: true, lockedBranchId: null };
   }
   if (ctx.actorType === 'ai_agent') {
+    if (ctx.subjectUserId) {
+      const subj = ctx.db
+        .prepare(
+          `SELECT u.branch_id, r.code AS role_code
+           FROM users u
+           JOIN roles r ON r.id = u.role_id
+           WHERE u.id = ?`,
+        )
+        .get(ctx.subjectUserId) as { branch_id: string | null; role_code: string } | undefined;
+      if (subj) {
+        return {
+          isOwnerOrSystem: subj.role_code === 'owner',
+          lockedBranchId: subj.branch_id,
+        };
+      }
+    }
     if (ctx.actorId) {
+      if (ctx.actorId === 'mcp_token:static' || ctx.actorId === 'mcp_token:local_stdio') {
+        return { isOwnerOrSystem: true, lockedBranchId: null };
+      }
       const hasTokenPrefix = ctx.actorId.startsWith('mcp_token:');
       const rawTokenId = hasTokenPrefix
         ? ctx.actorId.slice('mcp_token:'.length)
@@ -222,6 +275,12 @@ export interface PrinterSaveHardwareConfigInput {
   open_cash_drawer?: boolean;
   auto_print_receipt?: boolean;
   auto_print_prep_ticket?: boolean;
+  arabic_codepage?: EscPosArabicCodepage;
+  profiles?: {
+    receipt?: PrinterEndpointProfile;
+    kitchen?: PrinterEndpointProfile;
+    bar?: PrinterEndpointProfile;
+  };
 }
 
 export const corePrinterSaveHardwareConfigAction = defineAction<
@@ -238,6 +297,17 @@ export const corePrinterSaveHardwareConfigAction = defineAction<
   entityType: 'settings',
   validate: (raw) => {
     const obj = asRecord(raw, 'core.printer.saveHardwareConfig');
+    const rawProfiles =
+      obj['profiles'] && typeof obj['profiles'] === 'object' && !Array.isArray(obj['profiles'])
+        ? (obj['profiles'] as Record<string, unknown>)
+        : undefined;
+    const profiles = rawProfiles
+      ? {
+          ...(rawProfiles['receipt'] ? { receipt: parseProfileInput(rawProfiles['receipt']) } : {}),
+          ...(rawProfiles['kitchen'] ? { kitchen: parseProfileInput(rawProfiles['kitchen']) } : {}),
+          ...(rawProfiles['bar'] ? { bar: parseProfileInput(rawProfiles['bar']) } : {}),
+        }
+      : undefined;
     return {
       branch_id: optionalString(obj, 'branch_id'),
       transport_mode: parseTransportMode(optionalString(obj, 'transport_mode')),
@@ -248,6 +318,8 @@ export const corePrinterSaveHardwareConfigAction = defineAction<
       open_cash_drawer: optionalBoolean(obj, 'open_cash_drawer'),
       auto_print_receipt: optionalBoolean(obj, 'auto_print_receipt'),
       auto_print_prep_ticket: optionalBoolean(obj, 'auto_print_prep_ticket'),
+      arabic_codepage: parseArabicCodepage(optionalString(obj, 'arabic_codepage')),
+      ...(profiles ? { profiles } : {}),
     };
   },
   getEntityId: (_input, output) => `print_hardware:${output.branch_id}`,
@@ -268,6 +340,8 @@ export const corePrinterSaveHardwareConfigAction = defineAction<
       open_cash_drawer: input.open_cash_drawer,
       auto_print_receipt: input.auto_print_receipt,
       auto_print_prep_ticket: input.auto_print_prep_ticket,
+      arabic_codepage: input.arabic_codepage,
+      profiles: input.profiles,
     });
   },
 });
@@ -277,6 +351,7 @@ export interface PrinterTestPrintInput {
   order_id?: string;
   paper_width?: EscPosPaperWidth;
   open_cash_drawer?: boolean;
+  profile?: 'receipt' | 'kitchen' | 'bar';
 }
 
 export interface PrinterTestPrintOutput {
@@ -285,6 +360,8 @@ export interface PrinterTestPrintOutput {
   order_id: string | null;
   enqueued_in_db: boolean;
   dispatched: boolean;
+  preview_only?: boolean;
+  profile?: 'receipt' | 'kitchen' | 'bar';
   transport_mode: PrintTransportMode;
   paper_width: EscPosPaperWidth;
   status: 'queued' | 'printed' | 'failed';
@@ -307,11 +384,17 @@ export const corePrinterTestPrintAction = defineAction<
   entityType: 'print_jobs',
   validate: (raw) => {
     const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'core.printer.testPrint');
+    const profileRaw = optionalString(obj, 'profile');
+    const profile =
+      profileRaw === 'receipt' || profileRaw === 'kitchen' || profileRaw === 'bar'
+        ? profileRaw
+        : undefined;
     return {
       branch_id: optionalString(obj, 'branch_id'),
       order_id: optionalString(obj, 'order_id'),
       paper_width: parsePaperWidth(optionalString(obj, 'paper_width')),
       open_cash_drawer: optionalBoolean(obj, 'open_cash_drawer'),
+      profile,
     };
   },
   getEntityId: (_input, output) => output.job_id,
@@ -324,16 +407,30 @@ export const corePrinterTestPrintAction = defineAction<
     const branchId = resolveEffectiveBranchId(ctx.db, requested);
     assertPrinterBranchAccess(scope, branchId, 'test print');
     const config = resolveHardwarePrintConfig(ctx.db, branchId);
-    const paperWidth = input.paper_width ?? config.paper_width;
-    const openCashDrawer = input.open_cash_drawer ?? config.open_cash_drawer;
+    const activeProfile =
+      input.profile && config.profiles?.[input.profile]
+        ? config.profiles[input.profile]!
+        : {
+            transport_mode: config.transport_mode,
+            paper_width: config.paper_width,
+            tcp_host: config.tcp_host,
+            tcp_port: config.tcp_port,
+            windows_printer_name: config.windows_printer_name,
+            arabic_codepage: config.arabic_codepage,
+          };
+    const paperWidth = input.paper_width ?? activeProfile.paper_width;
+    const openCashDrawer =
+      input.open_cash_drawer ?? (input.profile === 'kitchen' || input.profile === 'bar' ? false : config.open_cash_drawer);
     const payload = buildTestPrintPayload(branchId, paperWidth);
     const payloadJson = JSON.stringify(payload);
     const nowIso = new Date().toISOString();
     const jobId = `prt_test_${crypto.randomUUID()}`;
     const printerName =
-      config.transport_mode === 'windows_spooler'
-        ? config.windows_printer_name
-        : 'receipt_printer_1';
+      activeProfile.transport_mode === 'windows_spooler'
+        ? activeProfile.windows_printer_name
+        : input.profile
+          ? `${input.profile}_printer`
+          : 'receipt_printer_1';
 
     let targetOrderId: string | null = null;
     if (input.order_id) {
@@ -392,6 +489,7 @@ export const corePrinterTestPrintAction = defineAction<
     const escPosBytes = formatEscPosDocument(jobRow, {
       paperWidth,
       openCashDrawer,
+      codepage: activeProfile.arabic_codepage ?? config.arabic_codepage ?? 'utf8',
     });
 
     let enqueuedInDb = false;
@@ -419,25 +517,19 @@ export const corePrinterTestPrintAction = defineAction<
 
     let status: 'queued' | 'printed' | 'failed' = 'queued';
     let dispatched = false;
+    let previewOnly = false;
     let error: string | null = null;
 
     try {
-      if (config.transport_mode === 'browser_preview') {
+      if (activeProfile.transport_mode === 'browser_preview') {
         const previewTransport = new InMemoryPrintTransport();
         previewTransport.send(jobRow, escPosBytes);
-        status = 'printed';
-        dispatched = true;
-        if (enqueuedInDb) {
-          ctx.db
-            .prepare(
-              `UPDATE print_jobs
-               SET status = 'printed', attempts = 1, printing_started_at = ?, printed_at = ?, error = NULL
-               WHERE id = ?`,
-            )
-            .run(nowIso, nowIso, jobRow.id);
-        }
-      } else if (config.transport_mode === 'windows_spooler') {
-        assertValidWindowsPrinterName(config.windows_printer_name);
+        // P12-02: Do NOT falsely mark DB print_jobs row as physically 'printed' in browser_preview mode
+        status = 'queued';
+        dispatched = false;
+        previewOnly = true;
+      } else if (activeProfile.transport_mode === 'windows_spooler') {
+        assertValidWindowsPrinterName(activeProfile.windows_printer_name);
       }
     } catch (err: unknown) {
       error = err instanceof Error ? err.message : String(err);
@@ -455,7 +547,9 @@ export const corePrinterTestPrintAction = defineAction<
       order_id: targetOrderId,
       enqueued_in_db: enqueuedInDb,
       dispatched,
-      transport_mode: config.transport_mode,
+      preview_only: previewOnly,
+      ...(input.profile ? { profile: input.profile } : {}),
+      transport_mode: activeProfile.transport_mode,
       paper_width: paperWidth,
       status,
       escpos_bytes_base64: escPosBytes.toString('base64'),
@@ -688,7 +782,21 @@ export async function dispatchQueuedPrintJob(
     transport,
     maxAttempts: options.maxAttempts ?? 1,
     paperWidth: config.paper_width,
+    codepage: config.arabic_codepage ?? 'utf8',
     openCashDrawer: config.open_cash_drawer,
+    previewOnly: !options.transport && config.transport_mode === 'browser_preview',
+    resolveJobRoute: options.transport
+      ? undefined
+      : (job, station) => {
+          const profile = resolveProfileForPrintJob(config, job, station);
+          return {
+            transport: createPrintTransportForConfig(profile),
+            paperWidth: profile.paper_width,
+            codepage: profile.arabic_codepage ?? config.arabic_codepage ?? 'utf8',
+            openCashDrawer: config.open_cash_drawer && job.document_type === 'receipt',
+            previewOnly: profile.transport_mode === 'browser_preview',
+          };
+        },
   });
   return worker.tick();
 }

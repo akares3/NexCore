@@ -6,7 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type {
+  EscPosArabicCodepage,
   EscPosPaperWidth,
+  PrinterEndpointProfile,
   PrintHardwareConfig,
   PrintTransportMode,
 } from './escpos-formatter.js';
@@ -360,7 +362,61 @@ function defaultHardwarePrintConfig(branchId: string): PrintHardwareConfig {
     open_cash_drawer: false,
     auto_print_receipt: true,
     auto_print_prep_ticket: true,
+    arabic_codepage: 'cp1256',
     updated_at: new Date(0).toISOString(),
+  };
+}
+
+function isValidArabicCodepage(val: unknown): val is EscPosArabicCodepage {
+  return val === 'cp1256' || val === 'cp864' || val === 'utf8';
+}
+
+function normalizePrinterProfile(
+  raw: unknown,
+  fallback: PrinterEndpointProfile,
+  strictValidation = false,
+): PrinterEndpointProfile | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  const obj = raw as Partial<PrinterEndpointProfile>;
+  const transportMode = isValidTransportMode(obj.transport_mode)
+    ? obj.transport_mode
+    : fallback.transport_mode;
+  const paperWidth = isValidPaperWidth(obj.paper_width) ? obj.paper_width : fallback.paper_width;
+  const tcpHost =
+    typeof obj.tcp_host === 'string' && obj.tcp_host.trim().length > 0
+      ? obj.tcp_host.trim()
+      : fallback.tcp_host;
+  if (strictValidation && transportMode === 'tcp_9100' && !tcpHost) {
+    throw new Error('TCP_PRINTER_HOST_REQUIRED: profile tcp_host must be non-empty');
+  }
+  const tcpPort =
+    typeof obj.tcp_port === 'number' &&
+    Number.isInteger(obj.tcp_port) &&
+    obj.tcp_port >= 1 &&
+    obj.tcp_port <= 65535
+      ? obj.tcp_port
+      : fallback.tcp_port;
+  const windowsPrinterName =
+    typeof obj.windows_printer_name === 'string' && obj.windows_printer_name.trim().length > 0
+      ? strictValidation && transportMode === 'windows_spooler'
+        ? assertValidWindowsPrinterName(obj.windows_printer_name)
+        : WINDOWS_PRINTER_NAME_REGEX.test(obj.windows_printer_name.trim())
+          ? obj.windows_printer_name.trim()
+          : fallback.windows_printer_name
+      : fallback.windows_printer_name;
+  const arabicCodepage = isValidArabicCodepage(obj.arabic_codepage)
+    ? obj.arabic_codepage
+    : fallback.arabic_codepage;
+
+  return {
+    transport_mode: transportMode,
+    paper_width: paperWidth,
+    tcp_host: tcpHost,
+    tcp_port: tcpPort,
+    windows_printer_name: windowsPrinterName,
+    ...(arabicCodepage ? { arabic_codepage: arabicCodepage } : {}),
   };
 }
 
@@ -392,8 +448,7 @@ export function resolveHardwarePrintConfig(
 
   try {
     const parsed = JSON.parse(row.value_json) as Partial<PrintHardwareConfig>;
-    return {
-      branch_id: branchId,
+    const baseProfile: PrinterEndpointProfile = {
       transport_mode: isValidTransportMode(parsed.transport_mode)
         ? parsed.transport_mode
         : defaults.transport_mode,
@@ -416,6 +471,26 @@ export function resolveHardwarePrintConfig(
         WINDOWS_PRINTER_NAME_REGEX.test(parsed.windows_printer_name.trim())
           ? parsed.windows_printer_name.trim()
           : defaults.windows_printer_name,
+      arabic_codepage: isValidArabicCodepage(parsed.arabic_codepage)
+        ? parsed.arabic_codepage
+        : defaults.arabic_codepage,
+    };
+
+    const rawProfiles =
+      typeof parsed.profiles === 'object' && parsed.profiles !== null
+        ? parsed.profiles
+        : undefined;
+    const receiptProfile = normalizePrinterProfile(rawProfiles?.receipt, baseProfile);
+    const kitchenProfile = normalizePrinterProfile(rawProfiles?.kitchen, baseProfile);
+    const barProfile = normalizePrinterProfile(rawProfiles?.bar, baseProfile);
+
+    return {
+      branch_id: branchId,
+      transport_mode: baseProfile.transport_mode,
+      paper_width: baseProfile.paper_width,
+      tcp_host: baseProfile.tcp_host,
+      tcp_port: baseProfile.tcp_port,
+      windows_printer_name: baseProfile.windows_printer_name,
       open_cash_drawer:
         typeof parsed.open_cash_drawer === 'boolean'
           ? parsed.open_cash_drawer
@@ -428,6 +503,16 @@ export function resolveHardwarePrintConfig(
         typeof parsed.auto_print_prep_ticket === 'boolean'
           ? parsed.auto_print_prep_ticket
           : defaults.auto_print_prep_ticket,
+      arabic_codepage: baseProfile.arabic_codepage,
+      ...(receiptProfile || kitchenProfile || barProfile
+        ? {
+            profiles: {
+              ...(receiptProfile ? { receipt: receiptProfile } : {}),
+              ...(kitchenProfile ? { kitchen: kitchenProfile } : {}),
+              ...(barProfile ? { bar: barProfile } : {}),
+            },
+          }
+        : {}),
       updated_at: typeof parsed.updated_at === 'string' ? parsed.updated_at : row.updated_at,
     };
   } catch {
@@ -472,6 +557,30 @@ export function saveHardwarePrintConfig(
         ? assertValidWindowsPrinterName(current.windows_printer_name)
         : current.windows_printer_name;
 
+  const nextCodepage = config.arabic_codepage ?? current.arabic_codepage ?? 'cp1256';
+  const baseProfile: PrinterEndpointProfile = {
+    transport_mode: nextTransport,
+    paper_width: nextPaperWidth,
+    tcp_host: nextHost || current.tcp_host,
+    tcp_port: nextPort,
+    windows_printer_name: nextWinPrinter,
+    arabic_codepage: nextCodepage,
+  };
+
+  const mergedProfiles = {
+    ...(current.profiles ?? {}),
+    ...(config.profiles ?? {}),
+  };
+  const nextReceipt = mergedProfiles.receipt
+    ? normalizePrinterProfile(mergedProfiles.receipt, baseProfile, true)
+    : undefined;
+  const nextKitchen = mergedProfiles.kitchen
+    ? normalizePrinterProfile(mergedProfiles.kitchen, baseProfile, true)
+    : undefined;
+  const nextBar = mergedProfiles.bar
+    ? normalizePrinterProfile(mergedProfiles.bar, baseProfile, true)
+    : undefined;
+
   const nowIso = new Date().toISOString();
   const nextConfig: PrintHardwareConfig = {
     branch_id: branchId,
@@ -483,6 +592,16 @@ export function saveHardwarePrintConfig(
     open_cash_drawer: config.open_cash_drawer ?? current.open_cash_drawer,
     auto_print_receipt: config.auto_print_receipt ?? current.auto_print_receipt,
     auto_print_prep_ticket: config.auto_print_prep_ticket ?? current.auto_print_prep_ticket,
+    arabic_codepage: nextCodepage,
+    ...(nextReceipt || nextKitchen || nextBar
+      ? {
+          profiles: {
+            ...(nextReceipt ? { receipt: nextReceipt } : {}),
+            ...(nextKitchen ? { kitchen: nextKitchen } : {}),
+            ...(nextBar ? { bar: nextBar } : {}),
+          },
+        }
+      : {}),
     updated_at: nowIso,
   };
 
@@ -501,9 +620,41 @@ export function saveHardwarePrintConfig(
 }
 
 /**
- * Instantiates the appropriate `PrintTransport` for a branch `PrintHardwareConfig`.
+ * Resolves the target endpoint profile for a print job based on `printer_name`, `document_type`, or `station`.
  */
-export function createPrintTransportForConfig(config: PrintHardwareConfig): PrintTransport {
+export function resolveProfileForPrintJob(
+  config: PrintHardwareConfig,
+  job: Pick<PrintJobRow, 'document_type' | 'printer_name'>,
+  stationOverride?: string | null,
+): PrinterEndpointProfile {
+  const baseProfile: PrinterEndpointProfile = {
+    transport_mode: config.transport_mode,
+    paper_width: config.paper_width,
+    tcp_host: config.tcp_host,
+    tcp_port: config.tcp_port,
+    windows_printer_name: config.windows_printer_name,
+    arabic_codepage: config.arabic_codepage ?? 'cp1256',
+  };
+  const station = (stationOverride ?? '').toLowerCase();
+  const pName = job.printer_name.toLowerCase();
+  if (station === 'bar' || pName.includes('bar')) {
+    return config.profiles?.bar ?? config.profiles?.kitchen ?? baseProfile;
+  }
+  if (job.document_type === 'prep_ticket' || station === 'kitchen' || pName.includes('kitchen')) {
+    return config.profiles?.kitchen ?? baseProfile;
+  }
+  return config.profiles?.receipt ?? baseProfile;
+}
+
+/**
+ * Instantiates the appropriate `PrintTransport` for a branch `PrintHardwareConfig` or profile.
+ */
+export function createPrintTransportForConfig(
+  config: Pick<
+    PrintHardwareConfig,
+    'transport_mode' | 'tcp_host' | 'tcp_port' | 'windows_printer_name'
+  >,
+): PrintTransport {
   switch (config.transport_mode) {
     case 'tcp_9100':
       return new TcpThermalPrintTransport({

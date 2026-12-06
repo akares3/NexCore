@@ -9,13 +9,17 @@ import '@nexcore/accounting';
 import '@nexcore/inventory';
 import '@nexcore/pos';
 import {
+  DailyBackupScheduler,
   dispatchQueuedPrintJob,
   executeRegisteredAction,
   formatEscPosDocument,
+  readBranchShiftControls,
+  readSecurityAutoLockConfig,
   resolveBranchDeviceId,
   resolveEffectiveBranchId,
   resolveHardwarePrintConfig,
   restoreEncryptedBackup,
+  revokeMcpTokensForSessionOrUser,
   verifyPinOrPassword,
   type PrintJobRow,
   type PrinterTestPrintOutput,
@@ -31,6 +35,7 @@ import {
   NexPilotProviderRegistry,
   NexPilotReportCreator,
   OllamaProviderAdapter,
+  OpenAiCompatibleProviderAdapter,
 } from '@nexcore/nexpilot';
 import {
   CompositePluginEntitlementProvider,
@@ -116,6 +121,8 @@ export interface WebShellServerOptions {
   nexcoreHome?: string;
   chatOrchestrator?: NexPilotChatOrchestrator;
   supabaseEnv?: Record<string, string | undefined>;
+  enableBackgroundWorkers?: boolean;
+  isDemoMode?: boolean;
 }
 
 export interface RunningWebShellServer {
@@ -999,11 +1006,32 @@ export async function startWebShellServer(
     });
   pluginManager.loadAllInstalledToHarness();
 
+  const effectiveIsDemoMode =
+    options.isDemoMode ??
+    (() => {
+      const seedRow = dbRef.current
+        .prepare("SELECT value_json FROM settings WHERE key = 'app:data_mode' AND branch_id = 'GLOBAL'")
+        .get() as { value_json: string } | undefined;
+      if (seedRow) {
+        try {
+          const parsed = JSON.parse(seedRow.value_json) as { mode?: string };
+          return parsed.mode === 'demo';
+        } catch {
+          return false;
+        }
+      }
+      return Boolean(dbRef.current.prepare("SELECT 1 FROM items WHERE id = 'item_tee_blk_l'").get());
+    })();
+
+  const isProdLicenseRequired =
+    options.requireLicense ??
+    (process.env['NODE_ENV'] === 'production' && !effectiveIsDemoMode);
+
   const licenseProvider =
     options.licenseProvider ??
     new OfflineEd25519LicenseProvider({
       nexcoreHome,
-      requireLicense: options.requireLicense ?? false,
+      requireLicense: isProdLicenseRequired,
     });
   const previousSharedLicenseProvider = getSharedActionLicenseProvider();
   setSharedActionLicenseProvider(licenseProvider);
@@ -1041,19 +1069,23 @@ export async function startWebShellServer(
   const openCodeAdapter = new AcpCliProviderAdapter('opencode');
   const agyAdapter = new AcpCliProviderAdapter('agy');
   const ollamaAdapter = new OllamaProviderAdapter();
+  const directApiAdapter = new OpenAiCompatibleProviderAdapter({ nexcoreHome });
   const nexpilotProviderRegistry = new NexPilotProviderRegistry([
     openCodeAdapter,
     agyAdapter,
     ollamaAdapter,
+    directApiAdapter,
     new LocalTrainedModelAdapter(),
   ]);
   const chatOrchestrator =
     options.chatOrchestrator ??
     new NexPilotChatOrchestrator({
+      nexcoreHome,
       adapters: {
         opencode: openCodeAdapter,
         agy: agyAdapter,
         ollama: ollamaAdapter,
+        'direct-api': directApiAdapter,
       },
     });
   const printTransportProvider = new LocalPrintTransportProvider();
@@ -1087,6 +1119,52 @@ export async function startWebShellServer(
     batchSize: 500,
   });
   let disposeActiveCloudTransportSeam: (() => void) | null = null;
+
+  const enableBackgroundWorkers = options.enableBackgroundWorkers ?? !isTestRuntime;
+  let backupScheduler: DailyBackupScheduler | null = null;
+  let printPollTimer: ReturnType<typeof setInterval> | null = null;
+
+  const startBackgroundWorkers = (): void => {
+    if (!enableBackgroundWorkers || serverClosed) {
+      return;
+    }
+    if (!backupScheduler) {
+      backupScheduler = new DailyBackupScheduler({
+        db: dbRef.current,
+        defaultBranchId,
+        outputDir: backupDir,
+      });
+      backupScheduler.start(60_000);
+    }
+    if (!printPollTimer) {
+      printPollTimer = setInterval(() => {
+        if (serverClosed) return;
+        const activeDb = dbRef.current;
+        const queuedBranches = activeDb
+          .prepare(
+            `SELECT DISTINCT COALESCE(o.branch_id, o2.branch_id, ?) AS branch_id
+             FROM print_jobs pj
+             LEFT JOIN orders o ON o.id = pj.order_id
+             LEFT JOIN kds_tickets kt ON kt.id = pj.ticket_id
+             LEFT JOIN orders o2 ON o2.id = kt.order_id
+             WHERE pj.status = 'queued'`,
+          )
+          .all(defaultBranchId) as Array<{ branch_id: string }>;
+        for (const row of queuedBranches) {
+          void dispatchQueuedPrintJob(activeDb, { branchId: row.branch_id, maxAttempts: 1 }).catch(
+            () => {
+              // Non-blocking worker flush
+            },
+          );
+        }
+      }, 4_000);
+      printPollTimer.unref?.();
+    }
+    if (supabaseConfig.configured) {
+      syncEngine.start(15_000);
+    }
+  };
+  startBackgroundWorkers();
 
   const performDatabaseReset = (
     mode: 'empty' | 'demo',
@@ -1347,7 +1425,7 @@ export async function startWebShellServer(
 
         const userRow = db
           .prepare(
-            `SELECT u.id, u.name, u.branch_id, r.code AS role_code, r.name AS role_name, r.max_order_discount_bps
+            `SELECT u.id, u.name, u.branch_id, u.pin_code_hash, r.code AS role_code, r.name AS role_name, r.max_order_discount_bps
              FROM users u
              JOIN roles r ON r.id = u.role_id
              WHERE u.id = ?`,
@@ -1356,10 +1434,16 @@ export async function startWebShellServer(
           id: string;
           name: string;
           branch_id: string | null;
+          pin_code_hash: string;
           role_code: string;
           role_name: string;
           max_order_discount_bps: number;
         };
+
+        const mustChangeDefaultPin =
+          !effectiveIsDemoMode &&
+          userRow.pin_code_hash !== 'seeded_unprovisioned_pin_hash' &&
+          verifyPinOrPassword('0000', userRow.pin_code_hash);
 
         const session = sessionStore.createSession({
           userId: userRow.id,
@@ -1368,21 +1452,64 @@ export async function startWebShellServer(
           name: userRow.name,
         });
 
+        const safeUser = {
+          id: userRow.id,
+          name: userRow.name,
+          branch_id: userRow.branch_id,
+          role_code: userRow.role_code,
+          role_name: userRow.role_name,
+          max_order_discount_bps: userRow.max_order_discount_bps,
+          must_change_default_pin: mustChangeDefaultPin,
+        };
+
         sendJson(
           res,
           200,
-          { ok: true, user: userRow },
+          { ok: true, user: safeUser, must_change_default_pin: mustChangeDefaultPin },
           { 'Set-Cookie': buildSessionCookieHeader(session.sid, SESSION_TTL_SECONDS) },
         );
         return;
       }
 
       if (method === 'POST' && pathname === '/api/auth/logout') {
+        const activeSid = sessionStore.getSessionFromRequest(req)?.sid;
         sessionStore.deleteSessionFromRequest(req);
+        if (activeSid) {
+          try {
+            revokeMcpTokensForSessionOrUser(db, {
+              authSessionId: activeSid,
+              reason: 'user_logout',
+            });
+          } catch {
+            // Non-blocking revocation
+          }
+        }
         sendJson(
           res,
           200,
           { ok: true },
+          { 'Set-Cookie': buildClearSessionCookieHeader() },
+        );
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/lock') {
+        const activeSid = sessionStore.getSessionFromRequest(req)?.sid;
+        sessionStore.deleteSessionFromRequest(req);
+        if (activeSid) {
+          try {
+            revokeMcpTokensForSessionOrUser(db, {
+              authSessionId: activeSid,
+              reason: 'screen_auto_lock',
+            });
+          } catch {
+            // Non-blocking revocation
+          }
+        }
+        sendJson(
+          res,
+          200,
+          { ok: true, locked: true },
           { 'Set-Cookie': buildClearSessionCookieHeader() },
         );
         return;
@@ -1396,7 +1523,7 @@ export async function startWebShellServer(
         }
         const userRow = db
           .prepare(
-            `SELECT u.id, u.name, u.branch_id, u.is_active, r.code AS role_code, r.name AS role_name, r.max_order_discount_bps
+            `SELECT u.id, u.name, u.branch_id, u.is_active, u.pin_code_hash, r.code AS role_code, r.name AS role_name, r.max_order_discount_bps
              FROM users u
              JOIN roles r ON r.id = u.role_id
              WHERE u.id = ?`,
@@ -1407,6 +1534,7 @@ export async function startWebShellServer(
               name: string;
               branch_id: string | null;
               is_active: number;
+              pin_code_hash: string;
               role_code: string;
               role_name: string;
               max_order_discount_bps: number;
@@ -1424,8 +1552,14 @@ export async function startWebShellServer(
           return;
         }
 
+        const mustChangeDefaultPin =
+          !effectiveIsDemoMode &&
+          userRow.pin_code_hash !== 'seeded_unprovisioned_pin_hash' &&
+          verifyPinOrPassword('0000', userRow.pin_code_hash);
+
         sendJson(res, 200, {
           ok: true,
+          must_change_default_pin: mustChangeDefaultPin,
           user: {
             id: userRow.id,
             name: userRow.name,
@@ -1433,6 +1567,7 @@ export async function startWebShellServer(
             role_code: userRow.role_code,
             role_name: userRow.role_name,
             max_order_discount_bps: userRow.max_order_discount_bps,
+            must_change_default_pin: mustChangeDefaultPin,
           },
         });
         return;
@@ -1471,20 +1606,120 @@ export async function startWebShellServer(
         roleCode: sessionUserRow.role_code,
       };
 
+      if (method === 'POST' && pathname === '/api/auth/change-pin') {
+        const body = await readJsonBody(req);
+        const branchId = resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+        const deviceId = resolveBranchDeviceId(db, branchId, defaultDeviceId);
+        const changed = executeRegisteredAction(
+          'core.user.changeOwnPin',
+          body,
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId,
+            branchId,
+          },
+        ).data;
+        sendJson(res, 200, { ok: true, result: changed });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/security/auto-lock') {
+        const cfg = executeRegisteredAction(
+          'core.security.getAutoLock',
+          {},
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: defaultDeviceId,
+          },
+        ).data;
+        sendJson(res, 200, { ok: true, config: cfg });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/security/auto-lock') {
+        requireRole(session.roleCode, ['owner']);
+        const body = await readJsonBody(req);
+        const cfg = executeRegisteredAction(
+          'core.security.saveAutoLock',
+          body,
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: defaultDeviceId,
+          },
+        ).data;
+        sendJson(res, 200, { ok: true, config: cfg });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/shifts/controls') {
+        const branchId = resolveEffectiveBranchId(
+          db,
+          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+        );
+        assertBranchAccess(session, branchId);
+        const controls = executeRegisteredAction(
+          'core.shiftControls.get',
+          { branch_id: branchId },
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: resolveBranchDeviceId(db, branchId, defaultDeviceId),
+            branchId,
+          },
+        ).data;
+        sendJson(res, 200, { ok: true, controls });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/shifts/controls') {
+        requireRole(session.roleCode, ['owner', 'manager']);
+        const body = await readJsonBody(req);
+        const branchId = resolveEffectiveBranchId(
+          db,
+          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+            ? body['branch_id'].trim()
+            : session.branchId ?? defaultBranchId,
+        );
+        assertBranchAccess(session, branchId);
+        const controls = executeRegisteredAction(
+          'core.shiftControls.save',
+          { ...body, branch_id: branchId },
+          {
+            db,
+            actorType: 'user',
+            actorId: session.userId,
+            deviceId: resolveBranchDeviceId(db, branchId, defaultDeviceId),
+            branchId,
+          },
+        ).data;
+        sendJson(res, 200, { ok: true, controls });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/bootstrap') {
         const branchId = resolveEffectiveBranchId(
           db,
           reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
         );
         assertBranchAccess(session, branchId);
+        const bootData = buildBootstrapState(db, harness, branchId, pluginManager, runtime, session, {
+          licenseProvider,
+          supabaseConfig,
+          syncEngine,
+          lastSyncError,
+        });
+        bootData['security_auto_lock'] = readSecurityAutoLockConfig(db, branchId);
+        bootData['shift_controls'] = readBranchShiftControls(db, branchId);
         sendJson(res, 200, {
           ok: true,
-          data: buildBootstrapState(db, harness, branchId, pluginManager, runtime, session, {
-            licenseProvider,
-            supabaseConfig,
-            syncEngine,
-            lastSyncError,
-          }),
+          data: bootData,
         });
         return;
       }
@@ -1815,18 +2050,28 @@ export async function startWebShellServer(
               }
             }
           }
-        } else if (actionName === 'pos.order.fireItems') {
+        } else if (actionName === 'pos.order.fireItems' || actionName === 'pos.order.refirePrep') {
           const orderId = typeof rawPayload['order_id'] === 'string' ? rawPayload['order_id'] : '';
           if (orderId) {
             const ordRow = db.prepare('SELECT branch_id FROM orders WHERE id = ?').get(orderId) as
               | { branch_id: string }
               | undefined;
             if (ordRow) {
-              runtime.emit('pos.order.firedToKitchen', {
-                db,
-                branchId: ordRow.branch_id,
-                orderId,
-                actorId,
+              if (actionName === 'pos.order.fireItems') {
+                runtime.emit('pos.order.firedToKitchen', {
+                  db,
+                  branchId: ordRow.branch_id,
+                  orderId,
+                  actorId,
+                });
+              }
+              setImmediate(() => {
+                if (serverClosed || dbRef.current !== db) {
+                  return;
+                }
+                void printTransportProvider.dispatchQueuedJobs(db, ordRow.branch_id).catch(() => {
+                  // Non-blocking prep print flush
+                });
               });
             }
           }
@@ -1994,6 +2239,29 @@ export async function startWebShellServer(
           },
         ).data as { backups: unknown[] };
         sendJson(res, 200, { ok: true, backups: result.backups });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/backups/schedule') {
+        requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
+        const scheduleData = executeRegisteredAction(
+          'core.backup.getSchedule',
+          { nexcore_home: nexcoreHome },
+          { db, actorType: 'user', actorId: session.userId, deviceId: defaultDeviceId },
+        ).data;
+        sendJson(res, 200, { ok: true, ...(scheduleData as Record<string, unknown>) });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/backups/schedule') {
+        requireRole(session.roleCode, ['owner']);
+        const body = await readJsonBody(req);
+        const scheduleData = executeRegisteredAction(
+          'core.backup.saveSchedule',
+          body,
+          { db, actorType: 'user', actorId: session.userId, deviceId: defaultDeviceId },
+        ).data;
+        sendJson(res, 200, { ok: true, ...(scheduleData as Record<string, unknown>) });
         return;
       }
 
@@ -3233,6 +3501,12 @@ export async function startWebShellServer(
     close: () =>
       new Promise<void>((resolve, reject) => {
         serverClosed = true;
+        if (printPollTimer) {
+          clearInterval(printPollTimer);
+          printPollTimer = null;
+        }
+        backupScheduler?.stop();
+        syncEngine.stop();
         if (getSharedActionLicenseProvider() === licenseProvider) {
           setSharedActionLicenseProvider(previousSharedLicenseProvider);
         }

@@ -1,8 +1,17 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { executeRegisteredAction } from '@nexcore/core';
-import { createDryRunProposal, type DryRunProposalRecord } from '@nexcore/plugin-harness';
+import {
+  PilotUserMemoryStore,
+  createDryRunProposal,
+  resolveUserNexPilotPolicy,
+  type DryRunProposalRecord,
+  type UserNexPilotPolicy,
+} from '@nexcore/plugin-harness';
 import { AcpCliProviderAdapter } from './acp-adapter.js';
 import { OllamaProviderAdapter } from './ollama-adapter.js';
+import { OpenAiCompatibleProviderAdapter } from './openai-compatible-adapter.js';
+import { buildNexPilotPersonaPrompt } from './persona-prompt.js';
+import { NexPilotPriorityQueue } from './priority-queue.js';
 import type {
   NexPilotModelDescriptor,
   NexPilotProviderAdapter,
@@ -10,16 +19,22 @@ import type {
   NexPilotTurnResult,
 } from './provider-adapter.js';
 
-export type NexPilotChatEngineId = 'opencode' | 'agy' | 'ollama';
+export type NexPilotChatEngineId = 'opencode' | 'agy' | 'ollama' | 'direct-api';
 
 export const SUPPORTED_CHAT_ENGINES: readonly NexPilotChatEngineId[] = [
   'opencode',
   'agy',
   'ollama',
+  'direct-api',
 ];
 
 export function isSupportedChatEngine(engineId: string): engineId is NexPilotChatEngineId {
-  return engineId === 'opencode' || engineId === 'agy' || engineId === 'ollama';
+  return (
+    engineId === 'opencode' ||
+    engineId === 'agy' ||
+    engineId === 'ollama' ||
+    engineId === 'direct-api'
+  );
 }
 
 export interface ChatTurnHistoryItem {
@@ -46,6 +61,8 @@ export interface NexPilotChatOrchestratorOptions {
   adapters?: Partial<Record<NexPilotChatEngineId, NexPilotProviderAdapter>>;
   recorder?: ChatTurnRecorder;
   defaultTimeoutMs?: number;
+  maxConcurrency?: number;
+  nexcoreHome?: string;
 }
 
 export interface NexPilotChatTurnInput {
@@ -54,6 +71,9 @@ export interface NexPilotChatTurnInput {
   sessionId: string;
   engineId: string;
   prompt: string;
+  actorUserId?: string;
+  allowFallback?: boolean;
+  nexcoreHome?: string;
   model?: string;
   systemPrompt?: string;
   history?: readonly ChatTurnHistoryItem[];
@@ -251,9 +271,13 @@ function summarizeActionSlice(actionName: string, data: unknown): string {
 
 /**
  * Reads branch-scoped context strictly through `executeRegisteredAction` as `role_ai_agent`
- * with plugin entitlement checks enabled (zero direct SQLite reads or writes).
+ * intersected with caller `subjectUserId` (zero direct SQLite reads or writes).
  */
-function fetchReadOnlyBranchContext(db: DatabaseSync, branchId: string): BranchContextReadResult {
+function fetchReadOnlyBranchContext(
+  db: DatabaseSync,
+  branchId: string,
+  subjectUserId?: string,
+): BranchContextReadResult {
   const candidates: Array<{ actionName: string; input: Record<string, unknown> }> = [
     { actionName: 'accounting.overview.read', input: { branch_id: branchId } },
     { actionName: 'pos.order.list', input: { branch_id: branchId, limit: 10 } },
@@ -275,17 +299,18 @@ function fetchReadOnlyBranchContext(db: DatabaseSync, branchId: string): BranchC
           db,
           actorType: 'ai_agent',
           actorId: 'ai_nexpilot',
+          subjectUserId: subjectUserId ?? null,
           branchId,
           enforcePluginEntitlements: true,
         });
       } catch (firstErr) {
         const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
         if (msg.includes('FOREIGN KEY')) {
-          // If 'ai_nexpilot' service-account row is not yet present in users, keep strict ai_agent RBAC with null actorId
           result = executeRegisteredAction(candidate.actionName, candidate.input, {
             db,
             actorType: 'ai_agent',
             actorId: null,
+            subjectUserId: subjectUserId ?? null,
             branchId,
             enforcePluginEntitlements: true,
           });
@@ -296,7 +321,7 @@ function fetchReadOnlyBranchContext(db: DatabaseSync, branchId: string): BranchC
       sources.push(candidate.actionName);
       lines.push(`- ${summarizeActionSlice(candidate.actionName, result.data)}`);
     } catch {
-      // Module not registered or plugin disabled in this branch — skip safely
+      // Module not registered, RBAC intersection denied, or plugin disabled — skip safely
     }
   }
 
@@ -304,33 +329,6 @@ function fetchReadOnlyBranchContext(db: DatabaseSync, branchId: string): BranchC
     summaryText: lines.length > 0 ? lines.join('\n') : '- No branch context slices available.',
     sources,
   };
-}
-
-function buildEffectiveSystemPrompt(params: {
-  branchId: string;
-  contextSummary: string;
-  callerSystemPrompt?: string;
-}): string {
-  const baseInstructions = [
-    'أنت مساعد NexPilot الذكي داخل نظام NexCore ERP.',
-    `الفرع النشط (branch_id): ${params.branchId}`,
-    'قواعد الأمان الصارمة:',
-    '- أنت تعمل بصلاحية قراءة فقط (role_ai_agent) ولا يمكنك تعديل قاعدة البيانات مباشرة.',
-    '- عند اقتراح أي تعديل (مثل السعر أو المخزون أو قيد)، أرفق كتلة JSON صالحة بصيغة:',
-    '```NEXCORE_PROPOSAL_JSON',
-    '{"action_name":"<action>","summary_ar":"<وصف عربي مختصر>","payload":{...}}',
-    '```',
-    '- سيُحوَّل المقترح إلى مسودة فحص (Dry-Run) ولن يُنفَّذ إلا بعد إدخال PIN المالك.',
-    '',
-    'ملخص بيانات الفرع الحالية (قراءة فقط):',
-    params.contextSummary,
-  ];
-
-  if (params.callerSystemPrompt?.trim()) {
-    baseInstructions.push('', params.callerSystemPrompt.trim());
-  }
-
-  return baseInstructions.join('\n');
 }
 
 function buildConversationPrompt(
@@ -367,6 +365,9 @@ function isOfflineTurnFailure(engineId: NexPilotChatEngineId, errorMessage?: str
   }
   if (
     errorMessage.startsWith('AGENT_NOT_INSTALLED') ||
+    errorMessage.startsWith('PROVIDER_CLI_PROTOCOL_ERROR') ||
+    errorMessage.startsWith('DIRECT_API_NOT_CONFIGURED') ||
+    errorMessage.startsWith('DIRECT_API_NETWORK_ERROR') ||
     errorMessage.startsWith('OLLAMA_UNAVAILABLE_OR_NO_MODELS') ||
     errorMessage.startsWith('OLLAMA_CONNECTION_ERROR') ||
     errorMessage.includes('ENOENT') ||
@@ -378,26 +379,36 @@ function isOfflineTurnFailure(engineId: NexPilotChatEngineId, errorMessage?: str
 }
 
 /**
- * Embedded NexPilot chat orchestrator strictly scoped in Phase 11 to Unified `ACP` (`opencode`, `agy`)
- * and local `ollama`, enforcing `role_ai_agent` read-only context and `Dry-Run + Owner PIN` proposals.
+ * Embedded Hybrid NexPilot chat orchestrator supporting Unified `ACP` (`opencode`, `agy`),
+ * local `ollama`, and AES-256-GCM Direct HTTP API (`direct-api`), enforcing Owner-only defaults
+ * with 2 independent per-user toggles, 5-slot priority queueing, RBAC intersection, and Dry-Run + PIN proposals.
  */
 export class NexPilotChatOrchestrator {
   private readonly adapters: Record<NexPilotChatEngineId, NexPilotProviderAdapter>;
   private readonly recorder?: ChatTurnRecorder;
   private readonly defaultTimeoutMs: number;
+  private readonly queue: NexPilotPriorityQueue;
 
   public constructor(options?: NexPilotChatOrchestratorOptions) {
     this.adapters = {
       opencode: options?.adapters?.opencode ?? new AcpCliProviderAdapter('opencode'),
       agy: options?.adapters?.agy ?? new AcpCliProviderAdapter('agy'),
       ollama: options?.adapters?.ollama ?? new OllamaProviderAdapter(),
+      'direct-api':
+        options?.adapters?.['direct-api'] ??
+        new OpenAiCompatibleProviderAdapter({ nexcoreHome: options?.nexcoreHome }),
     };
     this.recorder = options?.recorder;
     this.defaultTimeoutMs = options?.defaultTimeoutMs ?? 45_000;
+    this.queue = new NexPilotPriorityQueue(options?.maxConcurrency ?? 5);
   }
 
   public getAdapter(engineId: NexPilotChatEngineId): NexPilotProviderAdapter {
     return this.adapters[engineId];
+  }
+
+  public getQueueStats(): ReturnType<NexPilotPriorityQueue['getStats']> {
+    return this.queue.getStats();
   }
 
   public async listModels(engineId: string): Promise<NexPilotModelDescriptor[]> {
@@ -415,13 +426,93 @@ export class NexPilotChatOrchestrator {
     }
   }
 
-  public async runChatTurn(input: NexPilotChatTurnInput): Promise<NexPilotChatTurnResult> {
+  private resolveEngineSelection(
+    requestedEngineId: string,
+    policy: UserNexPilotPolicy | null,
+  ): { ok: true; engineId: NexPilotChatEngineId } | { ok: false; error: string } {
+    if (requestedEngineId === 'auto') {
+      const canDirect = policy ? policy.allow_direct_api : true;
+      const canCli = policy ? policy.allow_cli_agent : true;
+      if (canDirect && this.adapters['direct-api'].detect().installed) {
+        return { ok: true, engineId: 'direct-api' };
+      }
+      if (canCli && this.adapters.opencode.detect().installed) {
+        return { ok: true, engineId: 'opencode' };
+      }
+      if (canCli && this.adapters.agy.detect().installed) {
+        return { ok: true, engineId: 'agy' };
+      }
+      return { ok: true, engineId: 'ollama' };
+    }
+
+    if (!isSupportedChatEngine(requestedEngineId)) {
+      return {
+        ok: false,
+        error: `UNSUPPORTED_CHAT_ENGINE: '${requestedEngineId}' is not supported (allowed: opencode, agy, ollama, direct-api, auto)`,
+      };
+    }
+
+    if (policy) {
+      if ((requestedEngineId === 'opencode' || requestedEngineId === 'agy') && !policy.allow_cli_agent) {
+        return {
+          ok: false,
+          error:
+            'NEXPILOT_CLI_AGENT_DISABLED: Owner has not enabled local CLI Agent access for this user',
+        };
+      }
+      if (requestedEngineId === 'direct-api' && !policy.allow_direct_api) {
+        return {
+          ok: false,
+          error:
+            'NEXPILOT_DIRECT_API_DISABLED: Owner has not enabled Direct HTTP API access for this user',
+        };
+      }
+    }
+
+    return { ok: true, engineId: requestedEngineId };
+  }
+
+  public runChatTurn(input: NexPilotChatTurnInput): Promise<NexPilotChatTurnResult> {
+    let policy: UserNexPilotPolicy | null = null;
+    if (input.actorUserId) {
+      try {
+        policy = resolveUserNexPilotPolicy(input.db, input.actorUserId);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        input.onChunk?.({ type: 'error', error: msg });
+        input.onChunk?.({ type: 'done' });
+        return Promise.resolve({
+          ok: false,
+          offline_engine: false,
+          engine_id: input.engineId,
+          model: input.model,
+          assistant_text: '',
+          proposals: [],
+          proposal_errors: [],
+          context_sources: [],
+          error: msg,
+          latency_ms: 0,
+        });
+      }
+    }
+
+    const priority = policy?.role_code === 'owner' || !policy ? 'high' : 'normal';
+    return this.queue.enqueue(() => this.executeChatTurn(input, policy), {
+      priority,
+      signal: input.signal,
+    });
+  }
+
+  private async executeChatTurn(
+    input: NexPilotChatTurnInput,
+    policy: UserNexPilotPolicy | null,
+  ): Promise<NexPilotChatTurnResult> {
     const start = Date.now();
     const effectiveRecorder = input.recorder ?? this.recorder;
 
-    if (!isSupportedChatEngine(input.engineId)) {
-      const unsupportedErr = `UNSUPPORTED_CHAT_ENGINE: '${input.engineId}' is not supported in Phase 11 chat (allowed: opencode, agy, ollama)`;
-      input.onChunk?.({ type: 'error', error: unsupportedErr });
+    const selection = this.resolveEngineSelection(input.engineId, policy);
+    if (!selection.ok) {
+      input.onChunk?.({ type: 'error', error: selection.error });
       input.onChunk?.({ type: 'done' });
       return {
         ok: false,
@@ -432,125 +523,133 @@ export class NexPilotChatOrchestrator {
         proposals: [],
         proposal_errors: [],
         context_sources: [],
-        error: unsupportedErr,
+        error: selection.error,
         latency_ms: Date.now() - start,
       };
     }
 
-    const engineId = input.engineId;
-    const adapter = this.adapters[engineId];
+    let engineId = selection.engineId;
+    let adapter = this.adapters[engineId];
 
     // Pre-check ACP CLI installation & auth before running turn
     if (engineId === 'opencode' || engineId === 'agy') {
       const detection = adapter.detect();
-      if (!detection.installed) {
-        const calmText = buildCalmOfflineMessage(adapter, 'not_installed');
-        const offlineCode = `ENGINE_OFFLINE: ${engineId} is not installed`;
-        const latencyMs = Date.now() - start;
-        if (effectiveRecorder) {
-          await effectiveRecorder({
-            sessionId: input.sessionId,
-            branchId: input.branchId,
-            engineId,
+      const auth = detection.installed ? adapter.checkAuthStatus() : null;
+      const cliBlocked =
+        !detection.installed ||
+        (auth && (auth.status === 'needs_login' || auth.status === 'not_installed'));
+      if (cliBlocked) {
+        const canFallbackToDirect =
+          (input.engineId === 'auto' || input.allowFallback === true) &&
+          (!policy || policy.allow_direct_api) &&
+          this.adapters['direct-api'].detect().installed;
+        if (canFallbackToDirect) {
+          engineId = 'direct-api';
+          adapter = this.adapters['direct-api'];
+        } else {
+          const reason = !detection.installed
+            ? 'not_installed'
+            : auth?.status === 'needs_login'
+              ? 'needs_login'
+              : 'not_installed';
+          const calmText = buildCalmOfflineMessage(adapter, reason);
+          const offlineCode = !detection.installed
+            ? `ENGINE_OFFLINE: ${engineId} is not installed`
+            : `ENGINE_OFFLINE: ${engineId} (${auth?.status ?? 'not_installed'})`;
+          const latencyMs = Date.now() - start;
+          if (effectiveRecorder) {
+            await effectiveRecorder({
+              sessionId: input.sessionId,
+              branchId: input.branchId,
+              engineId,
+              model: input.model,
+              userMessage: input.prompt,
+              assistantMessage: calmText,
+              proposals: [],
+              offlineEngine: true,
+              error: offlineCode,
+              latencyMs,
+            });
+          }
+          input.onChunk?.({ type: 'error', error: offlineCode, text: calmText });
+          input.onChunk?.({ type: 'done' });
+          return {
+            ok: false,
+            offline_engine: true,
+            engine_id: engineId,
             model: input.model,
-            userMessage: input.prompt,
-            assistantMessage: calmText,
+            assistant_text: calmText,
             proposals: [],
-            offlineEngine: true,
+            proposal_errors: [],
+            context_sources: [],
             error: offlineCode,
-            latencyMs,
-          });
+            latency_ms: latencyMs,
+          };
         }
-        input.onChunk?.({ type: 'error', error: offlineCode, text: calmText });
-        input.onChunk?.({ type: 'done' });
-        return {
-          ok: false,
-          offline_engine: true,
-          engine_id: engineId,
-          model: input.model,
-          assistant_text: calmText,
-          proposals: [],
-          proposal_errors: [],
-          context_sources: [],
-          error: offlineCode,
-          latency_ms: latencyMs,
-        };
-      }
-
-      const auth = adapter.checkAuthStatus();
-      if (auth.status === 'needs_login' || auth.status === 'not_installed') {
-        const reason = auth.status === 'needs_login' ? 'needs_login' : 'not_installed';
-        const calmText = buildCalmOfflineMessage(adapter, reason);
-        const offlineCode = `ENGINE_OFFLINE: ${engineId} (${auth.status})`;
-        const latencyMs = Date.now() - start;
-        if (effectiveRecorder) {
-          await effectiveRecorder({
-            sessionId: input.sessionId,
-            branchId: input.branchId,
-            engineId,
-            model: input.model,
-            userMessage: input.prompt,
-            assistantMessage: calmText,
-            proposals: [],
-            offlineEngine: true,
-            error: offlineCode,
-            latencyMs,
-          });
-        }
-        input.onChunk?.({ type: 'error', error: offlineCode, text: calmText });
-        input.onChunk?.({ type: 'done' });
-        return {
-          ok: false,
-          offline_engine: true,
-          engine_id: engineId,
-          model: input.model,
-          assistant_text: calmText,
-          proposals: [],
-          proposal_errors: [],
-          context_sources: [],
-          error: offlineCode,
-          latency_ms: latencyMs,
-        };
       }
     }
 
-    // Fetch read-only branch context strictly as role_ai_agent
-    const branchContext = fetchReadOnlyBranchContext(input.db, input.branchId);
-    const systemPrompt = buildEffectiveSystemPrompt({
+    // Fetch read-only branch context strictly as role_ai_agent ∩ subject_user
+    const branchContext = fetchReadOnlyBranchContext(input.db, input.branchId, input.actorUserId);
+    const userMemoryNotes = input.actorUserId
+      ? new PilotUserMemoryStore({ nexcoreHome: input.nexcoreHome }).getMemory(input.actorUserId).notes
+      : null;
+    const systemPrompt = buildNexPilotPersonaPrompt({
       branchId: input.branchId,
+      roleCode: policy?.role_code,
       contextSummary: branchContext.summaryText,
-      callerSystemPrompt: input.systemPrompt,
+      userMemoryNotes,
     });
     const composedPrompt = buildConversationPrompt(input.prompt, input.history);
     const timeoutMs = input.timeoutMs ?? this.defaultTimeoutMs;
 
-    let turnResult: NexPilotTurnResult;
-    if (adapter.streamTurn) {
-      turnResult = await adapter.streamTurn({
-        prompt: composedPrompt,
-        systemPrompt,
-        branchId: input.branchId,
-        model: input.model,
-        timeoutMs,
-        signal: input.signal,
-        onDelta: (delta) => {
-          if (delta) {
-            input.onChunk?.({ type: 'delta', text: delta });
-          }
-        },
-      });
-    } else {
-      turnResult = await adapter.runTurn({
-        prompt: composedPrompt,
-        systemPrompt,
-        branchId: input.branchId,
-        model: input.model,
-        timeoutMs,
-        signal: input.signal,
-      });
-      if (turnResult.ok && turnResult.outputText) {
-        input.onChunk?.({ type: 'delta', text: turnResult.outputText });
+    const invokeAdapter = async (
+      targetAdapter: NexPilotProviderAdapter,
+    ): Promise<NexPilotTurnResult> => {
+      if (targetAdapter.streamTurn) {
+        return targetAdapter.streamTurn({
+          prompt: composedPrompt,
+          systemPrompt,
+          branchId: input.branchId,
+          model: input.model,
+          timeoutMs,
+          signal: input.signal,
+          onDelta: (delta) => {
+            if (delta) {
+              input.onChunk?.({ type: 'delta', text: delta });
+            }
+          },
+        });
       }
+      const res = await targetAdapter.runTurn({
+        prompt: composedPrompt,
+        systemPrompt,
+        branchId: input.branchId,
+        model: input.model,
+        timeoutMs,
+        signal: input.signal,
+      });
+      if (res.ok && res.outputText) {
+        input.onChunk?.({ type: 'delta', text: res.outputText });
+      }
+      return res;
+    };
+
+    let turnResult = await invokeAdapter(adapter);
+
+    // Fallback to Direct HTTP API ONLY on protocol failure, explicit auto mode, or allowFallback
+    if (
+      !turnResult.ok &&
+      engineId !== 'direct-api' &&
+      (turnResult.error?.startsWith('PROVIDER_CLI_PROTOCOL_ERROR') ||
+        input.engineId === 'auto' ||
+        input.allowFallback === true) &&
+      (!policy || policy.allow_direct_api) &&
+      this.adapters['direct-api'].detect().installed
+    ) {
+      engineId = 'direct-api';
+      adapter = this.adapters['direct-api'];
+      turnResult = await invokeAdapter(adapter);
     }
 
     if (!turnResult.ok && isOfflineTurnFailure(engineId, turnResult.error)) {
@@ -604,6 +703,8 @@ export class NexPilotChatOrchestrator {
             payload: spec.payload,
             proposedByAgentId: engineId,
             summaryAr: spec.summaryAr,
+            actorType: input.actorUserId ? 'user' : 'ai_agent',
+            actorId: input.actorUserId,
           });
           proposals.push(proposal);
           input.onProposal?.(proposal);

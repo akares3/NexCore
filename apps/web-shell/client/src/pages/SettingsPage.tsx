@@ -33,8 +33,14 @@ import {
   apiPost,
   callKernelAction,
   fetchAuditLogsApi,
+  fetchAutoLockConfigApi,
+  fetchBackupScheduleApi,
+  fetchShiftControlsApi,
   resetSystemDatabase,
   restoreBackupSafeApi,
+  saveAutoLockConfigApi,
+  saveBackupScheduleApi,
+  saveShiftControlsApi,
   verifyBackupDeepApi,
 } from '../lib/api';
 import {
@@ -50,6 +56,8 @@ import { PluginSlotHost } from '../plugins/slot-registry';
 import type {
   AuthUser,
   BackupLogRecord,
+  BackupScheduleConfigDto,
+  BackupSchedulerStatusDto,
   BootstrapData,
   BranchRecord,
   NavRoute,
@@ -182,6 +190,36 @@ export function SettingsPage(props: {
   const [resetOwnerPin, setResetOwnerPin] = useState<string>('');
   const [resetBusy, setResetBusy] = useState<boolean>(false);
 
+  // Phase 12: Backup Schedule, Auto-Lock & Branch Shift Controls
+  const [backupSchedule, setBackupSchedule] = useState<BackupScheduleConfigDto>({
+    enabled: true,
+    hour: 3,
+    minute: 0,
+    catch_up_after_hours: 24,
+    retain_daily: 7,
+    retain_weekly: 4,
+    retain_monthly: 12,
+    secondary_dir: null,
+  });
+  const [backupStatus, setBackupStatus] = useState<BackupSchedulerStatusDto | null>(null);
+  const [scheduleBusy, setScheduleBusy] = useState<boolean>(false);
+  const [autoLockEnabled, setAutoLockEnabled] = useState<boolean>(
+    props.bootstrap.security_auto_lock?.enabled ?? true,
+  );
+  const [autoLockMinutes, setAutoLockMinutes] = useState<string>(
+    String(props.bootstrap.security_auto_lock?.idle_minutes ?? 5),
+  );
+  const [writeOffCapEgp, setWriteOffCapEgp] = useState<string>(
+    String((props.bootstrap.shift_controls?.write_off_approval_cap_piasters ?? 50000) / 100),
+  );
+  const [drawerAlertEgp, setDrawerAlertEgp] = useState<string>(
+    String((props.bootstrap.shift_controls?.drawer_cash_alert_piasters ?? 500000) / 100),
+  );
+  const [kdsAutoFire, setKdsAutoFire] = useState<boolean>(
+    props.bootstrap.shift_controls?.kds_auto_fire_on_pay ?? true,
+  );
+  const [controlsBusy, setControlsBusy] = useState<boolean>(false);
+
   // Phase 10: Read-Only Audit Log tab
   const canViewAudit =
     props.user.role_code === 'owner' ||
@@ -214,7 +252,72 @@ export function SettingsPage(props: {
 
   useEffect(() => {
     void loadBackups();
+    void fetchBackupScheduleApi()
+      .then((res) => {
+        setBackupSchedule(res.schedule);
+        setBackupStatus(res.status);
+      })
+      .catch(() => {});
+    void fetchAutoLockConfigApi()
+      .then((cfg) => {
+        setAutoLockEnabled(cfg.enabled);
+        setAutoLockMinutes(String(cfg.idle_minutes));
+      })
+      .catch(() => {});
+    void fetchShiftControlsApi(activeBranchId)
+      .then((ctrl) => {
+        setWriteOffCapEgp(String(Math.round(ctrl.write_off_approval_cap_piasters / 100)));
+        setDrawerAlertEgp(String(Math.round(ctrl.drawer_cash_alert_piasters / 100)));
+        setKdsAutoFire(ctrl.kds_auto_fire_on_pay);
+      })
+      .catch(() => {});
   }, [activeBranchId]);
+
+  const handleSaveBranchControls = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    setControlsBusy(true);
+    try {
+      const capNum = Math.max(0, Math.round(Number.parseFloat(writeOffCapEgp || '0') * 100));
+      const alertNum = Math.max(0, Math.round(Number.parseFloat(drawerAlertEgp || '0') * 100));
+      await saveShiftControlsApi({
+        branch_id: activeBranchId,
+        write_off_approval_cap_piasters: Number.isFinite(capNum) ? capNum : 50000,
+        drawer_cash_alert_piasters: Number.isFinite(alertNum) ? alertNum : 500000,
+        kds_auto_fire_on_pay: kdsAutoFire,
+      });
+      if (props.user.role_code === 'owner') {
+        const mins = Number.parseInt(autoLockMinutes || '5', 10);
+        await saveAutoLockConfigApi({
+          enabled: autoLockEnabled,
+          idle_minutes: Number.isFinite(mins) && mins >= 1 ? Math.min(240, mins) : 5,
+        });
+      }
+      props.notify('success', tx('تم حفظ ضوابط الفرع والأمان', 'Branch controls saved'));
+      await props.onRefresh();
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setControlsBusy(false);
+    }
+  };
+
+  const handleSaveBackupSchedule = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    setScheduleBusy(true);
+    try {
+      const res = await saveBackupScheduleApi({
+        ...backupSchedule,
+        secondary_dir: backupSchedule.secondary_dir?.trim() || null,
+      });
+      setBackupSchedule(res.schedule);
+      setBackupStatus(res.status);
+      props.notify('success', tx('تم حفظ جدولة النسخ الاحتياطي', 'Backup schedule saved'));
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setScheduleBusy(false);
+    }
+  };
 
   const loadAuditLogs = async (): Promise<void> => {
     if (!canViewAudit) return;
@@ -788,6 +891,86 @@ export function SettingsPage(props: {
               </tbody>
             </table>
           </Card>
+
+          {(props.user.role_code === 'owner' || props.user.role_code === 'manager') ? (
+            <Card className="p-5">
+              <div className="mb-4 flex items-center gap-2">
+                <Lock className="h-4 w-4 text-[var(--ink-secondary)]" aria-hidden="true" />
+                <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                  {tx('ضوابط الدرج والمطبخ والقفل التلقائي', 'Shift, KDS & Auto-Lock Controls')}
+                </h3>
+              </div>
+              <form
+                onSubmit={(e) => void handleSaveBranchControls(e)}
+                className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4"
+              >
+                <div>
+                  <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                    {tx('سقف اعتماد العجز (ج.م)', 'Write-Off Cap (EGP)')}
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={writeOffCapEgp}
+                    onChange={(e) => setWriteOffCapEgp(e.target.value)}
+                    className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                    {tx('تنبيه امتلاء الدرج (ج.م)', 'Drawer Cash Alert (EGP)')}
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={drawerAlertEgp}
+                    onChange={(e) => setDrawerAlertEgp(e.target.value)}
+                    className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs tabular-nums"
+                  />
+                </div>
+                {props.user.role_code === 'owner' ? (
+                  <div>
+                    <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                      {tx('مهلة القفل التلقائي (دقيقة)', 'Auto-Lock Idle (min)')}
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="240"
+                      value={autoLockMinutes}
+                      onChange={(e) => setAutoLockMinutes(e.target.value)}
+                      className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs tabular-nums"
+                    />
+                  </div>
+                ) : null}
+                <div className="flex flex-col justify-end gap-2">
+                  <label className="flex cursor-pointer items-center gap-2 font-semibold text-[var(--ink-primary)]">
+                    <input
+                      type="checkbox"
+                      checked={kdsAutoFire}
+                      onChange={(e) => setKdsAutoFire(e.target.checked)}
+                    />
+                    <span>{tx('إرسال تلقائي للمطبخ عند الدفع', 'Auto-Fire KDS on Pay')}</span>
+                  </label>
+                  {props.user.role_code === 'owner' ? (
+                    <label className="flex cursor-pointer items-center gap-2 font-semibold text-[var(--ink-primary)]">
+                      <input
+                        type="checkbox"
+                        checked={autoLockEnabled}
+                        onChange={(e) => setAutoLockEnabled(e.target.checked)}
+                      />
+                      <span>{t('autoLockLabel')}</span>
+                    </label>
+                  ) : null}
+                </div>
+                <div className="flex justify-end sm:col-span-2 lg:col-span-4">
+                  <Button type="submit" variant="primary" size="sm" loading={controlsBusy}>
+                    {t('saveChangesBtn')}
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          ) : null}
         </div>
       ) : null}
 
@@ -1298,6 +1481,134 @@ export function SettingsPage(props: {
             ) : (
               <p className="mt-4 text-xs text-[var(--ink-muted)]">لم يتم أخذ أي نسخة احتياطية بعد.</p>
             )}
+          </Card>
+
+          <Card className="p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                  {t('backupScheduleLabel')}
+                </h3>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  {tx(
+                    'النسخ التلقائي اليومي والاحتفاظ بالنسخ ومسار الفلاشة الاختياري.',
+                    'Daily automatic encrypted backups, retention policy, and optional USB path.',
+                  )}
+                </p>
+              </div>
+              {backupStatus ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge tone={backupStatus.is_stale_over_24h ? 'warning' : 'success'}>
+                    {backupStatus.is_stale_over_24h
+                      ? tx('متأخر > 24 ساعة', 'Over 24h Stale')
+                      : tx('محدّث', 'Up to Date')}
+                  </Badge>
+                  {backupStatus.secondary_warning ? (
+                    <Badge tone="warning">{backupStatus.secondary_warning}</Badge>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
+            <form
+              onSubmit={(e) => void handleSaveBackupSchedule(e)}
+              className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4"
+            >
+              <label className="flex cursor-pointer items-center gap-2 font-semibold text-[var(--ink-primary)] sm:col-span-2 lg:col-span-4">
+                <input
+                  type="checkbox"
+                  checked={backupSchedule.enabled}
+                  disabled={props.user.role_code !== 'owner'}
+                  onChange={(e) =>
+                    setBackupSchedule((prev) => ({ ...prev, enabled: e.target.checked }))
+                  }
+                />
+                <span>{tx('تفعيل الجدولة اليومية', 'Enable Daily Scheduler')}</span>
+              </label>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  {tx('الساعة (0–23)', 'Hour (0–23)')}
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="23"
+                  disabled={props.user.role_code !== 'owner'}
+                  value={backupSchedule.hour}
+                  onChange={(e) =>
+                    setBackupSchedule((prev) => ({
+                      ...prev,
+                      hour: Number.parseInt(e.target.value || '3', 10),
+                    }))
+                  }
+                  className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  {tx('الدقيقة (0–59)', 'Minute (0–59)')}
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="59"
+                  disabled={props.user.role_code !== 'owner'}
+                  value={backupSchedule.minute}
+                  onChange={(e) =>
+                    setBackupSchedule((prev) => ({
+                      ...prev,
+                      minute: Number.parseInt(e.target.value || '0', 10),
+                    }))
+                  }
+                  className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  {tx('الاحتفاظ (يومي/أسبوعي/شهري)', 'Retain Daily')}
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="365"
+                  disabled={props.user.role_code !== 'owner'}
+                  value={backupSchedule.retain_daily}
+                  onChange={(e) =>
+                    setBackupSchedule((prev) => ({
+                      ...prev,
+                      retain_daily: Number.parseInt(e.target.value || '7', 10),
+                    }))
+                  }
+                  className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  {tx('مسار خارجي اختياري (USB)', 'Secondary USB Path')}
+                </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  disabled={props.user.role_code !== 'owner'}
+                  value={backupSchedule.secondary_dir ?? ''}
+                  onChange={(e) =>
+                    setBackupSchedule((prev) => ({
+                      ...prev,
+                      secondary_dir: e.target.value || null,
+                    }))
+                  }
+                  placeholder="E:\NexCore-Backups"
+                  className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs"
+                />
+              </div>
+              {props.user.role_code === 'owner' ? (
+                <div className="flex justify-end sm:col-span-2 lg:col-span-4">
+                  <Button type="submit" variant="primary" size="sm" loading={scheduleBusy}>
+                    {t('saveChangesBtn')}
+                  </Button>
+                </div>
+              ) : null}
+            </form>
           </Card>
 
           <Card className="border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-5">

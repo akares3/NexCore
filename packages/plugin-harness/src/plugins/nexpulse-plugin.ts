@@ -1,6 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { defineAction, isActionVisibleForBranch } from '@nexcore/core';
 import {
+  computeLowStockSummary,
+  computeStockVsGlParity,
+  type LowStockSummaryResult,
+  type StockVsGlParityResult,
+} from '@nexcore/inventory';
+import {
   DEFAULT_SUPABASE_SYNC_TABLE,
   computeCloudBranchStockMatrix,
   computeCloudOwnerBranchSummary,
@@ -40,8 +46,11 @@ export interface PulseOwnerSummaryOutput {
   outbox_counts: unknown;
   summary: OwnerBranchSummary;
   parity: OwnerParityReport;
+  cloud_sync_parity: OwnerParityReport;
   stock_matrix: CloudBranchStockMatrix;
   stock_parity: StockMatrixParityReport;
+  stock_gl_parity: StockVsGlParityResult;
+  low_stock_summary: LowStockSummaryResult;
   proposals: DryRunProposalRecord[];
 }
 
@@ -113,8 +122,7 @@ function scopeStockMatrixToBranch(
     const byWarehouse = item.by_warehouse.filter((w) => w.branch_id === branchId);
     const totalOnHand = byWarehouse.reduce((acc, cell) => acc + cell.on_hand_base_units, 0);
     const anyLow = byWarehouse.some((cell) => cell.is_low_stock);
-    const isLow =
-      item.reorder_level_base_units > 0 && (anyLow || totalOnHand <= item.reorder_level_base_units);
+    const isLow = item.reorder_level_base_units > 0 && anyLow;
     if (isLow) {
       lowStockItemCount += 1;
     }
@@ -199,6 +207,9 @@ export const pulseOwnerSummaryAction = defineAction<
       ? rawStockMatrix
       : scopeStockMatrixToBranch(rawStockMatrix, input.branch_id);
     const stockParity = verifyBranchStockMatrixParity(ctx.db, stockMatrix);
+    const parityBranchScope = canSeeAllBranches ? undefined : input.branch_id;
+    const stockGlParity = computeStockVsGlParity(ctx.db, { branchId: parityBranchScope });
+    const lowStockSummary = computeLowStockSummary(ctx.db, { branchId: parityBranchScope });
 
     const activeBranchRows = ctx.db
       .prepare('SELECT id, name FROM branches WHERE is_active = 1 ORDER BY rowid ASC')
@@ -263,8 +274,11 @@ export const pulseOwnerSummaryAction = defineAction<
       },
       summary: activeSnapshot.summary,
       parity: activeSnapshot.parity,
+      cloud_sync_parity: activeSnapshot.parity,
       stock_matrix: stockMatrix,
       stock_parity: stockParity,
+      stock_gl_parity: stockGlParity,
+      low_stock_summary: lowStockSummary,
       proposals,
     };
   },

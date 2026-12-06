@@ -44,10 +44,31 @@ const DEVELOPER_GATED_ACTIONS: ReadonlySet<string> = new Set([
 const OWNER_PIN_DIRECT_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   'accounting.openingBalance.set',
 ]);
+const BLOCKED_PROPOSAL_ACTIONS: ReadonlySet<string> = new Set([
+  'pos.shift.closeBlind',
+  'pos.shift.closeWithExceptions',
+]);
 const OWNER_APPROVAL_FINANCIAL_ACTIONS: ReadonlySet<string> = new Set([
   'accounting.journal.post',
   'accounting.safe.transfer',
 ]);
+
+function resolvePreviewHumanActorId(db: DatabaseSync, preferredActorId?: string | null): string {
+  if (preferredActorId && preferredActorId.trim().length > 0) {
+    return preferredActorId.trim();
+  }
+  const ownerRow = db
+    .prepare(
+      `SELECT u.id
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE r.code = 'owner' AND u.is_active = 1
+       ORDER BY u.rowid ASC
+       LIMIT 1`,
+    )
+    .get() as { id: string } | undefined;
+  return ownerRow?.id ?? 'user_owner_default';
+}
 
 function assertProposalActionAllowed(
   db: DatabaseSync,
@@ -64,6 +85,11 @@ function assertProposalActionAllowed(
   if (OWNER_PIN_DIRECT_ONLY_ACTIONS.has(trimmed)) {
     throw new Error(
       'OWNER_PIN_REQUIRED: accounting.openingBalance.set requires direct Owner PIN entry and cannot be executed via AI proposals',
+    );
+  }
+  if (BLOCKED_PROPOSAL_ACTIONS.has(trimmed)) {
+    throw new Error(
+      `PROPOSAL_ACTION_FORBIDDEN: '${trimmed}' requires direct human cashier/manager verification and cannot be proposed by AI`,
     );
   }
   if (OWNER_APPROVAL_FINANCIAL_ACTIONS.has(trimmed)) {
@@ -168,9 +194,14 @@ export const nexpilotProposalCreateAction = defineAction<
       throw new Error('DRY_RUN_REQUIRED: proposal record must contain dry_run_preview');
     }
     if (!ctx.dryRun) {
+      const previewActorId = resolvePreviewHumanActorId(
+        ctx.db,
+        ctx.subjectUserId ?? (ctx.actorType === 'user' ? ctx.actorId : null),
+      );
       executeRegisteredAction(targetAction, input.record.payload, {
         db: ctx.db,
-        actorType: 'system',
+        actorType: 'user',
+        actorId: previewActorId,
         dryRun: true,
         enforcePluginEntitlements: true,
         branchId: input.branch_id,
@@ -283,15 +314,17 @@ export function createDryRunProposal(
   const proposalId = `prop_${crypto.randomUUID()}`;
   const executionIdemKey = input.executionIdempotencyKey ?? `nexpilot_exec_${proposalId}`;
 
-  const previewActorType = input.actorId ? (input.actorType ?? 'user') : (input.actorType ?? 'system');
+  const previewHumanId = resolvePreviewHumanActorId(db, input.actorId);
+  const previewActorType = input.actorType === 'ai_agent' ? 'ai_agent' : 'user';
   const resolvedDeviceId = input.deviceId ?? (resolveBranchDeviceId(db, input.branchId, '') || null);
   const prepared = prepareProposalPayloadWithStableId(input.actionName, input.payload);
 
-  // Run dry-run validation & preview inside defineAction (automatic ROLLBACK — zero DB mutations)
+  // Run dry-run validation & preview inside defineAction (never actorType: 'system')
   const dryRunResult = executeRegisteredAction(input.actionName, prepared.payload, {
     db,
     actorType: previewActorType,
-    actorId: input.actorId ?? null,
+    actorId: input.actorId ?? previewHumanId,
+    subjectUserId: previewActorType === 'ai_agent' ? previewHumanId : undefined,
     deviceId: resolvedDeviceId,
     dryRun: true,
     idempotencyKey: `dry_preview_${proposalId}`,
@@ -503,6 +536,122 @@ export function rejectProposal(
 
   return res.data as DryRunProposalRecord;
 }
+
+export const nexpilotProposalProposeAction = defineAction<
+  {
+    branch_id: string;
+    action_name: string;
+    payload: Record<string, unknown>;
+    summary_ar: string;
+    proposed_by_agent_id?: string;
+  },
+  DryRunProposalRecord
+>({
+  name: 'nexpilot.proposal.propose',
+  module: 'pilot',
+  permissionCode: 'core.rbac.override',
+  additionalPermissionCodes: ['accounting.reports.read', 'core.audit.read'],
+  description:
+    'Creates a dry-run validated AI proposal awaiting human Owner/Manager PIN confirmation.',
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'nexpilot_proposal',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      branch_id: { type: 'string', description: 'Branch ID for proposal scope.' },
+      action_name: { type: 'string', description: 'Target registered action name to preview and propose.' },
+      payload: { type: 'object', description: 'Action input payload object.' },
+      summary_ar: { type: 'string', description: 'Concise Arabic summary for the human approver.' },
+      proposed_by_agent_id: { type: 'string', description: 'Optional proposing agent identifier.' },
+    },
+    required: ['branch_id', 'action_name', 'payload', 'summary_ar'],
+    additionalProperties: false,
+  },
+  validate(raw) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw new Error('nexpilot.proposal.propose input must be an object');
+    }
+    const obj = raw as Record<string, unknown>;
+    const branchId = typeof obj['branch_id'] === 'string' ? obj['branch_id'].trim() : '';
+    const actionName = typeof obj['action_name'] === 'string' ? obj['action_name'].trim() : '';
+    const summaryAr = typeof obj['summary_ar'] === 'string' ? obj['summary_ar'].trim() : '';
+    const payload = obj['payload'];
+    if (
+      !branchId ||
+      !actionName ||
+      !summaryAr ||
+      typeof payload !== 'object' ||
+      payload === null ||
+      Array.isArray(payload)
+    ) {
+      throw new Error(
+        'nexpilot.proposal.propose requires branch_id, action_name, summary_ar, and object payload',
+      );
+    }
+    const agentId =
+      typeof obj['proposed_by_agent_id'] === 'string' && obj['proposed_by_agent_id'].trim()
+        ? obj['proposed_by_agent_id'].trim()
+        : 'nexpilot_agent';
+    return {
+      branch_id: branchId,
+      action_name: actionName,
+      payload: payload as Record<string, unknown>,
+      summary_ar: summaryAr,
+      proposed_by_agent_id: agentId,
+    };
+  },
+  getEntityId(input) {
+    return `${input.branch_id}:${input.action_name}`;
+  },
+  handler(ctx, input) {
+    const actorUserId =
+      ctx.actorType === 'user'
+        ? (ctx.actorId ?? resolvePreviewHumanActorId(ctx.db, null))
+        : (ctx.subjectUserId ?? ctx.actorId ?? resolvePreviewHumanActorId(ctx.db, null));
+    if (ctx.dryRun) {
+      const res = executeRegisteredAction(input.action_name, input.payload, {
+        db: ctx.db,
+        actorType: 'user',
+        actorId: actorUserId,
+        deviceId: ctx.deviceId,
+        dryRun: true,
+        enforcePluginEntitlements: true,
+        branchId: input.branch_id,
+      });
+      return {
+        proposal_id: `prop_dry_${crypto.randomUUID()}`,
+        branch_id: input.branch_id,
+        action_name: input.action_name,
+        payload: input.payload,
+        summary_ar: input.summary_ar,
+        proposed_by_agent_id: input.proposed_by_agent_id ?? 'nexpilot_agent',
+        dry_run_preview: res.data,
+        preview_ids_are_ephemeral: false,
+        execution_idempotency_key: `dry_${ctx.idempotencyKey}`,
+        status: 'pending_approval',
+        created_at: new Date().toISOString(),
+        decided_at: null,
+        decided_by_user_id: null,
+        decision_reason: null,
+        executed_audit_id: null,
+        confirmed_entity_id: null,
+        execution_result: null,
+      };
+    }
+    return createDryRunProposal(ctx.db, {
+      branchId: input.branch_id,
+      actionName: input.action_name,
+      payload: input.payload,
+      proposedByAgentId: input.proposed_by_agent_id ?? 'nexpilot_agent',
+      summaryAr: input.summary_ar,
+      actorType: ctx.actorType,
+      actorId: actorUserId,
+      deviceId: ctx.deviceId ?? undefined,
+    });
+  },
+});
 
 export function listProposals(
   db: DatabaseSync,

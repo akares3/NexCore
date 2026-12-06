@@ -1,5 +1,5 @@
 import { postBalancedJournalEntry, verifyAccountingChartIntegrity } from '@nexcore/accounting';
-import { defineAction } from '@nexcore/core';
+import { defineAction, readBranchShiftControls } from '@nexcore/core';
 import {
   asRecord,
   newId,
@@ -160,24 +160,36 @@ function recordCountedDenominationsIfJson(
   shiftId: string,
   denominationsJson: string | null,
   createdAt: string,
+  countedCashPiasters?: number,
+  strict = false,
 ): void {
   if (!denominationsJson) return;
   let parsed: unknown;
   try {
     parsed = JSON.parse(denominationsJson);
   } catch {
-    throw new Error('counted_denominations_json must be valid JSON');
+    throw new Error('INVALID_DENOMINATIONS_JSON: counted_denominations_json must be valid JSON');
   }
   if (!Array.isArray(parsed)) {
-    return;
+    throw new Error(
+      'INVALID_DENOMINATIONS_JSON: counted_denominations_json must be a JSON array of { denomination_piasters, count }',
+    );
   }
   const stmt = db.prepare(
     `INSERT INTO cash_drawer_denominations (
       id, shift_id, denomination_piasters, count, movement, created_at
     ) VALUES (?, ?, ?, ?, ?, ?)`,
   );
-  for (const item of parsed) {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
+  const entries: unknown[] = parsed;
+  let totalSum = 0;
+  for (let idx = 0; idx < entries.length; idx += 1) {
+    const item = entries[idx];
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      if (strict) {
+        throw new Error(`INVALID_DENOMINATIONS_JSON: entry [${idx}] must be an object`);
+      }
+      continue;
+    }
     const rec = item as Record<string, unknown>;
     const denom = rec['denomination_piasters'];
     const count = rec['count'];
@@ -190,8 +202,18 @@ function recordCountedDenominationsIfJson(
       Number.isInteger(count) &&
       count >= 0
     ) {
+      totalSum += denom * count;
       stmt.run(newId('denom'), shiftId, denom, count, movement, createdAt);
+    } else if (strict) {
+      throw new Error(
+        `INVALID_DENOMINATIONS_JSON: entry [${idx}] requires integer denomination_piasters > 0 and count >= 0`,
+      );
     }
+  }
+  if (strict && countedCashPiasters !== undefined && totalSum !== countedCashPiasters) {
+    throw new Error(
+      `DENOMINATIONS_SUM_MISMATCH: counted_denominations_json sum (${totalSum}) !== counted_cash_piasters (${countedCashPiasters})`,
+    );
   }
 }
 
@@ -204,6 +226,8 @@ function performBlindCloseEvaluation(
     countedCardInput?: number;
     countedWalletInput?: number;
     countedInstapayInput?: number;
+    strictDenominations?: boolean;
+    allowElectronicExpectedFallback?: boolean;
     actorId: string;
     idempotencyKey: string;
   },
@@ -238,14 +262,19 @@ function performBlindCloseEvaluation(
       }
     | undefined;
 
+  const allowFallback = params.allowElectronicExpectedFallback !== false;
   const countedCard =
-    params.countedCardInput ?? zReport?.total_card_piasters ?? expected.expected_card_piasters;
+    params.countedCardInput ??
+    zReport?.total_card_piasters ??
+    (allowFallback ? expected.expected_card_piasters : 0);
   const countedWallet =
-    params.countedWalletInput ?? zReport?.total_wallet_piasters ?? expected.expected_wallet_piasters;
+    params.countedWalletInput ??
+    zReport?.total_wallet_piasters ??
+    (allowFallback ? expected.expected_wallet_piasters : 0);
   const countedInstapay =
     params.countedInstapayInput ??
     zReport?.total_instapay_piasters ??
-    expected.expected_instapay_piasters;
+    (allowFallback ? expected.expected_instapay_piasters : 0);
 
   const varianceCash = params.countedCash - expected.expected_cash_piasters;
   const varianceCard = countedCard - expected.expected_card_piasters;
@@ -267,7 +296,14 @@ function performBlindCloseEvaluation(
   const withinTolerance = withinCashTol && withinElecTol;
 
   const nowIso = new Date().toISOString();
-  recordCountedDenominationsIfJson(db, params.shift.id, params.countedDenominationsJson, nowIso);
+  recordCountedDenominationsIfJson(
+    db,
+    params.shift.id,
+    params.countedDenominationsJson,
+    nowIso,
+    params.countedCash,
+    params.strictDenominations === true,
+  );
 
   if (withinTolerance) {
     const jeId = postDiscrepancyVarianceJournal(db, {
@@ -476,6 +512,19 @@ export const posShiftOpenAction = defineAction<ShiftOpenInput, ShiftOpenOutput>(
     if (existingOpen) {
       throw new Error(
         `DEVICE_SHIFT_ALREADY_OPEN: device '${input.device_id}' already has active shift '${existingOpen.id}'`,
+      );
+    }
+
+    const existingCashierShift = ctx.db
+      .prepare(
+        `SELECT id, device_id FROM shifts
+         WHERE cashier_user_id = ? AND status IN ('open', 'pending_manager_approval')
+         LIMIT 1`,
+      )
+      .get(input.cashier_user_id) as { id: string; device_id: string } | undefined;
+    if (existingCashierShift) {
+      throw new Error(
+        `CASHIER_ALREADY_HAS_OPEN_SHIFT: cashier '${input.cashier_user_id}' already has active shift '${existingCashierShift.id}' on device '${existingCashierShift.device_id}'`,
       );
     }
 
@@ -701,6 +750,9 @@ export interface ShiftDepositOutput {
   to_account_role: 'main_safe' | 'bank_card_pos';
   amount_piasters: number;
   journal_entry_id: string;
+  drawer_balance_after_piasters: number;
+  drawer_cash_alert_piasters: number;
+  drawer_alert_triggered: boolean;
 }
 
 export const posShiftDepositAction = defineAction<ShiftDepositInput, ShiftDepositOutput>({
@@ -751,6 +803,16 @@ export const posShiftDepositAction = defineAction<ShiftDepositInput, ShiftDeposi
     if (shift.status !== 'open') {
       throw new Error(`SHIFT_NOT_OPEN: '${shift.id}'`);
     }
+
+    const expected = computeShiftExpectedTotals(ctx.db, shift.id);
+    if (input.amount_piasters > expected.expected_cash_piasters) {
+      throw new Error(
+        `DEPOSIT_EXCEEDS_DRAWER_BALANCE: requested ${input.amount_piasters} exceeds expected drawer cash ${expected.expected_cash_piasters}`,
+      );
+    }
+    const controls = readBranchShiftControls(ctx.db, shift.branch_id);
+    const remainingCash = expected.expected_cash_piasters - input.amount_piasters;
+    const alertTriggered = remainingCash >= controls.drawer_cash_alert_piasters;
 
     const depositId = newId('dep');
     const createdBy = ctx.actorId ?? shift.cashier_user_id;
@@ -821,6 +883,9 @@ export const posShiftDepositAction = defineAction<ShiftDepositInput, ShiftDeposi
       to_account_role: input.to_account_role,
       amount_piasters: input.amount_piasters,
       journal_entry_id: je.journal_entry_id,
+      drawer_balance_after_piasters: remainingCash,
+      drawer_cash_alert_piasters: controls.drawer_cash_alert_piasters,
+      drawer_alert_triggered: alertTriggered,
     };
   },
 });
@@ -1298,15 +1363,15 @@ export interface ShiftCloseBlindInput {
 export interface ShiftCloseBlindOutput {
   shift_id: string;
   status: 'closed' | 'pending_manager_approval';
-  expected_cash_piasters: number;
-  expected_card_piasters: number;
-  expected_wallet_piasters: number;
-  expected_instapay_piasters: number;
+  expected_cash_piasters: number | null;
+  expected_card_piasters: number | null;
+  expected_wallet_piasters: number | null;
+  expected_instapay_piasters: number | null;
   counted_cash_piasters: number;
-  variance_cash_piasters: number;
-  variance_card_piasters: number;
-  variance_wallet_piasters: number;
-  variance_instapay_piasters: number;
+  variance_cash_piasters: number | null;
+  variance_card_piasters: number | null;
+  variance_wallet_piasters: number | null;
+  variance_instapay_piasters: number | null;
   z_report_matched: number;
   z_report_mismatch_piasters: number;
   journal_entry_id: string | null;
@@ -1378,9 +1443,30 @@ export const posShiftCloseBlindAction = defineAction<ShiftCloseBlindInput, Shift
       countedCardInput: input.counted_card_piasters,
       countedWalletInput: input.counted_wallet_piasters,
       countedInstapayInput: input.counted_instapay_piasters,
+      strictDenominations: true,
+      allowElectronicExpectedFallback: false,
       actorId: ctx.actorId ?? shift.cashier_user_id,
       idempotencyKey: ctx.dryRun ? `dry_cb_${ctx.idempotencyKey}` : `cb_${ctx.idempotencyKey}`,
     });
+
+    if (ctx.dryRun) {
+      return {
+        shift_id: shift.id,
+        status: res.status,
+        expected_cash_piasters: null,
+        expected_card_piasters: null,
+        expected_wallet_piasters: null,
+        expected_instapay_piasters: null,
+        counted_cash_piasters: input.counted_cash_piasters,
+        variance_cash_piasters: null,
+        variance_card_piasters: null,
+        variance_wallet_piasters: null,
+        variance_instapay_piasters: null,
+        z_report_matched: res.zReportMatched,
+        z_report_mismatch_piasters: res.zReportMismatch,
+        journal_entry_id: res.journalEntryId,
+      };
+    }
 
     return {
       shift_id: shift.id,
@@ -1409,7 +1495,7 @@ export interface ShiftCloseWithExceptionsInput {
   event_ids: string[];
   reason: string;
   manager_user_id: string;
-  counted_cash_piasters?: number;
+  counted_cash_piasters: number;
 }
 
 export interface ShiftCloseWithExceptionsOutput {
@@ -1440,12 +1526,22 @@ export const posShiftCloseWithExceptionsAction = defineAction<
       }
       return val.trim();
     });
+    const rawCounted = obj['counted_cash_piasters'];
+    if (rawCounted === undefined || rawCounted === null) {
+      throw new Error(
+        'COUNTED_CASH_REQUIRED: pos.shift.closeWithExceptions requires explicit counted_cash_piasters',
+      );
+    }
+    const countedCash = requireInt(obj, 'counted_cash_piasters', 'pos.shift.closeWithExceptions');
+    if (countedCash < 0) {
+      throw new Error('pos.shift.closeWithExceptions.counted_cash_piasters must be >= 0');
+    }
     return {
       shift_id: requireString(obj, 'shift_id', 'pos.shift.closeWithExceptions'),
       event_ids: eventIds,
       reason: requireString(obj, 'reason', 'pos.shift.closeWithExceptions'),
       manager_user_id: requireString(obj, 'manager_user_id', 'pos.shift.closeWithExceptions'),
-      counted_cash_piasters: optionalInt(obj, 'counted_cash_piasters'),
+      counted_cash_piasters: countedCash,
     };
   },
   getEntityId(_input, output) {
@@ -1486,13 +1582,13 @@ export const posShiftCloseWithExceptionsAction = defineAction<
     // Re-check both delivered COD guard AND any non-escalated financial outbox blockers
     checkCloseBlindGuards(ctx.db, shift.id);
 
-    const expected = computeShiftExpectedTotals(ctx.db, shift.id);
-    const countedCash = input.counted_cash_piasters ?? expected.expected_cash_piasters;
+    const countedCash = input.counted_cash_piasters;
 
     const closeEval = performBlindCloseEvaluation(ctx.db, {
       shift,
       countedCash,
       countedDenominationsJson: null,
+      allowElectronicExpectedFallback: true,
       actorId: input.manager_user_id,
       idempotencyKey: ctx.dryRun ? `dry_cwe_${ctx.idempotencyKey}` : `cwe_${ctx.idempotencyKey}`,
     });
@@ -1518,6 +1614,9 @@ export interface ShiftResolveDiscrepancyInput {
   shift_id: string;
   resolution: DiscrepancyResolutionChoice;
   approver_user_id: string;
+  reason?: string;
+  attachment_path?: string;
+  approver_pin?: string;
 }
 
 export interface ShiftResolveDiscrepancyOutput {
@@ -1555,6 +1654,9 @@ export const posShiftResolveDiscrepancyAction = defineAction<
       shift_id: requireString(obj, 'shift_id', 'pos.shift.resolveDiscrepancy'),
       resolution,
       approver_user_id: requireString(obj, 'approver_user_id', 'pos.shift.resolveDiscrepancy'),
+      reason: optionalString(obj, 'reason'),
+      attachment_path: optionalString(obj, 'attachment_path'),
+      approver_pin: optionalString(obj, 'approver_pin'),
     };
   },
   getEntityId(_input, output) {
@@ -1582,6 +1684,72 @@ export const posShiftResolveDiscrepancyAction = defineAction<
     }
 
     requireManagerOrOwner(ctx.db, input.approver_user_id, 'pos.shift.resolveDiscrepancy');
+    const approverMeta = ctx.db
+      .prepare(
+        `SELECT r.code AS role_code, u.pin_code_hash
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         WHERE u.id = ? AND u.is_active = 1`,
+      )
+      .get(input.approver_user_id) as { role_code: string; pin_code_hash: string } | undefined;
+    if (!approverMeta) {
+      throw new Error(`RBAC_DENIED: invalid approver '${input.approver_user_id}'`);
+    }
+
+    const isSelfApprove =
+      input.approver_user_id === shift.cashier_user_id ||
+      (ctx.actorId === shift.cashier_user_id && approverMeta.role_code !== 'owner');
+    if (isSelfApprove) {
+      if (approverMeta.role_code !== 'owner') {
+        throw new Error(
+          `SELF_APPROVAL_FORBIDDEN: approver '${input.approver_user_id}' cannot resolve their own shift '${shift.id}'`,
+        );
+      }
+      if (approverMeta.pin_code_hash !== 'seeded_unprovisioned_pin_hash') {
+        if (!input.reason) {
+          throw new Error(
+            'OWNER_SELF_RESOLVE_REQUIRES_REASON: owner resolving own shift must supply a reason',
+          );
+        }
+        verifyUserPin(ctx.db, input.approver_user_id, input.approver_pin ?? '');
+      }
+    }
+
+    const controls = readBranchShiftControls(ctx.db, shift.branch_id);
+    const absCashVariance = Math.abs(shift.variance_cash_piasters ?? 0);
+    if (
+      input.resolution === 'write_off_to_shop' &&
+      absCashVariance > controls.write_off_approval_cap_piasters
+    ) {
+      if (approverMeta.role_code !== 'owner' || !input.reason || !input.attachment_path) {
+        throw new Error(
+          `WRITE_OFF_EXCEEDS_CAP_REQUIRES_OWNER_ATTACHMENT: variance (${absCashVariance}) exceeds branch cap (${controls.write_off_approval_cap_piasters}); require owner approval, reason, and attachment_path or use charge_to_cashier`,
+        );
+      }
+      if (approverMeta.pin_code_hash !== 'seeded_unprovisioned_pin_hash') {
+        verifyUserPin(ctx.db, input.approver_user_id, input.approver_pin ?? '');
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    ctx.db
+      .prepare(
+        `INSERT INTO settings (key, branch_id, value_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(key, branch_id) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      )
+      .run(
+        `shift_resolution_meta:${shift.id}`,
+        shift.branch_id,
+        JSON.stringify({
+          resolution: input.resolution,
+          approver_user_id: input.approver_user_id,
+          reason: input.reason ?? null,
+          attachment_path: input.attachment_path ?? null,
+          decided_at: nowIso,
+        }),
+        nowIso,
+      );
 
     if (input.resolution === 'recount_requested') {
       ctx.db
@@ -1616,7 +1784,6 @@ export const posShiftResolveDiscrepancyAction = defineAction<
       createdBy: input.approver_user_id,
     });
 
-    const closedAt = new Date().toISOString();
     ctx.db
       .prepare(
         `UPDATE shifts
@@ -1628,7 +1795,7 @@ export const posShiftResolveDiscrepancyAction = defineAction<
              closed_by_user_id = ?
          WHERE id = ?`,
       )
-      .run(closedAt, input.resolution, input.approver_user_id, input.approver_user_id, shift.id);
+      .run(nowIso, input.resolution, input.approver_user_id, input.approver_user_id, shift.id);
 
     return {
       shift_id: shift.id,

@@ -669,6 +669,21 @@ export class InMemoryCloudSyncTransport implements CloudSyncTransport {
 }
 
 /**
+ * Safe fail-closed transport used when Supabase cloud sync is not configured.
+ * Leaves `sync_outbox` rows untouched as `'pending'` until cloud credentials are provided.
+ */
+export class OfflineOnlyCloudSyncTransport implements CloudSyncTransport {
+  public readonly isOfflineOnly = true;
+  public readonly mode = 'offline_only' as const;
+
+  public pushRecord(_record: CloudSyncRecordInput): Promise<CloudPushResult> {
+    return Promise.reject(
+      new Error('CLOUD_SYNC_OFFLINE_ONLY: Supabase cloud credentials are not configured'),
+    );
+  }
+}
+
+/**
  * Production PostgREST / Supabase HTTP adapter implementing ON CONFLICT (idempotency_key) DO NOTHING.
  * Never invoked in offline unit/gate tests unless configured with an explicit non-network callback.
  */
@@ -869,6 +884,21 @@ export class CloudSyncEngine {
          LIMIT ?`,
       )
       .all(this.batchSize) as unknown as SyncOutboxRow[];
+
+    const transportMeta = this.transport as { isOfflineOnly?: boolean };
+    if (transportMeta.isOfflineOnly === true) {
+      return {
+        scanned: rows.length,
+        synced: 0,
+        applied: 0,
+        duplicate_noops: 0,
+        failed: 0,
+        skipped_already_synced: skippedAlreadySynced,
+        skipped_offline: true,
+        mode: 'offline_only',
+        errors: [],
+      };
+    }
 
     const markSyncedStmt = this.db.prepare(
       `UPDATE sync_outbox

@@ -1,5 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { formatEscPosDocument, type EscPosPaperWidth } from './escpos-formatter.js';
+import {
+  formatEscPosDocument,
+  type EscPosArabicCodepage,
+  type EscPosPaperWidth,
+} from './escpos-formatter.js';
 import type { PrintJobRow, PrintTransport } from './transports.js';
 
 /**
@@ -54,13 +58,24 @@ export function recoverStuckPrintJobs(
   };
 }
 
+export interface ResolvedPrintJobRoute {
+  transport: PrintTransport;
+  paperWidth: EscPosPaperWidth;
+  codepage?: EscPosArabicCodepage;
+  openCashDrawer: boolean;
+  previewOnly?: boolean;
+}
+
 export interface ThermalPrintWorkerOptions {
   db: DatabaseSync;
   transport: PrintTransport;
   staleThresholdMs?: number;
   maxAttempts?: number;
   paperWidth?: EscPosPaperWidth;
+  codepage?: EscPosArabicCodepage;
   openCashDrawer?: boolean;
+  previewOnly?: boolean;
+  resolveJobRoute?: (job: PrintJobRow, station?: string | null) => ResolvedPrintJobRoute | null;
 }
 
 export interface ThermalPrintRunResult {
@@ -69,6 +84,7 @@ export interface ThermalPrintRunResult {
   printed: number;
   retried: number;
   failed: number;
+  preview_skipped?: number;
 }
 
 export type PrintWorkerTickResult = ThermalPrintRunResult;
@@ -82,7 +98,13 @@ export class ThermalPrintWorker {
   private readonly staleThresholdMs: number;
   private readonly maxAttempts: number;
   private readonly paperWidth: EscPosPaperWidth;
+  private readonly codepage: EscPosArabicCodepage;
   private readonly openCashDrawer: boolean;
+  private readonly previewOnly: boolean;
+  private readonly resolveJobRoute?: (
+    job: PrintJobRow,
+    station?: string | null,
+  ) => ResolvedPrintJobRoute | null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private runningTick = false;
 
@@ -92,12 +114,52 @@ export class ThermalPrintWorker {
     this.staleThresholdMs = options.staleThresholdMs ?? 120_000;
     this.maxAttempts = options.maxAttempts ?? 3;
     this.paperWidth = options.paperWidth ?? '80mm';
+    this.codepage = options.codepage ?? 'utf8';
     this.openCashDrawer = options.openCashDrawer ?? false;
+    this.previewOnly = options.previewOnly ?? false;
+    this.resolveJobRoute = options.resolveJobRoute;
+  }
+
+  private extractPrepStations(
+    job: PrintJobRow,
+  ): Array<{ station: string; payloadJson: string }> | null {
+    if (job.document_type !== 'prep_ticket') {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(job.payload_json) as Record<string, unknown>;
+      const rawStations = parsed['stations'];
+      if (!Array.isArray(rawStations) || rawStations.length === 0) {
+        return null;
+      }
+      const out: Array<{ station: string; payloadJson: string }> = [];
+      for (const entry of rawStations) {
+        if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
+        const stObj = entry as Record<string, unknown>;
+        const stationName =
+          typeof stObj['station'] === 'string' && stObj['station'].trim().length > 0
+            ? stObj['station'].trim()
+            : 'kitchen';
+        const items = Array.isArray(stObj['items']) ? stObj['items'] : [];
+        if (items.length === 0) continue;
+        out.push({
+          station: stationName,
+          payloadJson: JSON.stringify({
+            ...parsed,
+            station: stationName,
+            items,
+          }),
+        });
+      }
+      return out.length > 0 ? out : null;
+    } catch {
+      return null;
+    }
   }
 
   public async tick(nowMs = Date.now()): Promise<ThermalPrintRunResult> {
     if (this.runningTick) {
-      return { recovered: 0, claimed: 0, printed: 0, retried: 0, failed: 0 };
+      return { recovered: 0, claimed: 0, printed: 0, retried: 0, failed: 0, preview_skipped: 0 };
     }
     this.runningTick = true;
 
@@ -119,8 +181,38 @@ export class ThermalPrintWorker {
       let printed = 0;
       let retried = 0;
       let failed = 0;
+      let previewSkipped = 0;
 
       for (const job of queuedJobs) {
+        const stationDispatches = this.extractPrepStations(job);
+        const defaultRoute: ResolvedPrintJobRoute = this.resolveJobRoute?.(job, null) ?? {
+          transport: this.transport,
+          paperWidth: this.paperWidth,
+          codepage: this.codepage,
+          openCashDrawer: this.openCashDrawer && job.document_type === 'receipt',
+          previewOnly: this.previewOnly,
+        };
+
+        const stationRoutes = stationDispatches
+          ? stationDispatches.map((st) => ({
+              st,
+              route:
+                this.resolveJobRoute?.(
+                  { ...job, printer_name: `${st.station}_printer` },
+                  st.station,
+                ) ?? defaultRoute,
+            }))
+          : null;
+
+        const allPreviewOnly = stationRoutes
+          ? stationRoutes.every((sr) => sr.route.previewOnly === true)
+          : defaultRoute.previewOnly === true;
+
+        if (allPreviewOnly) {
+          previewSkipped += 1;
+          continue;
+        }
+
         const startedAt = new Date(nowMs).toISOString();
         const claimRes = this.db
           .prepare(
@@ -146,11 +238,48 @@ export class ThermalPrintWorker {
         };
 
         try {
-          const escPos = formatEscPosDocument(activeJob, {
-            paperWidth: this.paperWidth,
-            openCashDrawer: this.openCashDrawer && activeJob.document_type === 'receipt',
-          });
-          await Promise.resolve(this.transport.send(activeJob, escPos));
+          let dispatchedAny = false;
+          if (stationRoutes) {
+            for (const { st, route } of stationRoutes) {
+              if (route.previewOnly) {
+                continue;
+              }
+              const subJob: PrintJobRow = {
+                ...activeJob,
+                printer_name: `${st.station}_printer`,
+                payload_json: st.payloadJson,
+              };
+              const escPos = formatEscPosDocument(subJob, {
+                paperWidth: route.paperWidth,
+                codepage: route.codepage ?? this.codepage,
+                openCashDrawer: false,
+              });
+              await Promise.resolve(route.transport.send(subJob, escPos));
+              dispatchedAny = true;
+            }
+          } else {
+            const escPos = formatEscPosDocument(activeJob, {
+              paperWidth: defaultRoute.paperWidth,
+              codepage: defaultRoute.codepage ?? this.codepage,
+              openCashDrawer: defaultRoute.openCashDrawer && activeJob.document_type === 'receipt',
+            });
+            await Promise.resolve(defaultRoute.transport.send(activeJob, escPos));
+            dispatchedAny = true;
+          }
+
+          if (!dispatchedAny) {
+            this.db
+              .prepare(
+                `UPDATE print_jobs
+                 SET status = 'queued',
+                     attempts = ?,
+                     printing_started_at = NULL
+                 WHERE id = ? AND status = 'printing'`,
+              )
+              .run(job.attempts, job.id);
+            previewSkipped += 1;
+            continue;
+          }
 
           const printedAt = new Date(nowMs).toISOString();
           this.db
@@ -196,6 +325,7 @@ export class ThermalPrintWorker {
         printed,
         retried,
         failed,
+        ...(previewSkipped > 0 ? { preview_skipped: previewSkipped } : {}),
       };
     } finally {
       this.runningTick = false;

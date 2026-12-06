@@ -6,9 +6,9 @@ export type LocalCliAgentId =
   | 'agy'
   | 'ollama';
 
-export type NexPilotAgentId = LocalCliAgentId | 'local-trained-model';
+export type NexPilotAgentId = LocalCliAgentId | 'local-trained-model' | 'direct-api';
 
-export type NexPilotProviderKind = 'cli_agent' | 'local_llm' | 'local_trained_model';
+export type NexPilotProviderKind = 'cli_agent' | 'local_llm' | 'local_trained_model' | 'direct_http_api';
 
 export type NexPilotAgentStatus = 'ready' | 'needs_login' | 'not_installed';
 

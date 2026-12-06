@@ -13,5 +13,6 @@ export * from './quick-prompts.js';
 export * from './plugins/nexcrm-plugin.js';
 export * from './plugins/nexpulse-plugin.js';
 export * from './plugins/nexpilot-chat-actions.js';
+export * from './nexpilot-policy.js';
 export * from './custom-report-engine.js';
 export * from './plugins/nexreports-plugin.js';

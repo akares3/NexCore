@@ -527,6 +527,10 @@ export class OfflineEd25519LicenseProvider {
   ): boolean {
     return this.checkPluginEntitlement(pluginId, manifest).allowed;
   }
+
+  public isRequireLicense(): boolean {
+    return this.requireLicense;
+  }
 }
 
 export interface CompositePluginEntitlementProviderOptions {
@@ -638,6 +642,21 @@ export interface CoreLicenseActivateOutput {
   status: LicenseStatusSnapshot;
 }
 
+let sharedActionLicenseProviderInstance: OfflineEd25519LicenseProvider | null = null;
+
+/**
+ * Registers the runtime shared license provider so `core.license.status` matches active enforcement.
+ */
+export function registerSharedLicenseProviderInstance(
+  provider: OfflineEd25519LicenseProvider,
+): void {
+  sharedActionLicenseProviderInstance = provider;
+}
+
+export function getRegisteredSharedLicenseProviderInstance(): OfflineEd25519LicenseProvider | null {
+  return sharedActionLicenseProviderInstance;
+}
+
 export const coreLicenseStatusAction = defineAction<
   CoreLicenseStatusInput,
   LicenseStatusSnapshot
@@ -651,6 +670,15 @@ export const coreLicenseStatusAction = defineAction<
   supportsDryRun: true,
   isWrite: false,
   entityType: 'license',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      nexcore_home: { type: 'string' },
+      license_file_path: { type: 'string' },
+      machine_id_seed: { type: 'string' },
+    },
+    additionalProperties: false,
+  },
   validate(raw) {
     const obj = asObject(raw, 'core.license.status');
     return {
@@ -663,6 +691,11 @@ export const coreLicenseStatusAction = defineAction<
     return computeMachineId(input.machine_id_seed);
   },
   handler(_ctx, input) {
+    if (!input.nexcore_home && !input.license_file_path && !input.machine_id_seed) {
+      if (sharedActionLicenseProviderInstance) {
+        return sharedActionLicenseProviderInstance.getStatus();
+      }
+    }
     const allowedRoots = resolveAllowedLicenseTargets();
     const safeHome = input.nexcore_home
       ? assertPathWithinAllowedRoots(input.nexcore_home, allowedRoots, {
@@ -680,6 +713,7 @@ export const coreLicenseStatusAction = defineAction<
       nexcoreHome: safeHome,
       licenseFilePath: safeLicensePath,
       machineIdSeed: effectiveSeed,
+      requireLicense: sharedActionLicenseProviderInstance?.isRequireLicense(),
     });
     return provider.getStatus();
   },

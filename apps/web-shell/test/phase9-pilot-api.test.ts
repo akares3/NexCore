@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createElement, type ComponentType } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
+import { executeRegisteredAction } from '@nexcore/core';
 import { openDatabase } from '@nexcore/database';
 import {
   AgentAutoConnector,
@@ -80,6 +81,21 @@ describe('Phase 9 / WP 9.5: Web Shell Pilot APIs, Creator + GL Posting & UI Rout
     const dbPath = path.join(dir, 'pilot-web.sqlite');
     const db = openDatabase({ dbPath });
     seedCairoDemoDatabase(db);
+    executeRegisteredAction(
+      'nexpilot.policy.setUserAccess',
+      {
+        user_id: 'user_manager_1',
+        allow_cli_agent: true,
+        allow_direct_api: true,
+      },
+      {
+        db,
+        actorType: 'user',
+        actorId: 'user_owner_default',
+        deviceId: 'device_srv_br1',
+        idempotencyKey: 'p9-allow-mgr-pilot',
+      },
+    );
 
     const developerPinProvider = new LocalDeveloperPinProvider({
       gateFilePath,

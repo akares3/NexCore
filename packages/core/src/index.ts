@@ -57,6 +57,7 @@ export {
   autoPruneBackups,
   createEncryptedBackup,
   defaultBackupDirectory,
+  resolveBackupKeysDir,
   resolveBackupPassphrase,
   restoreEncryptedBackup,
   verifyBackupDeep,
@@ -71,18 +72,36 @@ export type {
   RestoreBackupResult,
   VerifyBackupResult,
 } from './backup-engine.js';
+export {
+  BACKUP_SCHEDULER_STATE_KEY,
+  BACKUP_SCHEDULE_SETTINGS_KEY,
+  DEFAULT_BACKUP_SCHEDULE,
+  DailyBackupScheduler,
+  getBackupSchedulerStatus,
+  readBackupScheduleConfig,
+  saveBackupScheduleConfig,
+} from './backup-scheduler.js';
+export type {
+  BackupScheduleConfig,
+  BackupSchedulerRuntimeStatus,
+  BackupSchedulerTickResult,
+  DailyBackupSchedulerOptions,
+} from './backup-scheduler.js';
 export { systemPingAction } from './actions/system-ping.js';
 export type { SystemPingInput, SystemPingOutput } from './actions/system-ping.js';
 export {
   coreAuditListAction,
   coreAuthVerifyPinAction,
+  coreBackupGetScheduleAction,
   coreBackupListAction,
   coreBackupRestoreAction,
   coreBackupRunAction,
   coreBackupRunDailyAction,
   coreBackupRunMonthlyAction,
+  coreBackupSaveScheduleAction,
   coreBackupVerifyAction,
   coreBranchCreateAction,
+  coreBranchUpdateAction,
   coreDeviceRegisterAction,
   coreMcpTokenIssueAction,
   coreMcpTokenListAction,
@@ -90,9 +109,21 @@ export {
   coreModuleToggleAction,
   coreOrgSetupAction,
   coreOutboxReplayAction,
+  corePrintTemplateListAction,
+  corePrintTemplateSaveAction,
   coreRbacOverrideAction,
+  coreSecurityGetAutoLockAction,
+  coreSecuritySaveAutoLockAction,
+  coreShiftControlsGetAction,
+  coreShiftControlsSaveAction,
   coreTaxPolicyCreateAction,
+  coreUserChangeOwnPinAction,
   coreUserCreateAction,
+  coreUserUpdateAction,
+  ensureAiAgentServiceAccount,
+  readBranchShiftControls,
+  readSecurityAutoLockConfig,
+  revokeMcpTokensForSessionOrUser,
 } from './actions/core-actions.js';
 export { coreDocumentContextAction } from './actions/document-context.js';
 export type {
@@ -112,9 +143,14 @@ export type {
   BackupListOutput,
   BackupRestoreInput,
   BackupRunInput,
+  BackupScheduleOutput,
+  BackupScheduleSaveInput,
   BackupVerifyInput,
   BranchCreateInput,
   BranchCreateOutput,
+  BranchShiftControlsConfig,
+  ChangeOwnPinInput,
+  ChangeOwnPinOutput,
   DeviceRegisterInput,
   DeviceRegisterOutput,
   McpTokenIssueInput,
@@ -130,6 +166,7 @@ export type {
   RbacOverrideInput,
   RbacOverrideOutput,
   ScheduledBackupInput,
+  SecurityAutoLockConfig,
   TaxPolicyCreateInput,
   TaxPolicyCreateOutput,
   UserCreateInput,
@@ -161,15 +198,18 @@ export {
 } from './branch-resolver.js';
 export {
   buildTestPrintPayload,
+  encodeTextForEscPos,
   formatEscPosDocument,
   getColumnsForPaperWidth,
 } from './printing/escpos-formatter.js';
 export type {
+  EscPosArabicCodepage,
   EscPosFormatOptions,
   EscPosPaperWidth,
   EscPosPrintableJob,
   PrintHardwareConfig,
   PrintTransportMode,
+  PrinterEndpointProfile,
   TestPrintPayload,
 } from './printing/escpos-formatter.js';
 export {
@@ -180,6 +220,7 @@ export {
   assertValidWindowsPrinterName,
   createPrintTransportForConfig,
   resolveHardwarePrintConfig,
+  resolveProfileForPrintJob,
   saveHardwarePrintConfig,
 } from './printing/transports.js';
 export type {
@@ -196,6 +237,7 @@ export {
 } from './printing/print-worker.js';
 export type {
   PrintWorkerTickResult,
+  ResolvedPrintJobRoute,
   ThermalPrintRunResult,
   ThermalPrintWorkerOptions,
 } from './printing/print-worker.js';

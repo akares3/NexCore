@@ -8,19 +8,27 @@ import type {
 } from '@nexcore/plugin-harness';
 import type {
   AuthUser,
+  BackupScheduleConfigDto,
+  BackupSchedulerStatusDto,
   BootstrapData,
+  BranchShiftControlsDto,
   CloudSyncStatusDto,
+  CustomerDirectoryRecord,
+  DirectApiMaskedConfigDto,
   DocumentContextResponse,
   DocumentContextTimelineItem,
   DocumentContextType,
   LicenseStatusSnapshot,
   PilotChatSession,
   PilotQuickPrompt,
+  PilotUserMemoryDto,
   PrintHardwareConfigDto,
   PrintQueueJobDto,
   ProposalRecord,
   PublicLoginInfo,
   QuickPromptCategory,
+  SecurityAutoLockConfigDto,
+  UserNexPilotPolicyDto,
 } from './types';
 
 export interface ApiEnvelope {
@@ -408,6 +416,7 @@ export async function connectPilotAgentApi(params: {
   agentId: string;
   branchId: string;
   allBranches?: boolean;
+  deploymentMode?: 'local_hub' | 'terminal';
 }): Promise<{ connection: PilotConnectionDto; connections: PilotConnectionDto[] }> {
   return apiPost<{
     ok: boolean;
@@ -417,6 +426,7 @@ export async function connectPilotAgentApi(params: {
     agent_id: params.agentId,
     branch_id: params.branchId,
     all_branches: Boolean(params.allBranches),
+    ...(params.deploymentMode ? { deployment_mode: params.deploymentMode } : {}),
   });
 }
 
@@ -1245,7 +1255,7 @@ export async function triggerSyncNowApi(
   };
 }
 
-export type PilotChatEngineId = 'opencode' | 'agy' | 'ollama';
+export type PilotChatEngineId = 'opencode' | 'agy' | 'ollama' | 'direct-api' | 'auto';
 
 export interface PilotChatModelDto {
   id: string;
@@ -1563,4 +1573,163 @@ export async function streamPilotChatTurnApi(params: {
   if (buffer.trim().startsWith('data:')) {
     dispatchFrame(currentEventName, buffer.trim().slice(5).trimStart());
   }
+}
+
+export async function lockScreenApi(): Promise<void> {
+  await apiPost<{ ok: boolean }>('/api/auth/lock', {});
+}
+
+export async function changeOwnPinApi(params: {
+  current_pin: string;
+  new_pin: string;
+}): Promise<{ user_id: string; pin_updated: boolean; updated_at: string }> {
+  const res = await apiPost<{
+    ok: boolean;
+    result: { user_id: string; pin_updated: boolean; updated_at: string };
+  }>('/api/auth/change-pin', params);
+  return res.result;
+}
+
+export async function fetchAutoLockConfigApi(): Promise<SecurityAutoLockConfigDto> {
+  const res = await apiGet<{ ok: boolean; config: SecurityAutoLockConfigDto }>(
+    '/api/security/auto-lock',
+  );
+  return res.config;
+}
+
+export async function saveAutoLockConfigApi(params: {
+  enabled?: boolean;
+  idle_minutes?: number;
+}): Promise<SecurityAutoLockConfigDto> {
+  const res = await apiPost<{ ok: boolean; config: SecurityAutoLockConfigDto }>(
+    '/api/security/auto-lock',
+    params,
+  );
+  return res.config;
+}
+
+export async function fetchBackupScheduleApi(): Promise<{
+  schedule: BackupScheduleConfigDto;
+  status: BackupSchedulerStatusDto;
+}> {
+  const res = await apiGet<{
+    ok: boolean;
+    schedule: BackupScheduleConfigDto;
+    status: BackupSchedulerStatusDto;
+  }>('/api/backups/schedule');
+  return { schedule: res.schedule, status: res.status };
+}
+
+export async function saveBackupScheduleApi(
+  params: Partial<BackupScheduleConfigDto>,
+): Promise<{
+  schedule: BackupScheduleConfigDto;
+  status: BackupSchedulerStatusDto;
+}> {
+  const res = await apiPost<{
+    ok: boolean;
+    schedule: BackupScheduleConfigDto;
+    status: BackupSchedulerStatusDto;
+  }>('/api/backups/schedule', params);
+  return { schedule: res.schedule, status: res.status };
+}
+
+export async function fetchShiftControlsApi(branchId: string): Promise<BranchShiftControlsDto> {
+  const res = await apiGet<{ ok: boolean; controls: BranchShiftControlsDto }>(
+    `/api/shifts/controls?branch_id=${encodeURIComponent(branchId)}`,
+  );
+  return res.controls;
+}
+
+export async function saveShiftControlsApi(
+  params: Partial<BranchShiftControlsDto> & { branch_id: string },
+): Promise<BranchShiftControlsDto> {
+  const res = await apiPost<{ ok: boolean; controls: BranchShiftControlsDto }>(
+    '/api/shifts/controls',
+    params,
+  );
+  return res.controls;
+}
+
+export async function updateCustomerApi(
+  customerId: string,
+  params: {
+    name?: string;
+    phone?: string | null;
+    email?: string | null;
+    address?: string | null;
+    tax_id?: string | null;
+  },
+): Promise<CustomerDirectoryRecord> {
+  const res = await apiPut<{ ok: boolean; customer: CustomerDirectoryRecord }>(
+    `/api/customers/${encodeURIComponent(customerId)}`,
+    params,
+  );
+  return res.customer;
+}
+
+export async function fetchPilotPolicyApi(): Promise<{
+  current_user_policy: UserNexPilotPolicyDto;
+  users: UserNexPilotPolicyDto[];
+}> {
+  const res = await apiGet<{
+    ok: boolean;
+    current_user_policy: UserNexPilotPolicyDto;
+    users: UserNexPilotPolicyDto[];
+  }>('/api/nexpilot/policy');
+  return {
+    current_user_policy: res.current_user_policy,
+    users: res.users ?? [],
+  };
+}
+
+export async function setPilotUserAccessApi(params: {
+  user_id: string;
+  allow_cli_agent?: boolean;
+  allow_direct_api?: boolean;
+}): Promise<UserNexPilotPolicyDto> {
+  const res = await apiPost<{ ok: boolean; policy: UserNexPilotPolicyDto }>(
+    '/api/nexpilot/policy/user',
+    params,
+  );
+  return res.policy;
+}
+
+export async function fetchPilotDirectApiConfigApi(): Promise<DirectApiMaskedConfigDto> {
+  const res = await apiGet<{ ok: boolean; config: DirectApiMaskedConfigDto }>(
+    '/api/nexpilot/direct-api',
+  );
+  return res.config;
+}
+
+export async function savePilotDirectApiConfigApi(params: {
+  provider_label?: string;
+  base_url: string;
+  model: string;
+  api_key?: string;
+}): Promise<DirectApiMaskedConfigDto> {
+  const res = await apiPost<{ ok: boolean; config: DirectApiMaskedConfigDto }>(
+    '/api/nexpilot/direct-api',
+    params,
+  );
+  return res.config;
+}
+
+export async function fetchPilotMemoryApi(userId?: string): Promise<PilotUserMemoryDto> {
+  const qs = userId ? `?user_id=${encodeURIComponent(userId)}` : '';
+  const res = await apiGet<{ ok: boolean; memory: PilotUserMemoryDto }>(
+    `/api/nexpilot/memory${qs}`,
+  );
+  return res.memory;
+}
+
+export async function savePilotMemoryApi(params: {
+  content: string;
+  user_id?: string;
+}): Promise<PilotUserMemoryDto> {
+  const res = await apiPost<{ ok: boolean; memory: PilotUserMemoryDto }>(
+    '/api/nexpilot/memory',
+    params,
+  );
+  return res.memory;
 }

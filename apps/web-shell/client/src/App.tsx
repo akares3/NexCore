@@ -20,6 +20,8 @@ import {
   type ParsedAppRoute,
   type ThemePreference,
 } from '@nexcore/ui';
+import { AutoLockModal } from './components/AutoLockModal';
+import { ChangeDefaultPinModal } from './components/ChangeDefaultPinModal';
 import { AppLayout } from './components/Layout';
 import { AwesomeBar, PluginErrorBoundary, ToastStack, type ToastMessage } from './components/UiPrimitives';
 import {
@@ -27,6 +29,7 @@ import {
   fetchBootstrap,
   fetchCurrentSessionUser,
   fetchPublicLoginInfo,
+  lockScreenApi,
   logoutSession,
   setUnauthorizedHandler,
 } from './lib/api';
@@ -164,6 +167,49 @@ export function App(): JSX.Element {
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  // Shared-screen Auto-Lock overlay (preserves active POS state underneath)
+  const [screenLocked, setScreenLocked] = useState<boolean>(false);
+
+  const handleLockScreen = useCallback((): void => {
+    setScreenLocked(true);
+    void lockScreenApi().catch(() => {
+      // UI remains locked locally even if session lock call returned early
+    });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !user || !bootstrap || screenLocked) return;
+    const lockCfg = bootstrap.security_auto_lock;
+    if (lockCfg && lockCfg.enabled === false) return;
+    const idleMinutes =
+      lockCfg && typeof lockCfg.idle_minutes === 'number' && lockCfg.idle_minutes > 0
+        ? lockCfg.idle_minutes
+        : 5;
+    const timeoutMs = Math.max(1, idleMinutes) * 60_000;
+    let timerId = window.setTimeout(handleLockScreen, timeoutMs);
+
+    const resetTimer = (): void => {
+      window.clearTimeout(timerId);
+      timerId = window.setTimeout(handleLockScreen, timeoutMs);
+    };
+
+    const events: Array<keyof WindowEventMap> = [
+      'pointerdown',
+      'keydown',
+      'touchstart',
+      'wheel',
+    ];
+    for (const evt of events) {
+      window.addEventListener(evt, resetTimer, { passive: true });
+    }
+    return () => {
+      window.clearTimeout(timerId);
+      for (const evt of events) {
+        window.removeEventListener(evt, resetTimer);
+      }
+    };
+  }, [user, bootstrap, screenLocked, handleLockScreen]);
 
   const handleChangeTheme = useCallback((next: ThemePreference): void => {
     setThemePref(next);
@@ -634,6 +680,7 @@ export function App(): JSX.Element {
         onOpenAwesomeBar={() => setAwesomeOpen(true)}
         onNavigate={(target) => navigate(target)}
         onBranchChange={handleBranchChange}
+        onLockScreen={handleLockScreen}
         onLogout={() => {
           void handleLogout();
         }}
@@ -743,6 +790,38 @@ export function App(): JSX.Element {
         lang={lang}
         onSelect={() => {
           // Item-level onSelect executes the target action cleanly.
+        }}
+      />
+
+      <AutoLockModal
+        open={screenLocked}
+        user={user}
+        branchId={activeBranchId}
+        onUnlocked={(unlockedUser) => {
+          setUser(unlockedUser);
+          setScreenLocked(false);
+          void refreshBootstrap(unlockedUser.branch_id ?? activeBranchId);
+        }}
+        onLogout={() => {
+          setScreenLocked(false);
+          void handleLogout();
+        }}
+      />
+
+      <ChangeDefaultPinModal
+        open={
+          !screenLocked &&
+          bootstrap.data_mode !== 'demo' &&
+          user.must_change_default_pin === true
+        }
+        user={user}
+        onPinChanged={() => {
+          setUser((prev) => (prev ? { ...prev, must_change_default_pin: false } : prev));
+          notify('success', tx('تم تغيير الرمز بنجاح', 'PIN changed successfully'));
+          void refreshBootstrap(activeBranchId);
+        }}
+        onLogout={() => {
+          void handleLogout();
         }}
       />
 

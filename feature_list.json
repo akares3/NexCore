@@ -328,6 +328,47 @@
           "description": "Quality gate tooling verification: report-only scripts/scan-dead-code.mjs, scripts/weigh-dist.mjs offline bundle budget checks, and isolated scripts/mutation-check.mjs killing 5/5 critical financial & security mutants without mutating repo files"
         }
       ]
+    },
+    "12": {
+      "name": "Phase 12 — Surgical Field-Audit Hardening, Real Print/Backup/Sync/License Operations & Per-User Hybrid NexPilot (Zero DDL Changes)",
+      "tests": [
+        {
+          "test_id": "P12-T01",
+          "description": "Accounting & report parity: posRegister VAT matches GL acc_2020 with untruncated discount/service_charge & clear grossProfit label, unified computeLowStockSummary/computeStockVsGlParity separating cloud_sync_parity vs stock_gl_parity, reports.vat year/month defaults & no cross-month overlap, reports.balances exclude_closing option, and control-account manual JE guard (1210/2010/1140)"
+        },
+        {
+          "test_id": "P12-T02",
+          "description": "Cash & shift anti-theft controls: strict denomination sum == counted_cash_piasters & array validation, zero silent electronic fallback on closeBlind, explicit counted_cash on closeWithExceptions, distinct approver + Owner PIN/reason on discrepancy, configurable 500 EGP write-off cap + reason/attachment + 1130 cashier charge, drawer balance guard + 5,000 EGP alert, and single open shift per cashier"
+        },
+        {
+          "test_id": "P12-T03",
+          "description": "Partial payment (H2) & KDS/recipe guards: initial revenue/COGS/stock + 1140 receivable & idempotent settlement without double-posting + zero-DDL payment_pending_review, dine_in Auto-Fire default & strict block toggle, ignore prep_station='none', block recipe-less recipe_item, priced raw_ingredient sale, and structured multi-station prep_ticket print payloads"
+        },
+        {
+          "test_id": "P12-T04",
+          "description": "Inventory validation & NexCRM scale fixes: assertWarehouseBelongsToBranch, canonical recordPurchase/settle outbox payload, SQL-level CRM search/segment filtering beyond 500 customers + filter alias, unified branch_id filter, and crm.customer.update with tax_id"
+        },
+        {
+          "test_id": "P12-T05",
+          "description": "MCP explicit inputSchema export, cli --list == lint:parity (159 actions), synthetic mcp_token:static/local_stdio printer scope, excludeAllBranches fix, 100% defineAction clean demo-seed with Stock-vs-GL variance = 0 & 0 open shifts, and zero demo PIN printing in cli-start"
+        },
+        {
+          "test_id": "P12-T06",
+          "description": "Real operations: background ThermalPrintWorker with CP1256/CP864 Arabic encoding & multi-station profiles (receipt/kitchen/bar) + truthful browser_preview, configurable DailyBackupScheduler (03:00, >24h catch-up, retention, optional USB path warning, separated .backup-master.key), OfflineOnlyCloudSyncTransport keeping outbox pending, and production requireLicense"
+        },
+        {
+          "test_id": "P12-T07",
+          "description": "Hybrid NexPilot engine: opencode run CLI fix + Help Banner Guard (PROVIDER_CLI_PROTOCOL_ERROR), AES-256-GCM encrypted Direct HTTP API (never exposed unmasked to browser), fallback routing on protocol error / auto / allow_fallback while preserving P11-T05, 5-slot priority queue (Owner P0 > Staff + 429 QUEUE_FULL), and online-only check for cloud/HTTP providers"
+        },
+        {
+          "test_id": "P12-T08",
+          "description": "Hybrid NexPilot per-user security: Owner-only default with 2 independent toggles (allow_cli_agent, allow_direct_api), effective RBAC intersection Perm(user) ∩ Perm(ai_agent), ban system-actor previews & closeBlind proposals + dryRun expected/variance mask, role-gated avg_cost masking, instant MCP token revocation on logout/lock/deactivation + zero NEXCORE_DB on terminal, per-user isolated sessions/<=4KB sanitized memory, and server-only persona prompt"
+        },
+        {
+          "test_id": "P12-T09",
+          "description": "Shared-screen Auto-Lock & client UX parity: configurable idle Auto-Lock + instant lock button preserving open POS cart underneath while revoking MCP tokens, forced 0000 default PIN replacement in fresh/prod mode only, full AR/EN controls across Settings/Customers/Pilot/Shifts/Printing with fixed 52px left icon rail, zero CDN, and zero innerHTML"
+        }
+      ]
     }
   }
 }

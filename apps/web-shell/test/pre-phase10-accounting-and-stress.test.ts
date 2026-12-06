@@ -726,7 +726,10 @@ describe('Pre-Phase 10 Pillar 1: Perpetual Inventory GL Parity, Period Close, Dr
           {
             shift_id: shift1.shift_id,
             counted_cash_piasters: 15000,
-            counted_denominations_json: JSON.stringify({ '100': 1, '50': 1 }),
+            counted_denominations_json: JSON.stringify([
+              { denomination_piasters: 10000, count: 1 },
+              { denomination_piasters: 5000, count: 1 },
+            ]),
           },
           { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1', idempotencyKey: 'so-closeblind-1' },
         ),
@@ -784,7 +787,10 @@ describe('Pre-Phase 10 Pillar 1: Perpetual Inventory GL Parity, Period Close, Dr
         {
           shift_id: shift2.shift_id,
           counted_cash_piasters: 12000,
-          counted_denominations_json: JSON.stringify({ '100': 1, '20': 1 }), // 120 EGP = 12000 piasters -> -3000 shortage > 1000 tolerance
+          counted_denominations_json: JSON.stringify([
+            { denomination_piasters: 10000, count: 1 },
+            { denomination_piasters: 2000, count: 1 },
+          ]), // 120 EGP = 12000 piasters -> -3000 shortage > 1000 tolerance
         },
         { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1', idempotencyKey: 'so-closeblind-2' },
       ).data as { status: string };

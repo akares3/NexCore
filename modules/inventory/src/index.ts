@@ -136,3 +136,15 @@ export type {
   RecipeListInput,
   RecipeListOutput,
 } from './actions/phase10-ops-actions.js';
+export {
+  assertWarehouseBelongsToBranch,
+  canActorViewItemCost,
+  computeLowStockSummary,
+  computeStockVsGlParity,
+} from './stock-parity.js';
+export type {
+  LowStockSummaryResult,
+  LowStockWarehouseAlert,
+  StockVsGlParityResult,
+} from './stock-parity.js';
+export type { StockBalanceRow } from './actions/inventory-actions.js';

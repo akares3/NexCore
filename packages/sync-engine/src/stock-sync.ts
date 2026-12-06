@@ -296,9 +296,11 @@ export function computeCloudBranchStockMatrix(
     .sort((a, b) => a.name.localeCompare(b.name) || a.sku.localeCompare(b.sku));
 
   const qtyByKey = new Map<string, number>();
+  const hasHistoryByKey = new Set<string>();
   for (const mv of movementsById.values()) {
     const key = `${mv.warehouse_id}::${mv.item_id}`;
     qtyByKey.set(key, (qtyByKey.get(key) ?? 0) + mv.quantity_delta_base_units);
+    hasHistoryByKey.add(key);
   }
 
   let lowStockItemCount = 0;
@@ -307,9 +309,12 @@ export function computeCloudBranchStockMatrix(
     let anyLow = false;
 
     const byWarehouse: CloudBranchStockCell[] = activeWarehouses.map((wh) => {
-      const onHand = qtyByKey.get(`${wh.id}::${item.id}`) ?? 0;
+      const key = `${wh.id}::${item.id}`;
+      const onHand = qtyByKey.get(key) ?? 0;
+      const hasHistory = hasHistoryByKey.has(key);
       totalOnHand += onHand;
-      const cellLow = item.reorder_level_base_units > 0 && onHand <= item.reorder_level_base_units;
+      const cellLow =
+        item.reorder_level_base_units > 0 && hasHistory && onHand <= item.reorder_level_base_units;
       if (cellLow) {
         anyLow = true;
       }
@@ -323,9 +328,7 @@ export function computeCloudBranchStockMatrix(
       };
     });
 
-    const isLow =
-      item.reorder_level_base_units > 0 &&
-      (anyLow || totalOnHand <= item.reorder_level_base_units);
+    const isLow = item.reorder_level_base_units > 0 && anyLow;
     if (isLow) {
       lowStockItemCount += 1;
     }

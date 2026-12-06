@@ -31,11 +31,13 @@ export const nexcrmServerPlugin: RuntimePluginDefinition = {
     const unreg = routes.register({
       pluginId: 'nexcore.plugin.nexcrm',
       matches: (method, pathname) =>
-        method === 'GET' &&
-        (pathname === '/api/customers' ||
-          (pathname.startsWith('/api/customers/') && pathname.endsWith('/orders'))),
-      handle(reqCtx) {
-        const { pathname, reqUrl, res, db, session, defaultBranchId, defaultDeviceId } = reqCtx;
+        (method === 'GET' &&
+          (pathname === '/api/customers' ||
+            (pathname.startsWith('/api/customers/') && pathname.endsWith('/orders')))) ||
+        (method === 'PUT' && pathname.startsWith('/api/customers/')) ||
+        (method === 'POST' && pathname.startsWith('/api/customers/') && pathname.endsWith('/update')),
+      async handle(reqCtx) {
+        const { method, pathname, req, reqUrl, res, db, session, defaultBranchId, defaultDeviceId } = reqCtx;
         const branchId = reqCtx.resolveEffectiveBranchId(
           db,
           reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
@@ -50,17 +52,43 @@ export const nexcrmServerPlugin: RuntimePluginDefinition = {
           branchId,
         };
 
+        if (
+          (method === 'PUT' && pathname.startsWith('/api/customers/')) ||
+          (method === 'POST' && pathname.startsWith('/api/customers/') && pathname.endsWith('/update'))
+        ) {
+          const customerId = decodeURIComponent(
+            method === 'PUT'
+              ? pathname.slice('/api/customers/'.length)
+              : pathname.slice('/api/customers/'.length, -'/update'.length),
+          ).trim();
+          const body = await reqCtx.readJsonBody(req);
+          const updated = executeRegisteredAction(
+            'crm.customer.update',
+            {
+              ...body,
+              customer_id: customerId,
+            },
+            execCtx,
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, customer: updated });
+          return;
+        }
+
         if (pathname === '/api/customers') {
           const q = (reqUrl.searchParams.get('q') ?? '').trim();
-          const segment = reqUrl.searchParams.get('segment')?.trim();
+          const segment = (reqUrl.searchParams.get('segment') ?? reqUrl.searchParams.get('filter'))?.trim();
+          const rawLimit = Number.parseInt(reqUrl.searchParams.get('limit') ?? '200', 10);
+          const rawOffset = Number.parseInt(reqUrl.searchParams.get('offset') ?? '0', 10);
+          const reqBranch = reqUrl.searchParams.get('branch_id')?.trim();
 
           const result = executeRegisteredAction(
             'crm.customer.list',
             {
               ...(q ? { query: q } : {}),
               ...(segment ? { segment } : {}),
-              limit: 500,
-              offset: 0,
+              ...(reqBranch ? { branch_id: branchId } : {}),
+              limit: Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, rawLimit) : 200,
+              offset: Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0,
             },
             execCtx,
           ).data as { customers: Array<Record<string, unknown>>; total_count: number };

@@ -17,6 +17,7 @@ import type {
   PrintHardwareConfigDto,
   PrintPaperWidth,
   PrintQueueJobDto,
+  PrintStationProfileDto,
   PrintTemplateKind,
   ReceiptTemplateDefinition,
 } from '../lib/types';
@@ -118,8 +119,14 @@ export function PrintSettingsPanel(props: {
   const [hwWindowsPrinter, setHwWindowsPrinter] = useState<string>(
     initialHw?.windows_printer_name ?? 'POS-80',
   );
+  const [hwArabicCodepage, setHwArabicCodepage] = useState<'cp1256' | 'cp864' | 'utf8'>(
+    initialHw?.arabic_codepage ?? 'cp1256',
+  );
   const [hwCashDrawer, setHwCashDrawer] = useState<boolean>(
     initialHw?.open_cash_drawer ?? false,
+  );
+  const [stationProfiles, setStationProfiles] = useState<Record<string, PrintStationProfileDto>>(
+    initialHw?.station_profiles ?? {},
   );
   const [hwSaving, setHwSaving] = useState<boolean>(false);
   const [hwTesting, setHwTesting] = useState<boolean>(false);
@@ -137,7 +144,11 @@ export function PrintSettingsPanel(props: {
       setHwTcpHost(hw.tcp_host);
       setHwTcpPort(String(hw.tcp_port));
       setHwWindowsPrinter(hw.windows_printer_name);
+      setHwArabicCodepage(hw.arabic_codepage ?? 'cp1256');
       setHwCashDrawer(hw.open_cash_drawer);
+      if (hw.station_profiles) {
+        setStationProfiles(hw.station_profiles);
+      }
       setPrintJobs(jobs);
     } catch {
       // Non-fatal during initial mount
@@ -165,7 +176,9 @@ export function PrintSettingsPanel(props: {
           tcp_host: hwTcpHost.trim() || '127.0.0.1',
           tcp_port: Number.isFinite(portNum) && portNum > 0 ? portNum : 9100,
           windows_printer_name: hwWindowsPrinter.trim() || 'POS-80',
+          arabic_codepage: hwArabicCodepage,
           open_cash_drawer: hwCashDrawer,
+          station_profiles: stationProfiles,
         },
       });
       props.notify('success', tx('تم حفظ إعدادات الطابعة', 'Printer settings saved'));
@@ -445,6 +458,21 @@ export function PrintSettingsPanel(props: {
             </select>
           </div>
 
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('ترميز العربي', 'Arabic Codepage')}
+            </label>
+            <select
+              value={hwArabicCodepage}
+              onChange={(e) => setHwArabicCodepage(e.target.value as 'cp1256' | 'cp864' | 'utf8')}
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs font-semibold text-[var(--ink-primary)]"
+            >
+              <option value="cp1256">Windows-1256 (CP1256)</option>
+              <option value="cp864">IBM PC Arabic (CP864)</option>
+              <option value="utf8">UTF-8</option>
+            </select>
+          </div>
+
           {hwTransportMode === 'tcp_9100' ? (
             <>
               <div>
@@ -490,6 +518,98 @@ export function PrintSettingsPanel(props: {
               />
             </div>
           ) : null}
+
+          {hwTransportMode === 'browser_preview' ? (
+            <div className="rounded-[var(--radius-control)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3 py-2 text-[11px] font-medium text-[var(--tone-warning-ink)] sm:col-span-2 lg:col-span-4">
+              {tx(
+                'وضع معاينة المتصفح للعرض فقط ولا يعلّم مهام الطابعة الحرارية كمطبوعة فعلياً.',
+                'Browser preview mode displays only and does not mark hardware print jobs as printed.',
+              )}
+            </div>
+          ) : null}
+
+          <div className="rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3 sm:col-span-2 lg:col-span-4">
+            <div className="mb-2 text-xs font-bold text-[var(--ink-primary)]">
+              {tx('توجيه الطابعات المزدوجة حسب المحطة', 'Multi-Station Printer Profiles')}
+            </div>
+            <div className="grid gap-2.5 sm:grid-cols-3">
+              {(['receipt', 'kitchen', 'bar'] as const).map((stationKey) => {
+                const profile = stationProfiles[stationKey] ?? {
+                  enabled: false,
+                  transport_mode: hwTransportMode,
+                  paper_width: hwPaperWidth,
+                  tcp_host: hwTcpHost,
+                  tcp_port: 9100,
+                  windows_printer_name: stationKey === 'receipt' ? 'POS-80' : `${stationKey}-printer`,
+                  arabic_codepage: hwArabicCodepage,
+                };
+                const label =
+                  stationKey === 'receipt'
+                    ? tx('إيصال الكاشير', 'Receipt')
+                    : stationKey === 'kitchen'
+                      ? tx('طابعة المطبخ', 'Kitchen')
+                      : tx('طابعة البار', 'Bar');
+                return (
+                  <div
+                    key={stationKey}
+                    className="space-y-2 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] p-2.5"
+                  >
+                    <label className="flex cursor-pointer items-center justify-between text-xs font-bold text-[var(--ink-primary)]">
+                      <span>{label}</span>
+                      <input
+                        type="checkbox"
+                        checked={profile.enabled}
+                        onChange={(e) =>
+                          setStationProfiles((prev) => ({
+                            ...prev,
+                            [stationKey]: { ...profile, enabled: e.target.checked },
+                          }))
+                        }
+                      />
+                    </label>
+                    <select
+                      value={profile.transport_mode}
+                      onChange={(e) =>
+                        setStationProfiles((prev) => ({
+                          ...prev,
+                          [stationKey]: {
+                            ...profile,
+                            transport_mode: e.target.value as PrintStationProfileDto['transport_mode'],
+                          },
+                        }))
+                      }
+                      className="h-8 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 text-[11px]"
+                    >
+                      <option value="browser_preview">{tx('معاينة', 'Preview')}</option>
+                      <option value="tcp_9100">TCP 9100</option>
+                      <option value="windows_spooler">Windows USB</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={
+                        profile.transport_mode === 'tcp_9100'
+                          ? profile.tcp_host
+                          : profile.windows_printer_name
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStationProfiles((prev) => ({
+                          ...prev,
+                          [stationKey]:
+                            profile.transport_mode === 'tcp_9100'
+                              ? { ...profile, tcp_host: val }
+                              : { ...profile, windows_printer_name: val },
+                        }));
+                      }}
+                      dir="ltr"
+                      placeholder={profile.transport_mode === 'tcp_9100' ? '192.168.1.51' : 'Kitchen-POS'}
+                      className="h-8 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 text-[11px]"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1 sm:col-span-2 lg:col-span-4">
             <label className="flex cursor-pointer items-center gap-2 font-semibold text-[var(--ink-primary)]">

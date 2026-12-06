@@ -35,10 +35,16 @@ import {
   disconnectPilotAgentApi,
   fetchPilotAgentsApi,
   fetchPilotChatModelsApi,
+  fetchPilotDirectApiConfigApi,
+  fetchPilotMemoryApi,
+  fetchPilotPolicyApi,
   getPilotChatSessionApi,
   listPilotChatSessionsApi,
   listQuickPromptsApi,
   previewCreatorPluginApi,
+  savePilotDirectApiConfigApi,
+  savePilotMemoryApi,
+  setPilotUserAccessApi,
   streamPilotChatTurnApi,
   upsertQuickPromptApi,
   type AntigravityTempCacheReportDto,
@@ -53,12 +59,14 @@ import { useI18n } from '../lib/i18n';
 import type {
   AuthUser,
   BootstrapData,
+  DirectApiMaskedConfigDto,
   NavRoute,
   PilotChatSession,
   PilotChatTurn,
   PilotQuickPrompt,
   ProposalRecord,
   QuickPromptCategory,
+  UserNexPilotPolicyDto,
 } from '../lib/types';
 
 export type PilotTabId = 'copilot' | 'proposals' | 'config' | 'studio';
@@ -229,6 +237,20 @@ export function PilotPage(props: {
   const [loadingAgents, setLoadingAgents] = useState<boolean>(false);
   const [connectBusyId, setConnectBusyId] = useState<string | null>(null);
   const [scopeAllBranches, setScopeAllBranches] = useState<boolean>(false);
+  const [deploymentMode, setDeploymentMode] = useState<'local_hub' | 'terminal'>('local_hub');
+
+  // Hybrid NexPilot Per-User Policy, Direct API (AES-256-GCM) & Memory
+  const [currentUserPolicy, setCurrentUserPolicy] = useState<UserNexPilotPolicyDto | null>(null);
+  const [policyUsers, setPolicyUsers] = useState<UserNexPilotPolicyDto[]>([]);
+  const [policyBusyUserId, setPolicyBusyUserId] = useState<string | null>(null);
+  const [directApiCfg, setDirectApiCfg] = useState<DirectApiMaskedConfigDto | null>(null);
+  const [apiProviderLabel, setApiProviderLabel] = useState<string>('openai-compatible');
+  const [apiBaseUrl, setApiBaseUrl] = useState<string>('https://api.openai.com/v1');
+  const [apiModel, setApiModel] = useState<string>('gpt-4o-mini');
+  const [apiKeyInput, setApiKeyInput] = useState<string>('');
+  const [directApiBusy, setDirectApiBusy] = useState<boolean>(false);
+  const [memoryContent, setMemoryContent] = useState<string>('');
+  const [memoryBusy, setMemoryBusy] = useState<boolean>(false);
 
   // Embedded Chat state
   const [sessions, setSessions] = useState<PilotChatSession[]>([]);
@@ -375,6 +397,25 @@ export function PilotPage(props: {
   useEffect(() => {
     void loadSessions();
     void loadQuickPrompts();
+    void fetchPilotPolicyApi()
+      .then((res) => {
+        setCurrentUserPolicy(res.current_user_policy);
+        setPolicyUsers(res.users);
+      })
+      .catch(() => {});
+    void fetchPilotDirectApiConfigApi()
+      .then((cfg) => {
+        setDirectApiCfg(cfg);
+        if (cfg.provider_label) setApiProviderLabel(cfg.provider_label);
+        if (cfg.base_url) setApiBaseUrl(cfg.base_url);
+        if (cfg.model) setApiModel(cfg.model);
+      })
+      .catch(() => {});
+    void fetchPilotMemoryApi()
+      .then((mem) => {
+        setMemoryContent(mem.content ?? '');
+      })
+      .catch(() => {});
   }, [loadSessions, loadQuickPrompts]);
 
   useEffect(() => {
@@ -598,6 +639,7 @@ export function PilotPage(props: {
         agentId,
         branchId,
         allBranches: scopeAllBranches,
+        deploymentMode,
       });
       setConnections(res.connections);
       props.notify(
@@ -911,8 +953,10 @@ export function PilotPage(props: {
                   aria-label={tx('اختيار المحرك', 'Select engine')}
                   className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs font-semibold text-[var(--ink-primary)]"
                 >
+                  <option value="auto">{tx('تلقائي هجين', 'Hybrid Auto')}</option>
                   <option value="opencode">OpenCode (ACP)</option>
                   <option value="agy">Antigravity (ACP)</option>
+                  <option value="direct-api">{tx('API مباشر', 'Direct API')}</option>
                   <option value="ollama">Ollama</option>
                 </select>
 
@@ -944,6 +988,20 @@ export function PilotPage(props: {
             </div>
 
             {/* Calm Inline Offline Banner (History stays readable) */}
+            {currentUserPolicy &&
+            props.user.role_code !== 'owner' &&
+            !currentUserPolicy.allow_cli_agent &&
+            !currentUserPolicy.allow_direct_api ? (
+              <div className="mt-3 flex items-center gap-2 rounded-[var(--radius-card)] border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3.5 py-2.5 text-xs font-medium text-[var(--tone-danger-ink)]">
+                <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {tx(
+                    'NexPilot مقيّد للمالك افتراضياً — اطلب من المالك تفعيل صلاحية CLI أو Direct API لحسابك.',
+                    'NexPilot is owner-only by default — ask the Owner to enable CLI Agent or Direct API for your account.',
+                  )}
+                </span>
+              </div>
+            ) : null}
             {isSelectedEngineOffline ? (
               <div
                 data-offline-engine-banner={engineId}
@@ -1242,15 +1300,26 @@ export function PilotPage(props: {
               </div>
             </div>
             {props.user.role_code === 'owner' ? (
-              <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--ink-primary)]">
-                <input
-                  type="checkbox"
-                  checked={scopeAllBranches}
-                  onChange={(e) => setScopeAllBranches(e.target.checked)}
-                  className="rounded border-[var(--outline-strong)]"
-                />
-                <span>{tx('قراءة كل الفروع', 'All Branches')}</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-4">
+                <select
+                  value={deploymentMode}
+                  onChange={(e) => setDeploymentMode(e.target.value as 'local_hub' | 'terminal')}
+                  aria-label={tx('وضع الربط', 'Deployment mode')}
+                  className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 text-xs font-semibold text-[var(--ink-primary)]"
+                >
+                  <option value="local_hub">{tx('جهاز رئيسي (Hub)', 'Primary Hub')}</option>
+                  <option value="terminal">{tx('نقطة طرفية (Terminal)', 'LAN Terminal')}</option>
+                </select>
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--ink-primary)]">
+                  <input
+                    type="checkbox"
+                    checked={scopeAllBranches}
+                    onChange={(e) => setScopeAllBranches(e.target.checked)}
+                    className="rounded border-[var(--outline-strong)]"
+                  />
+                  <span>{tx('قراءة كل الفروع', 'All Branches')}</span>
+                </label>
+              </div>
             ) : null}
           </Card>
 
@@ -1390,6 +1459,247 @@ export function PilotPage(props: {
               </div>
             </Card>
           </div>
+
+          {props.user.role_code === 'owner' ? (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <Card className="p-4">
+                <div className="mb-3">
+                  <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                    {t('pilotAccessLabel')}
+                  </h3>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    {tx(
+                      'المالك مفعّل افتراضياً — فعّل CLI أو Direct API لكل موظف بشكل مستقل.',
+                      'Owner enabled by default — toggle CLI Agent or Direct API independently per user.',
+                    )}
+                  </p>
+                </div>
+                <div className="space-y-2 text-xs">
+                  {policyUsers
+                    .filter((u) => u.role_code !== 'owner')
+                    .map((u) => (
+                      <div
+                        key={u.user_id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-3 py-2"
+                      >
+                        <div>
+                          <div className="font-bold text-[var(--ink-primary)]">
+                            {u.user_name ?? u.user_id}
+                          </div>
+                          <div className="text-[11px] text-[var(--ink-muted)]">{u.role_code}</div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="flex cursor-pointer items-center gap-1.5 font-semibold">
+                            <input
+                              type="checkbox"
+                              checked={u.allow_cli_agent}
+                              disabled={policyBusyUserId === u.user_id}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setPolicyBusyUserId(u.user_id);
+                                void setPilotUserAccessApi({
+                                  user_id: u.user_id,
+                                  allow_cli_agent: checked,
+                                })
+                                  .then((updated) => {
+                                    setPolicyUsers((prev) =>
+                                      prev.map((row) =>
+                                        row.user_id === u.user_id ? updated : row,
+                                      ),
+                                    );
+                                    props.notify('success', tx('تم تحديث الصلاحية', 'Updated'));
+                                  })
+                                  .catch((err: unknown) => {
+                                    props.notify(
+                                      'error',
+                                      translateError(
+                                        err instanceof Error ? err.message : String(err),
+                                        lang,
+                                      ),
+                                    );
+                                  })
+                                  .finally(() => setPolicyBusyUserId(null));
+                              }}
+                            />
+                            <span>{tx('مساعد CLI', 'CLI Agent')}</span>
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-1.5 font-semibold">
+                            <input
+                              type="checkbox"
+                              checked={u.allow_direct_api}
+                              disabled={policyBusyUserId === u.user_id}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setPolicyBusyUserId(u.user_id);
+                                void setPilotUserAccessApi({
+                                  user_id: u.user_id,
+                                  allow_direct_api: checked,
+                                })
+                                  .then((updated) => {
+                                    setPolicyUsers((prev) =>
+                                      prev.map((row) =>
+                                        row.user_id === u.user_id ? updated : row,
+                                      ),
+                                    );
+                                    props.notify('success', tx('تم تحديث الصلاحية', 'Updated'));
+                                  })
+                                  .catch((err: unknown) => {
+                                    props.notify(
+                                      'error',
+                                      translateError(
+                                        err instanceof Error ? err.message : String(err),
+                                        lang,
+                                      ),
+                                    );
+                                  })
+                                  .finally(() => setPolicyBusyUserId(null));
+                              }}
+                            />
+                            <span>{tx('مفتاح API مباشر', 'Direct API')}</span>
+                          </label>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </Card>
+
+              <Card className="p-4">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                      {t('pilotDirectApiLabel')}
+                    </h3>
+                    <p className="text-xs text-[var(--ink-muted)]">
+                      {tx(
+                        'يُحفظ المفتاح مشفراً محلياً بـ AES-256-GCM ولا يُعرض كاملاً للمتصفح.',
+                        'Key is AES-256-GCM encrypted at rest and never exposed unmasked.',
+                      )}
+                    </p>
+                  </div>
+                  {directApiCfg?.api_key_masked ? (
+                    <Badge tone="success">{directApiCfg.api_key_masked}</Badge>
+                  ) : (
+                    <Badge tone="neutral">{tx('غير مضبوط', 'Not Set')}</Badge>
+                  )}
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    setDirectApiBusy(true);
+                    void savePilotDirectApiConfigApi({
+                      provider_label: apiProviderLabel.trim(),
+                      base_url: apiBaseUrl.trim(),
+                      model: apiModel.trim(),
+                      ...(apiKeyInput.trim() ? { api_key: apiKeyInput.trim() } : {}),
+                    })
+                      .then((saved) => {
+                        setDirectApiCfg(saved);
+                        setApiKeyInput('');
+                        props.notify('success', tx('تم حفظ مفتاح API المشفر', 'API config saved'));
+                      })
+                      .catch((err: unknown) => {
+                        props.notify(
+                          'error',
+                          translateError(err instanceof Error ? err.message : String(err), lang),
+                        );
+                      })
+                      .finally(() => setDirectApiBusy(false));
+                  }}
+                  className="space-y-2.5 text-xs"
+                >
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={apiProviderLabel}
+                      onChange={(e) => setApiProviderLabel(e.target.value)}
+                      dir="ltr"
+                      placeholder="openai-compatible"
+                      className="h-9 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5"
+                    />
+                    <input
+                      type="text"
+                      value={apiModel}
+                      onChange={(e) => setApiModel(e.target.value)}
+                      dir="ltr"
+                      placeholder="gpt-4o-mini"
+                      className="h-9 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5"
+                    />
+                  </div>
+                  <input
+                    type="url"
+                    value={apiBaseUrl}
+                    onChange={(e) => setApiBaseUrl(e.target.value)}
+                    dir="ltr"
+                    placeholder="https://api.openai.com/v1"
+                    className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5"
+                  />
+                  <input
+                    type="password"
+                    value={apiKeyInput}
+                    onChange={(e) => setApiKeyInput(e.target.value)}
+                    dir="ltr"
+                    placeholder={
+                      directApiCfg?.configured
+                        ? tx('اتركه فارغاً للإبقاء على المفتاح الحالي', 'Leave blank to keep existing key')
+                        : 'sk-...'
+                    }
+                    className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5"
+                  />
+                  <div className="flex justify-end">
+                    <Button type="submit" variant="primary" size="sm" loading={directApiBusy}>
+                      {t('saveChangesBtn')}
+                    </Button>
+                  </div>
+                </form>
+              </Card>
+            </div>
+          ) : null}
+
+          <Card className="p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                  {t('pilotMemoryLabel')}
+                </h3>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  {tx(
+                    'تفضيلات أسلوب الرد الخاصة بك فقط (بحد أقصى 4 كيلوبايت مع عزل الصلاحيات).',
+                    'Your personal response style notes (<= 4 KB max, RBAC-isolated).',
+                  )}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={memoryBusy}
+                onClick={() => {
+                  setMemoryBusy(true);
+                  void savePilotMemoryApi({ content: memoryContent })
+                    .then((mem) => {
+                      setMemoryContent(mem.content);
+                      props.notify('success', tx('تم حفظ الذاكرة الشخصية', 'Memory saved'));
+                    })
+                    .catch((err: unknown) => {
+                      props.notify(
+                        'error',
+                        translateError(err instanceof Error ? err.message : String(err), lang),
+                      );
+                    })
+                    .finally(() => setMemoryBusy(false));
+                }}
+              >
+                {t('saveChangesBtn')}
+              </Button>
+            </div>
+            <textarea
+              rows={3}
+              value={memoryContent}
+              onChange={(e) => setMemoryContent(e.target.value)}
+              placeholder={tx('مثال: اختصر التقارير في 3 نقاط بالأرقام فقط...', 'Example: Keep summaries concise with bullet numbers...')}
+              className="w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] p-2.5 text-xs text-[var(--ink-primary)]"
+            />
+          </Card>
         </div>
       ) : null}
 

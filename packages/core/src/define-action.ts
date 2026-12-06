@@ -24,6 +24,7 @@ export interface ActionTransactionContext {
   dryRun: boolean;
   actorType: 'user' | 'ai_agent' | 'system';
   actorId: string | null;
+  subjectUserId?: string | null;
   deviceId: string | null;
   idempotencyKey: string;
   overrideByUserId: string | null;
@@ -44,6 +45,7 @@ export interface ActionDefinition<TInput, TOutput> {
   permissionCode: string;
   additionalPermissionCodes?: readonly string[];
   description: string;
+  inputSchema?: Record<string, unknown>;
   supportsIdempotency: boolean;
   supportsDryRun: boolean;
   isWrite?: boolean;
@@ -103,6 +105,7 @@ export interface ActionExecutionOptions {
   db: DatabaseSync;
   actorType?: 'user' | 'ai_agent' | 'system';
   actorId?: string | null;
+  subjectUserId?: string | null;
   deviceId?: string | null;
   idempotencyKey?: string;
   dryRun?: boolean;
@@ -130,6 +133,7 @@ export interface RegisteredActionMetadata {
   module: string;
   permission_code: string;
   description: string;
+  inputSchema?: Record<string, unknown>;
   supportsIdempotency: boolean;
   supportsDryRun: boolean;
   isWrite: boolean;
@@ -155,10 +159,38 @@ export function resolveCrashPointFromEnv(): CrashPoint {
   return 'none';
 }
 
+function resolveSubjectUserIdFromMcpActor(
+  db: DatabaseSync,
+  actorId: string | null,
+): string | null {
+  if (!actorId || !actorId.startsWith('mcp_token:')) {
+    return null;
+  }
+  const tokenId = actorId.slice('mcp_token:'.length);
+  if (!tokenId || tokenId === 'static' || tokenId === 'local_stdio') {
+    return null;
+  }
+  const metaRow = db
+    .prepare('SELECT value_json FROM settings WHERE key = ? LIMIT 1')
+    .get(`mcp_token_meta:${tokenId}`) as { value_json: string } | undefined;
+  if (!metaRow) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(metaRow.value_json) as { subject_user_id?: unknown };
+    return typeof parsed.subject_user_id === 'string' && parsed.subject_user_id.trim().length > 0
+      ? parsed.subject_user_id.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function enforceRbacPolicy(
   db: DatabaseSync,
   actorType: 'user' | 'ai_agent' | 'system',
   actorId: string | null,
+  subjectUserId: string | null,
   permissionCode: string,
   additionalPermissionCodes: readonly string[] | undefined,
   isWrite: boolean,
@@ -181,6 +213,32 @@ function enforceRbacPolicy(
       .get('role_ai_agent', ...acceptedPermissions) as { allowed: number } | undefined;
     if (!perm) {
       throw new Error(`RBAC_DENIED: ai_agent lacks permission ${permissionCode}`);
+    }
+    const effectiveSubjectId = subjectUserId ?? resolveSubjectUserIdFromMcpActor(db, actorId);
+    if (effectiveSubjectId) {
+      const subjectRow = db
+        .prepare(
+          `SELECT u.id, u.role_id, u.is_active, r.code AS role_code
+           FROM users u
+           JOIN roles r ON r.id = u.role_id
+           WHERE u.id = ?`,
+        )
+        .get(effectiveSubjectId) as
+        | { id: string; role_id: string; is_active: number; role_code: string }
+        | undefined;
+      if (!subjectRow || subjectRow.is_active !== 1) {
+        throw new Error(`RBAC_DENIED: subject user ${effectiveSubjectId} not found or inactive`);
+      }
+      const subjectPerm = db
+        .prepare(
+          `SELECT 1 AS allowed FROM role_permissions WHERE role_id = ? AND permission_code IN (${placeholders}) LIMIT 1`,
+        )
+        .get(subjectRow.role_id, ...acceptedPermissions) as { allowed: number } | undefined;
+      if (!subjectPerm) {
+        throw new Error(
+          `RBAC_DENIED: subject role ${subjectRow.role_code} lacks permission ${permissionCode}`,
+        );
+      }
     }
     return;
   }
@@ -322,6 +380,7 @@ export function defineAction<TInput, TOutput>(
     const dryRun = options.dryRun ?? false;
     const actorType = options.actorType ?? 'system';
     const actorId = options.actorId ?? null;
+    const subjectUserId = options.subjectUserId ?? null;
     const deviceId = options.deviceId ?? null;
     const overrideByUserId = options.overrideByUserId ?? null;
 
@@ -329,6 +388,7 @@ export function defineAction<TInput, TOutput>(
       options.db,
       actorType,
       actorId,
+      subjectUserId,
       definition.permissionCode,
       definition.additionalPermissionCodes,
       isWrite,
@@ -355,6 +415,7 @@ export function defineAction<TInput, TOutput>(
       dryRun,
       actorType,
       actorId,
+      subjectUserId,
       deviceId,
       idempotencyKey,
       overrideByUserId,
@@ -598,6 +659,7 @@ export function defineAction<TInput, TOutput>(
       module: definition.module,
       permission_code: definition.permissionCode,
       description: definition.description,
+      ...(definition.inputSchema ? { inputSchema: definition.inputSchema } : {}),
       supportsIdempotency: definition.supportsIdempotency,
       supportsDryRun: definition.supportsDryRun,
       isWrite,

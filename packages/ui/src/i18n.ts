@@ -229,6 +229,26 @@ export const UI_STRINGS = {
   autoFillRemaining: { ar: 'ملء المتبقي', en: 'Fill Remaining' },
   scanModeLabel: { ar: 'مسح باركود', en: 'Scan Mode' },
   createCustomReport: { ar: 'تقرير مخصص', en: 'Custom Report' },
+
+  // Phase 12 Security, Operations & Hybrid NexPilot
+  lockScreenBtn: { ar: 'قفل الشاشة', en: 'Lock Screen' },
+  unlockScreenBtn: { ar: 'فتح الشاشة', en: 'Unlock' },
+  lockScreenTitle: { ar: 'الشاشة مقفولة', en: 'Screen Locked' },
+  lockScreenSubtitle: { ar: 'أدخل رمز PIN لمتابعة العمل بدون فقدان الفاتورة', en: 'Enter PIN to resume without losing cart state' },
+  changePinTitle: { ar: 'تغيير الرمز الافتراضي', en: 'Change Default PIN' },
+  changePinSubtitle: { ar: 'يجب تغيير الرمز 0000 قبل التشغيل الفعلي', en: 'Replace default 0000 PIN before live use' },
+  currentPinLabel: { ar: 'الرمز الحالي', en: 'Current PIN' },
+  newPinLabel: { ar: 'الرمز الجديد', en: 'New PIN' },
+  confirmPinLabel: { ar: 'تأكيد الرمز', en: 'Confirm PIN' },
+  saveChangesBtn: { ar: 'حفظ التعديلات', en: 'Save' },
+  editCustomerBtn: { ar: 'تعديل العميل', en: 'Edit Customer' },
+  taxIdLabel: { ar: 'الرقم الضريبي', en: 'Tax ID' },
+  autoLockLabel: { ar: 'القفل التلقائي', en: 'Auto-Lock' },
+  backupScheduleLabel: { ar: 'جدول النسخ', en: 'Backup Schedule' },
+  shiftControlsLabel: { ar: 'ضوابط الدرج', en: 'Cash Controls' },
+  pilotAccessLabel: { ar: 'صلاحيات المساعد', en: 'Pilot Access' },
+  pilotDirectApiLabel: { ar: 'مفتاح API مباشر', en: 'Direct API' },
+  pilotMemoryLabel: { ar: 'ذاكرة المستخدم', en: 'User Memory' },
 } as const satisfies Record<string, BilingualText>;
 
 export type TranslationKey = keyof typeof UI_STRINGS;

@@ -1,7 +1,7 @@
 # NexCore ERP — الحالة الحية ونقطة الانطلاق الفورية (`PROJECT_STATUS`)
 
 > **المصدر الحي الوحيد للحالة الراهنة وآخر مرحلة مختومة والخطوة القادمة.**  
-> تاريخ التحديث: `2026-12-04` · المطور: **NexSolutions** · قواعد التواصل والعمل: [AGENTS.md](./AGENTS.md) · البوصلة: [OWNER_VISION.md](./OWNER_VISION.md)
+> تاريخ التحديث: `2026-12-06` · المطور: **NexSolutions** · قواعد التواصل والعمل: [AGENTS.md](./AGENTS.md) · البوصلة: [OWNER_VISION.md](./OWNER_VISION.md)
 
 ---
 
@@ -15,7 +15,7 @@
   4. **الطباعة الحرارية الإنتاجية والمزامنة السحابية `Supabase`:** طابور طباعة ESC/POS (`80mm`/`58mm`) عبر `TCP 9100` و`USB Windows Print Spooler` (معزول ضد حقن الأوامر وتسريب المتغيرات + عزل الفروع + طباعة غير معطّلة للكاشير مع إعادة محاولة وزر اختبار طباعة)، وتوصيل `Supabase` عبر متغيرات السيرفر فقط (`fail-fast` عند الخطأ، وتشغيل أوفلاين صامت عند عدم الربط + `supabase/schema.sql` بـ `UNIQUE(idempotency_key)` + RLS).
   5. **بوابة الجودة والهوية:** [DESIGN.md](./docs/architecture/DESIGN.md)، تدقيق `Zero AI-Slop` والثنائية اللغوية `AR/EN` بثبات الشريط الأيسر `52px`، وأدوات `pnpm scan:dead` (`0` ملفات ميتة) و`pnpm weigh:dist` (`3.77 MB`) و`pnpm test:mutation` (`5/5` مقتولة).
 - **ملاحظات `P2` غير مانعة للمتابعة في `Phase 12`:** (1) استثناء التوكنات الاصطناعية `mcp_token:static` / `mcp_token:local_stdio` في `resolvePrinterActorScope` عند استخدامها المباشر، و(2) مطابقة عدّاد `cli.ts --list` (`144`) مع `lint:parity` (`145`).
-- **المرحلة النشطة القادمة (`Phase 12` — آخر مرحلة في `V1.0`):** تغليف برنامج Windows بدبل كليك (`Electron .exe`) واستبدال واجهة `apps/desktop` التجريبية بـ `Web Shell` الحقيقي مع تحسين انتقالات `Navigation API` داخل `Electron` فقط ([ADR-014](./docs/architecture/adr/ADR-014-desktop-electron-and-thermal-printer.md)).
+- **المرحلة النشطة القادمة (`Phase 12` — 0 تعديل DDL):** التثبيت الجراحي لعيوب الفحص الميداني (ضوابط النقدية وفصل المهام والـ `Auto-Lock`، مطابقة الضريبة والمخزون بالقرش، الدفع الجزئي، KDS والوصفات، إصلاح `NexCRM` والـ `MCP` والـ `CLI`، و`Demo Seed` نظيف 100% عبر `defineAction`) + جاهزية التشغيل الفعلي (الطباعة الحرارية المزدوجة `receipt`+`kitchen/bar`، جدولة النسخ الاحتياطي المرنة وفصل المفتاح، صدق المزامنة الأوفلاين، والترخيص الإنتاجي) + معمارية **`Hybrid NexPilot`** الكاملة لكل مستخدم (`2 Toggles` تفويض + تقاطع الصلاحيات وسد ثغرات `Blind Close` والتكلفة). تليها **`Phase 13` (موجات `13A → 13D` لنواة `v2.6` + إضافات `Bucket B` + `NexCRM`)** ثم التغليف النهائي لمرة واحدة في **`Phase 14` (`NexCore-Setup.exe` + `/pulse` سحابي)** ثم **`V1.1` (`ETA`)** و**`V2`**.
 
 ---
 
@@ -35,12 +35,13 @@
 
 ---
 
-## 3. خريطة التطوير القادمة (`Phase 12 (V1.0) → V2`)
+## 3. خريطة التطوير القادمة (`Phase 12 → Phase 13 → Phase 14 (V1.0) → V1.1 → V2`)
 
-1. **`Phase 12` *(المرحلة النشطة التالية — آخر مرحلة في `V1.0` — تغليف برنامج Windows `.exe`)*:** غلاف `Electron` إنتاجي بدبل كليك، استبدال واجهة `apps/desktop` التجريبية بالـ `Web Shell` الحقيقي، وتحسين انتقالات `Navigation API` داخل `Electron` فقط ([`ADR-014`](./docs/architecture/adr/ADR-014-desktop-electron-and-thermal-printer.md)).
-2. **ما بعد الإطلاق (`V2`):**
-   - **الأولوية الأولى (`Phase 13 / V2.1` — `v2.6 Layer B`):** توسعة النواة بـ Additive Forward-Only Migrations (`FEFO`، الكوبونات، `PO/GRN`، مراكز التكلفة، `Light HR`، و`ETA`).
-   - **بعدها:** الإضافات القطاعية الكاملة (`NexCustody` بمرجعية `TheBridgeACC`، `NexContracting`، `NexFurniture`)، ثم دمج شات `Claude`/`Codex` والموديلات المحلية الأوفلاين (`OpenVINO`/`Cactus`/`minimind`).
+1. **`Phase 12` *(المرحلة النشطة الآن — 0 تعديل على الـ 61 جدول والـ 16 Trigger والـ 35 حساباً)*:** التثبيت الجراحي لعيوب الكود والتشغيل (`P12-01..P12-14` + `P12-CRM-1..2`) + معمارية **`Hybrid NexPilot`** الكاملة والآمنة لكل مستخدم + تشغيل الطباعة المزدوجة وجدولة النسخ الاحتياطي المرنة والمزامنة الصادقة + `Demo Seed` نظيف 100% عبر `defineAction` (`Stock-vs-GL = 0`).
+2. **`Phase 13` *(على 4 موجات مستقلة `13A → 13B → 13C → 13D` — `v2.6` Additive Migrations)*:** استكمال نواة الـ ERP الكاملة (`Bucket A`: دورة المستند والموافقات، `1220 stock_in_transit`، متوسط التكلفة لكل مخزن، `AR/AP Allocations`، `PO/GRN/LCV`، `FEFO`، مراكز التكلفة، السنوات المالية، مطابقة البنك، التدفقات النقدية) + الإضافات الاختيارية (`Bucket B`: `PDC`، `Pricing/Coupons`، `Light HR`، `B2B Sales`، `Repack`، `Fixed Assets`) + تطويرات `NexCRM` (Clean-Room من `Twenty CRM`).
+3. **`Phase 14` *(التغليف النهائي لمرة واحدة بعد اختبار كل السيستم بـ `pnpm start`)*:** مثبّت Windows الواحد **`NexCore-Setup.exe`** (`Primary Hub` + `Terminal` بجسر USB وربط `CLI Agent` محلي + Firewall/QR/mDNS/Auto-Lock/Recovery Key) + ربط موبايل المالك `/pulse` على `Supabase Auth JWT` ([`ADR-014`](./docs/architecture/adr/ADR-014-desktop-electron-and-thermal-printer.md)).
+4. **`V1.1` *(أول تحديث بعد `.exe`)*:** الفاتورة والإيصال الإلكتروني المصري **`ETA`** (`nexcore.plugin.eta`) + `Auto-Update`.
+5. **`V2`:** الإضافات القطاعية الكاملة (`NexCustody` بمرجعية `TheBridgeACC`، `NexContracting`، `NexFurniture`) + النماذج المحلية الأوفلاين (`OpenVINO`/`Cactus`/`minimind`).
 
 ---
 

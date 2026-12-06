@@ -653,14 +653,14 @@ describe('Milestone 2+: Enterprise React ERP Web Shell, Full Day-1 Lifecycle & C
         const afterResetMe = await authedFetch(`${server.url}/api/auth/me`, ownerCookie);
         expect(afterResetMe.status).toBe(401);
 
-        // Re-login after reset sees Cairo Studio 11 items
+        // Re-login after reset sees Cairo Studio 14 items (including ingredients & recipe item)
         const relogin = await loginWithSession(server.url, { pin_code: '0000' });
         expect(relogin.status).toBe(200);
         const demoBoot = (await (
           await authedFetch(`${server.url}/api/bootstrap?branch_id=branch_br1`, relogin.cookie)
         ).json()) as { data: { data_mode: string; stock_matrix: { items: unknown[] } } };
         expect(demoBoot.data.data_mode).toBe('demo');
-        expect(demoBoot.data.stock_matrix.items.length).toBe(11);
+        expect(demoBoot.data.stock_matrix.items.length).toBe(14);
       } finally {
         await server.close();
         try {

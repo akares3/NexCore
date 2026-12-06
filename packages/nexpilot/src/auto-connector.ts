@@ -14,6 +14,8 @@ export interface AgentConnectionRecord {
   token_id: string;
   branch_id: string;
   all_branches: boolean;
+  deployment_mode: 'hub' | 'terminal';
+  hub_base_url?: string | null;
   db_path?: string | null;
   config_path: string;
   skill_dir: string;
@@ -40,6 +42,8 @@ export interface ConnectAgentInput {
   deviceId: string;
   ttlHours?: number;
   nexcoreDbPath?: string;
+  deploymentMode?: 'hub' | 'terminal';
+  hubBaseUrl?: string;
 }
 
 export interface DisconnectAgentInput {
@@ -135,6 +139,7 @@ function upsertJsonMcpConfig(params: {
   branchId: string;
   token: string;
   nexcoreDbPath?: string;
+  nexcoreHubUrl?: string;
 }): void {
   let root: Record<string, unknown> = {};
   if (fs.existsSync(params.configPath)) {
@@ -157,6 +162,9 @@ function upsertJsonMcpConfig(params: {
     NEXCORE_BRANCH_ID: params.branchId,
     NEXCORE_MCP_TOKEN: params.token,
   };
+  if (params.nexcoreHubUrl) {
+    envBlock['NEXCORE_HUB_URL'] = params.nexcoreHubUrl;
+  }
   if (params.nexcoreDbPath) {
     envBlock['NEXCORE_DB'] = params.nexcoreDbPath;
   }
@@ -257,6 +265,7 @@ function upsertCodexTomlConfig(params: {
   branchId: string;
   token: string;
   nexcoreDbPath?: string;
+  nexcoreHubUrl?: string;
 }): void {
   fs.mkdirSync(path.dirname(params.configPath), { recursive: true });
   const existing = fs.existsSync(params.configPath)
@@ -267,6 +276,9 @@ function upsertCodexTomlConfig(params: {
     `NEXCORE_BRANCH_ID = "${escapeTomlString(params.branchId)}"`,
     `NEXCORE_MCP_TOKEN = "${escapeTomlString(params.token)}"`,
   ];
+  if (params.nexcoreHubUrl) {
+    envLines.push(`NEXCORE_HUB_URL = "${escapeTomlString(params.nexcoreHubUrl)}"`);
+  }
   if (params.nexcoreDbPath) {
     envLines.push(`NEXCORE_DB = "${escapeTomlString(params.nexcoreDbPath)}"`);
   }
@@ -340,12 +352,15 @@ export class AgentAutoConnector {
       }
     }
 
+    const deploymentMode: 'hub' | 'terminal' = input.deploymentMode ?? 'hub';
     const issued = executeRegisteredAction(
       'core.mcpToken.issue',
       {
         branch_id: input.branchId,
         ttl_hours: input.ttlHours ?? 24 * 30,
         issued_by_user_id: input.issuerUserId,
+        subject_user_id: input.issuerUserId,
+        deployment_mode: deploymentMode,
         all_branches: Boolean(input.allBranches),
         label: `nexpilot:${input.agentId}`,
       },
@@ -366,16 +381,22 @@ export class AgentAutoConnector {
         : { legacyBackupPath: null };
 
     const rawEffectiveDb =
-      input.nexcoreDbPath ?? this.nexcoreDbPath ?? process.env['NEXCORE_DB'];
+      deploymentMode === 'terminal'
+        ? undefined
+        : (input.nexcoreDbPath ?? this.nexcoreDbPath ?? process.env['NEXCORE_DB']);
     const effectiveDbPath =
       rawEffectiveDb && rawEffectiveDb.trim() && rawEffectiveDb.trim() !== ':memory:'
         ? path.resolve(rawEffectiveDb.trim())
+        : undefined;
+    const hubBaseUrl =
+      deploymentMode === 'terminal'
+        ? (input.hubBaseUrl?.trim() || process.env['NEXCORE_HUB_URL']?.trim() || 'http://127.0.0.1:4310')
         : undefined;
 
     const mcpArgs = [
       this.nexcoreCliPath,
       'mcp',
-      'stdio',
+      deploymentMode === 'terminal' ? 'http-bridge' : 'stdio',
       `--branch-id=${input.branchId}`,
     ];
 
@@ -387,6 +408,7 @@ export class AgentAutoConnector {
         branchId: input.branchId,
         token: issued.token,
         nexcoreDbPath: effectiveDbPath,
+        nexcoreHubUrl: hubBaseUrl,
       });
     } else {
       upsertJsonMcpConfig({
@@ -398,6 +420,7 @@ export class AgentAutoConnector {
         branchId: input.branchId,
         token: issued.token,
         nexcoreDbPath: effectiveDbPath,
+        nexcoreHubUrl: hubBaseUrl,
       });
     }
 
@@ -412,6 +435,8 @@ export class AgentAutoConnector {
       token_id: issued.token_id,
       branch_id: input.branchId,
       all_branches: Boolean(input.allBranches),
+      deployment_mode: deploymentMode,
+      hub_base_url: hubBaseUrl ?? null,
       db_path: effectiveDbPath ?? null,
       config_path: targets.configPath,
       skill_dir: targets.skillDir,

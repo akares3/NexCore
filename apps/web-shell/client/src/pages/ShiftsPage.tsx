@@ -78,6 +78,7 @@ export function ShiftsPage(props: {
   const [resolveChoice, setResolveChoice] = useState<
     'write_off_to_shop' | 'charge_to_cashier' | 'recount_requested'
   >('write_off_to_shop');
+  const [resolveAttachment, setResolveAttachment] = useState<string>('');
 
   // Phase 10: Z-Report Modal, Dual-PIN Shift Handover, and Tip Payout
   const [zReportOpen, setZReportOpen] = useState<boolean>(false);
@@ -248,6 +249,9 @@ export function ShiftsPage(props: {
           shift_id: resolveShift.id,
           resolution: resolveChoice,
           approver_user_id: approval.approverUserId,
+          approver_pin: approval.pin,
+          reason: approval.reason,
+          ...(resolveAttachment.trim() ? { attachment_path: resolveAttachment.trim() } : {}),
         },
         actorId: props.user.id,
         deviceId: activeDeviceId,
@@ -256,6 +260,7 @@ export function ShiftsPage(props: {
         reason: approval.reason,
       });
       setResolveShift(null);
+      setResolveAttachment('');
       props.notify('success', 'تم اعتماد تسوية فرق الوردية وترحيل القيد بنجاح.');
       await Promise.all([loadShifts(), props.onRefresh()]);
     } catch (err: unknown) {
@@ -606,9 +611,17 @@ export function ShiftsPage(props: {
                 </strong>
               </p>
             </div>
-            <div className="flex items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)]">
-              <EyeOff className="h-3.5 w-3.5 text-[var(--tone-info-ink)]" aria-hidden="true" />
-              <span>التقفيل الأعمى نشط — الرصيد المتوقع مخفي لحين الإغلاق</span>
+            <div className="flex flex-wrap items-center gap-2">
+              {props.bootstrap.shift_controls ? (
+                <div className="rounded-[var(--radius-control)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--tone-warning-ink)] tabular-nums">
+                  {tx('حد تنبيه الدرج:', 'Drawer Limit:')}{' '}
+                  {formatEgp(props.bootstrap.shift_controls.drawer_cash_alert_piasters)}
+                </div>
+              ) : null}
+              <div className="flex items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)]">
+                <EyeOff className="h-3.5 w-3.5 text-[var(--tone-info-ink)]" aria-hidden="true" />
+                <span>التقفيل الأعمى نشط — الرصيد المتوقع مخفي لحين الإغلاق</span>
+              </div>
             </div>
           </div>
 
@@ -923,23 +936,36 @@ export function ShiftsPage(props: {
         users={props.bootstrap.users}
         defaultReason={tx('اعتماد تسوية فرق الوردية', 'Shift variance resolution')}
         extraContent={
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]">
-              {tx('قرار التسوية المحاسبية', 'Resolution Action')}
-            </label>
-            <select
-              value={resolveChoice}
-              onChange={(e) =>
-                setResolveChoice(
-                  e.target.value as 'write_off_to_shop' | 'charge_to_cashier' | 'recount_requested',
-                )
-              }
-              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-xs font-semibold text-[var(--ink-primary)]"
-            >
-              <option value="write_off_to_shop">{tx('تحميل على حساب المحل', 'Write Off to Store')}</option>
-              <option value="charge_to_cashier">{tx('تسجيل العجز ذمة على الكاشير', 'Charge to Cashier')}</option>
-              <option value="recount_requested">{tx('طلب إعادة العد', 'Request Recount')}</option>
-            </select>
+          <div className="space-y-3">
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]">
+                {tx('قرار التسوية المحاسبية', 'Resolution Action')}
+              </label>
+              <select
+                value={resolveChoice}
+                onChange={(e) =>
+                  setResolveChoice(
+                    e.target.value as 'write_off_to_shop' | 'charge_to_cashier' | 'recount_requested',
+                  )
+                }
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-xs font-semibold text-[var(--ink-primary)]"
+              >
+                <option value="write_off_to_shop">{tx('تحميل على حساب المحل', 'Write Off to Store')}</option>
+                <option value="charge_to_cashier">{tx('تسجيل العجز ذمة على الكاشير', 'Charge to Cashier')}</option>
+                <option value="recount_requested">{tx('طلب إعادة العد', 'Request Recount')}</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]">
+                {tx('مرفق أو رقم مرجع (اختياري)', 'Attachment Reference (Optional)')}
+              </label>
+              <input
+                type="text"
+                value={resolveAttachment}
+                onChange={(e) => setResolveAttachment(e.target.value)}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+              />
+            </div>
           </div>
         }
         onCancel={() => setResolveShift(null)}

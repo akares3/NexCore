@@ -1,0 +1,35 @@
+flowchart TB
+  subgraph HardenedCore["Hardened Kernel & Zero-DDL Store (@nexcore/database + @nexcore/core)"]
+    DB[(61 Tables + 16 Triggers Unchanged)]
+    META["settings Metadata Keys (mcp_token_meta / shift_resolution_meta / order_payment_review)"]
+    RBAC["Effective RBAC Intersection: Perm(User) ∩ Perm(ai_agent) ∩ ReadOnly"]
+    PRT["ThermalPrintWorker (CP1256/CP864 + Receipt/Kitchen/Bar Stations)"]
+    BKP["DailyBackupScheduler (03:00 + >24h Catch-Up + Keys Vault + USB Copy)"]
+  end
+
+  subgraph DomainModules["ERP Financial, Stock, Shift & CRM Parity"]
+    STK["stock-parity.ts (computeLowStockSummary + computeStockVsGlParity + Role AvgCost Mask)"]
+    ACC["GL acc_2020 VAT + Control Account Guard (1210/2010/1140) + Strict Closing"]
+    POS["Strict Denominations + SoD Write-Off Cap + H2 Partial Pay + Auto-Fire KDS"]
+    CRM["SQL Search/Filter (>500 Scale) + tax_id + crm.customer.update"]
+    SYNC["OfflineOnlyCloudSyncTransport (Honest Pending Outbox)"]
+  end
+
+  subgraph HybridPilot["Per-User Hybrid NexPilot (@nexcore/plugin-harness + @nexcore/nexpilot)"]
+    POL["Owner Default + 2 Independent Toggles (allow_cli_agent / allow_direct_api)"]
+    KEY["AES-256-GCM Direct API Key Vault + 5-Slot Priority Queue (P0 Owner > Staff)"]
+    CLI["ACP CLI (opencode run + Help Banner Guard) + Terminal Token-Only Bridge"]
+    MEM["Server-Only Persona Prompt + Per-User Sanitized Memory (<=4KB)"]
+  end
+
+  subgraph SharedUX["Bilingual Shared-Screen Web Shell (AR/EN + Fixed 52px Left Rail)"]
+    LOCK["Idle Auto-Lock & Instant Lock (Preserves POS Cart + Revokes MCP Tokens)"]
+    PIN0["Forced 0000 PIN Change (Fresh/Prod Only)"]
+    UI["Editable Settings, Dual Printers, CRM Edit & Hybrid NexPilot Controls"]
+  end
+
+  HardenedCore --> DomainModules
+  DomainModules --> HybridPilot
+  HardenedCore --> HybridPilot
+  HybridPilot --> SharedUX
+  DomainModules --> SharedUX

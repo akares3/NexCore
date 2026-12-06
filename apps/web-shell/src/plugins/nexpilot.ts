@@ -12,6 +12,7 @@ import {
   createDryRunProposal,
   listProposals,
   rejectProposal,
+  resolveUserNexPilotPolicy,
   type PilotChatSession,
   type RuntimePluginDefinition,
 } from '@nexcore/plugin-harness';
@@ -44,7 +45,10 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
             pathname === '/api/nexpilot/chat/sessions' ||
             /^\/api\/nexpilot\/chat\/sessions\/[^/]+$/.test(pathname) ||
             pathname === '/api/nexpilot/chat/models' ||
-            pathname === '/api/nexpilot/quick-prompts')) ||
+            pathname === '/api/nexpilot/quick-prompts' ||
+            pathname === '/api/nexpilot/policy' ||
+            pathname === '/api/nexpilot/direct-api' ||
+            pathname === '/api/nexpilot/memory')) ||
         (method === 'POST' &&
           (pathname === '/api/nexpilot/agents/connect' ||
             pathname === '/api/nexpilot/agents/disconnect' ||
@@ -54,7 +58,10 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
             pathname === '/api/proposals/approve' ||
             pathname === '/api/proposals/reject' ||
             pathname === '/api/nexpilot/chat/stream' ||
-            pathname === '/api/nexpilot/quick-prompts')) ||
+            pathname === '/api/nexpilot/quick-prompts' ||
+            pathname === '/api/nexpilot/policy/user' ||
+            pathname === '/api/nexpilot/direct-api' ||
+            pathname === '/api/nexpilot/memory')) ||
         (method === 'DELETE' &&
           (/^\/api\/nexpilot\/chat\/sessions\/[^/]+$/.test(pathname) ||
             /^\/api\/nexpilot\/quick-prompts\/[^/]+$/.test(pathname))),
@@ -86,8 +93,137 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
                 (c) => !c.all_branches && (!session.branchId || c.branch_id === session.branchId),
               );
 
+        if (method === 'GET' && pathname === '/api/nexpilot/policy') {
+          const branchId = reqCtx.resolveEffectiveBranchId(
+            db,
+            reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          );
+          const data = executeRegisteredAction(
+            'nexpilot.policy.get',
+            {},
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+              enforcePluginEntitlements: true,
+              branchId,
+            },
+          ).data as Record<string, unknown>;
+          reqCtx.sendJson(res, 200, { ok: true, ...data });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/nexpilot/policy/user') {
+          reqCtx.requireRole(session.roleCode, ['owner']);
+          const body = await reqCtx.readJsonBody(req);
+          const branchId = reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+          const userPolicy = executeRegisteredAction(
+            'nexpilot.policy.setUserAccess',
+            body,
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+              enforcePluginEntitlements: true,
+              branchId,
+            },
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, policy: userPolicy });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/nexpilot/direct-api') {
+          const branchId = reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+          const cfg = executeRegisteredAction(
+            'nexpilot.directApi.getConfig',
+            {},
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+              enforcePluginEntitlements: true,
+              branchId,
+            },
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, config: cfg });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/nexpilot/direct-api') {
+          reqCtx.requireRole(session.roleCode, ['owner']);
+          const body = await reqCtx.readJsonBody(req);
+          const branchId = reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+          const cfg = executeRegisteredAction(
+            'nexpilot.directApi.saveConfig',
+            body,
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+              enforcePluginEntitlements: true,
+              branchId,
+            },
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, config: cfg });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/nexpilot/memory') {
+          const branchId = reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+          const targetUserId = reqUrl.searchParams.get('user_id')?.trim();
+          const mem = executeRegisteredAction(
+            'nexpilot.memory.get',
+            targetUserId ? { user_id: targetUserId } : {},
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+              enforcePluginEntitlements: true,
+              branchId,
+            },
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, memory: mem });
+          return;
+        }
+
+        if (method === 'POST' && pathname === '/api/nexpilot/memory') {
+          const body = await reqCtx.readJsonBody(req);
+          const branchId = reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+          const mem = executeRegisteredAction(
+            'nexpilot.memory.save',
+            body,
+            {
+              db,
+              actorType: 'user',
+              actorId: session.userId,
+              deviceId: reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId),
+              enforcePluginEntitlements: true,
+              branchId,
+            },
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, memory: mem });
+          return;
+        }
+
+        const ensurePilotUserDelegated = (): boolean => {
+          const policy = resolveUserNexPilotPolicy(db, session.userId);
+          if (policy.role_code !== 'owner' && !policy.allow_cli_agent && !policy.allow_direct_api) {
+            reqCtx.sendJson(res, 403, {
+              ok: false,
+              error: 'NEXPILOT_ACCESS_DENIED: المالك فقط يملك صلاحية NexPilot افتراضياً، فعّل الصلاحية للمستخدم أولاً',
+            });
+            return false;
+          }
+          return true;
+        };
+
         if (method === 'GET' && pathname === '/api/nexpilot/chat/models') {
-          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          if (!ensurePilotUserDelegated()) return;
           const chatOrchestrator = reqCtx.getChatOrchestrator();
           const providerRegistry =
             reqCtx.runtime.resolveProvider<NexPilotProviderRegistry>('nexpilotProvider');
@@ -121,7 +257,7 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
         }
 
         if (method === 'GET' && pathname === '/api/nexpilot/chat/sessions') {
-          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          if (!ensurePilotUserDelegated()) return;
           const branchId = reqCtx.resolveEffectiveBranchId(
             db,
             reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
@@ -145,7 +281,7 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
 
         const chatSessionMatch = /^\/api\/nexpilot\/chat\/sessions\/([^/]+)$/.exec(pathname);
         if (method === 'GET' && chatSessionMatch && chatSessionMatch[1]) {
-          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          if (!ensurePilotUserDelegated()) return;
           const sessionId = decodeURIComponent(chatSessionMatch[1]).trim();
           const branchId = reqCtx.resolveEffectiveBranchId(
             db,
@@ -169,7 +305,7 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
         }
 
         if (method === 'DELETE' && chatSessionMatch && chatSessionMatch[1]) {
-          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          if (!ensurePilotUserDelegated()) return;
           const sessionId = decodeURIComponent(chatSessionMatch[1]).trim();
           const branchId = reqCtx.resolveEffectiveBranchId(
             db,
@@ -193,7 +329,7 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
         }
 
         if (method === 'POST' && pathname === '/api/nexpilot/chat/stream') {
-          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          if (!ensurePilotUserDelegated()) return;
           const body = await reqCtx.readJsonBody(req);
           const branchId = reqCtx.resolveEffectiveBranchId(
             db,
@@ -224,10 +360,7 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
             typeof body['model'] === 'string' && body['model'].trim()
               ? body['model'].trim()
               : undefined;
-          const systemPrompt =
-            typeof body['system_prompt'] === 'string' && body['system_prompt'].trim()
-              ? body['system_prompt'].trim()
-              : undefined;
+          // Client-supplied `system_prompt` is intentionally ignored (server-only persona prompt).
           const title =
             typeof body['title'] === 'string' && body['title'].trim()
               ? body['title'].trim()
@@ -290,8 +423,9 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
               sessionId,
               engineId,
               prompt,
+              actorUserId: session.userId,
+              allowFallback: body['allow_fallback'] === true,
               model,
-              systemPrompt,
               history,
               signal: abortController.signal,
               onChunk: (chunk) => {
@@ -476,7 +610,7 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
         }
 
         if (method === 'GET' && pathname === '/api/nexpilot/agents') {
-          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          if (!ensurePilotUserDelegated()) return;
           const probe = reqUrl.searchParams.get('probe') === '1';
           const agents = agentScanner.scanAll({ probeVersion: probe });
           const connections = filterVisibleConnections(autoConnector.listConnections(db));
@@ -492,7 +626,14 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
         }
 
         if (method === 'POST' && pathname === '/api/nexpilot/agents/connect') {
-          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          const userPolicy = resolveUserNexPilotPolicy(db, session.userId);
+          if (userPolicy.role_code !== 'owner' && !userPolicy.allow_cli_agent) {
+            reqCtx.sendJson(res, 403, {
+              ok: false,
+              error: 'NEXPILOT_CLI_AGENT_DISABLED: المالك لم يفعّل ربط CLI Agent لهذا المستخدم',
+            });
+            return;
+          }
           const body = await reqCtx.readJsonBody(req);
           const agentIdRaw = typeof body['agent_id'] === 'string' ? body['agent_id'].trim() : '';
           if (
@@ -549,6 +690,11 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
             allBranches,
             issuerUserId: session.userId,
             deviceId,
+            deploymentMode: body['deployment_mode'] === 'terminal' ? 'terminal' : 'hub',
+            hubBaseUrl:
+              typeof body['hub_base_url'] === 'string' && body['hub_base_url'].trim()
+                ? body['hub_base_url'].trim()
+                : undefined,
           });
           reqCtx.sendJson(res, 200, {
             ok: true,

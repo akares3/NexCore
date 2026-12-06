@@ -1,6 +1,6 @@
 # ADR-017: ERPNext-Inspired ERP Core Expansion (Zero-Schema Layer A vs. Additive v2.6 Layer B)
 
-- **Status:** Proposed (Approved — Phased Across Phase 10 Layer A & Phase 12 `v2.6` Layer B)
+- **Status:** Proposed (Approved — Phased Across Phase 10 Layer A & Phase 13 `v2.6` Waves 13A..13D)
 - **Date:** 2026-11-22
 - **Scope:** `modules/accounting/**`, `modules/inventory/**`, `modules/pos/**`, `packages/database/**`, `apps/web-shell/**`
 - **Related:** `ADR-001`, `ADR-007`, `ADR-008`, `ADR-009`, `ADR-015`, `ADR-016`
@@ -26,7 +26,7 @@ However, the audit identified two categories of high-value ERP gaps:
    - **General Ledger Detail (كشف حساب الأستاذ العام التفصيلي):** Filterable by account, branch, date range, and subledger party (`supplier`, `customer`, `courier`, `employee`, `bank`, `tax_authority`) with running balance.
    - **AR/AP Aging & Party Ledger Summary (أعمار الديون وكشف حساب الموردين والعملاء):** 0–30 / 31–60 / 61–90 / 90+ day buckets.
    - **Gross Profit & Item-Wise Margin Report (تحليل الربحية والهامش لكل صنف):** Inspired by ERPNext `gross_profit` & `item_wise_sales_register` (revenue, COGS, net margin %, contribution by category/branch).
-   - **Stock Ledger & Stock-vs-GL Reconciliation Check:** Inspired by ERPNext `stock_ledger` and `stock_and_account_value_comparison` — continuously verifies 0-piaster parity between physical `stock_movements` valuation and `acc_1040` (`inventory_asset`) GL balance.
+   - **Stock Ledger & Stock-vs-GL Reconciliation Check:** Inspired by ERPNext `stock_ledger` and `stock_and_account_value_comparison` — continuously verifies 0-piaster parity between physical `stock_movements` valuation and `acc_1210` (`inventory_asset`) GL balance.
    - **POS Register & Payment Summary (`pos_register`):** Detailed shift/cashier/payment-mode audit report.
 
 3. **Dry-Run Accounting & Stock Ledger Preview (`ledger_preview.js` Pattern):**

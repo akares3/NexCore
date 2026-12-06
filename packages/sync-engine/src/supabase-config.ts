@@ -1,4 +1,4 @@
-import { InMemoryCloudSyncTransport, SupabaseHttpCloudSyncTransport } from './sync-engine.js';
+import { OfflineOnlyCloudSyncTransport, SupabaseHttpCloudSyncTransport } from './sync-engine.js';
 import type { OutboxStatusCounts, SupabaseHttpTransportConfig } from './types.js';
 
 export const DEFAULT_SUPABASE_SYNC_TABLE = 'nexcore_sync_records';
@@ -136,14 +136,14 @@ export function resolveSupabaseEnvConfig(
 
 /**
  * Instantiates SupabaseHttpCloudSyncTransport when env-configured,
- * or InMemoryCloudSyncTransport when running in offline_only mode.
+ * or OfflineOnlyCloudSyncTransport (non-destructive) when running in offline_only mode.
  */
 export function createConfiguredCloudSyncTransport(
   options: CreateConfiguredCloudSyncTransportOptions = {},
-): SupabaseHttpCloudSyncTransport | InMemoryCloudSyncTransport {
+): SupabaseHttpCloudSyncTransport | OfflineOnlyCloudSyncTransport {
   const resolved = options.config ?? resolveSupabaseEnvConfig(options.env);
   if (!resolved.configured) {
-    return new InMemoryCloudSyncTransport(options.nowIso);
+    return new OfflineOnlyCloudSyncTransport();
   }
 
   return new SupabaseHttpCloudSyncTransport({

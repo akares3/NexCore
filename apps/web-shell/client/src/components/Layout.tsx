@@ -13,6 +13,7 @@ import {
   KeyRound,
   LayoutDashboard,
   LayoutGrid,
+  Lock,
   LogOut,
   Menu,
   Monitor,
@@ -117,6 +118,7 @@ export function AppLayout(props: {
   onOpenAwesomeBar: () => void;
   onNavigate: (target: NavRoute | ParsedAppRoute | `/${string}`) => void;
   onBranchChange: (branchId: string) => void;
+  onLockScreen?: () => void;
   onLogout: () => void;
   children: ReactNode;
 }): JSX.Element {
@@ -587,6 +589,20 @@ export function AppLayout(props: {
               <Globe className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
               <span>{lang === 'ar' ? 'EN' : 'AR'}</span>
             </button>
+
+            {props.onLockScreen ? (
+              <button
+                type="button"
+                data-testid="instant-lock-btn"
+                onClick={props.onLockScreen}
+                aria-label={t('lockScreenBtn')}
+                title={t('lockScreenBtn')}
+                className="inline-flex h-8 items-center gap-1 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-2 text-[11px] font-bold text-[var(--ink-secondary)] transition-colors hover:border-[var(--tone-warning-border)] hover:bg-[var(--tone-warning-bg)] hover:text-[var(--tone-warning-ink)]"
+              >
+                <Lock className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+                <span className="hidden sm:inline">{t('lockScreenBtn')}</span>
+              </button>
+            ) : null}
 
             {/* User Profile & Preferences Dropdown */}
             <div ref={userMenuRef} className="relative">

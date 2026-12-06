@@ -201,7 +201,12 @@ describe('P5-T01: Desktop cashier shell, ESC/POS ThermalPrintWorker & idempotent
       const closed = controller.closeShiftBlind({
         shiftId: shift.data.shift_id,
         countedCashPiasters: 15700,
-        countedDenominationsJson: '[]',
+        countedDenominationsJson: JSON.stringify([
+          { denomination_piasters: 10000, count: 1 },
+          { denomination_piasters: 5000, count: 1 },
+          { denomination_piasters: 500, count: 1 },
+          { denomination_piasters: 200, count: 1 },
+        ]),
         idempotencyKey: 'p5-close',
       });
       expect(closed.data.status).toBe('closed');

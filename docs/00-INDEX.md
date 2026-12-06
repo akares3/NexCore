@@ -25,7 +25,7 @@
 | [خارطة التنفيذ (`05-EXECUTION-ROADMAP.md`)](./architecture/05-EXECUTION-ROADMAP.md) | المسار المرقّم `Phase 0 → Phase 12 (V1.0) → V2` (صفر إعادة شغل) المختوم حتى `phase-11-accepted` ← المتجه إلى `Phase 12` (`Electron .exe`). |
 | [مصفوفة المقارنة مع ERPNext وTwenty (`06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md`)](./architecture/06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md) | مقارنة Clean-Room مع `ERPNext` و`Twenty` و`SAP Fiori` وتغطية `Layer A` المختومة في `Phase 10–11` مقابل `Phase 12 (Electron)` و`v2.6` (`Phase 13 / V2.1`). |
 | [دستور التصميم والواجهة (`DESIGN.md`)](./architecture/DESIGN.md) | نظام ألوان `Espresso-Fiori` وDark Mode WCAG 2.2 AA، ثبات الشريط الأيسر `52px`، ومعايير `Zero AI-Slop` للـ `AR/EN`. |
-| [سجل القرارات المعمارية (`adr/`)](./architecture/adr/ADR-022-v1-readiness-decoupling-licensing-chat-hardware.md) | `ADR-001` حتى `ADR-022` (القرارات المعمارية الموثقة والمختومة). |
+| [سجل القرارات المعمارية (`adr/`)](./architecture/adr/ADR-023-phase12-surgical-hardening-ops-and-hybrid-nexpilot.md) | `ADR-001` حتى `ADR-023` (القرارات المعمارية الموثقة). |
 
 ---
 
@@ -33,4 +33,4 @@
 > **سجل تاريخي ثابت للمراحل المختومة `phase-0-accepted` ← `phase-11-accepted` (من المرحلة 10 فصاعداً تعيش مواصفات التغييرات المؤرشفة داخل `openspec/changes/archive/`).**
 - **تقارير المراجع المستقل:** [phase-7-review.md](./history/reviews/phase-7-review.md) · [phase-8-review.md](./history/reviews/phase-8-review.md) · [phase-9-review.md](./history/reviews/phase-9-review.md) · [phase-10-review.md](./history/reviews/phase-10-review.md) · [phase-11-review.md](./history/reviews/phase-11-review.md)
 - **خطط المراحل التاريخية (`7–9`):** [phase-7-plan.md](./history/phases/phase-7-plan.md) · [phase-8-plan.md](./history/phases/phase-8-plan.md) · [phase-9-plan.md](./history/phases/phase-9-plan.md)
-- **الخرائط المعمارية الأوفلاين (`0–11`):** [phase-8.html](./history/diagrams/phase-8.html) · [phase-9.html](./history/diagrams/phase-9.html) · [phase-10.html](./history/diagrams/phase-10.html) · [phase-11.html](./history/diagrams/phase-11.html)
+- **الخرائط المعمارية الأوفلاين (`0–12`):** [phase-8.html](./history/diagrams/phase-8.html) · [phase-9.html](./history/diagrams/phase-9.html) · [phase-10.html](./history/diagrams/phase-10.html) · [phase-11.html](./history/diagrams/phase-11.html) · [phase-12.html](./history/diagrams/phase-12.html)

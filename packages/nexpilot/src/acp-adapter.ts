@@ -107,6 +107,18 @@ const MAX_STDERR_BYTES = 64 * 1024;
 const MAX_TEMP_WALK_DEPTH = 16;
 const TEMP_CACHE_DIR_RE = /^(_MEI|agy-?acp)/i;
 
+/**
+ * Guards against CLI binaries printing `--help` / usage banners instead of answering the prompt.
+ */
+export function looksLikeCliHelpBanner(stdoutText: string): boolean {
+  const trimmed = stdoutText.trim();
+  if (!trimmed) return false;
+  const startsWithUsage = /^(Usage|USAGE):/i.test(trimmed);
+  const hasCommandsAndOptions = /\bCommands:\b/i.test(trimmed) && /\bOptions:\b/i.test(trimmed);
+  const hasHelpFlagLine = /^\s*-h,\s*--help\b/m.test(trimmed);
+  return startsWithUsage || hasCommandsAndOptions || (hasHelpFlagLine && trimmed.length < 4000);
+}
+
 function defaultSpawn(
   command: string,
   args: readonly string[],
@@ -265,7 +277,14 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
       };
     }
 
-    const cliArgs = safeModel ? ['-p', '--model', safeModel] : ['-p'];
+    const cliArgs =
+      this.id === 'opencode'
+        ? safeModel
+          ? ['run', '--model', safeModel]
+          : ['run']
+        : safeModel
+          ? ['-p', '--model', safeModel]
+          : ['-p'];
     const sanitizedEnv = sanitizeSubprocessEnv(this.env, this.descriptor.authEnvKeys);
     const launchSpec = this.resolveLaunchCommand(scan.executablePath, cliArgs, sanitizedEnv);
     if (!launchSpec.ok) {
@@ -358,9 +377,14 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
         }
         settled = true;
         cleanup();
-        const ok = code === 0 && !timedOut && !aborted && !spawnErrorMessage;
+        let ok = code === 0 && !timedOut && !aborted && !spawnErrorMessage;
         let error: string | undefined;
-        if (!ok) {
+        let trimmedOutput = stdoutText.trim();
+        if (ok && looksLikeCliHelpBanner(trimmedOutput)) {
+          ok = false;
+          trimmedOutput = '';
+          error = `PROVIDER_CLI_PROTOCOL_ERROR: ${this.id} printed a CLI help banner instead of model output`;
+        } else if (!ok) {
           if (timedOut) {
             error = `TIMEOUT: ${this.id} exceeded ${timeoutMs}ms`;
           } else if (aborted) {
@@ -373,7 +397,7 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
         }
         resolvePromise({
           ok,
-          outputText: stdoutText.trim(),
+          outputText: trimmedOutput,
           providerId: this.id,
           error,
           latencyMs: Date.now() - start,

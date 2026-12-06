@@ -1,8 +1,8 @@
 import type http from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  ThermalPrintWorker,
   createPrintTransportForConfig,
+  dispatchQueuedPrintJob,
   executeRegisteredAction,
   resolveBranchIdFromPayload,
   resolveHardwarePrintConfig,
@@ -82,16 +82,10 @@ export class LocalPrintTransportProvider implements PrintTransportProvider {
     db: DatabaseSync,
     branchId: string,
   ): Promise<ThermalPrintRunResult> {
-    const config = this.getHardwareConfig(db, branchId);
-    const transport = this.createTransport(config);
-    const worker = new ThermalPrintWorker({
-      db,
-      transport,
+    return dispatchQueuedPrintJob(db, {
+      branchId,
       maxAttempts: 1,
-      paperWidth: config.paper_width,
-      openCashDrawer: config.open_cash_drawer,
     });
-    return worker.tick();
   }
 }
 

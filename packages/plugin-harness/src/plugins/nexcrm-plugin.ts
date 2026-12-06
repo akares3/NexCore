@@ -171,6 +171,7 @@ export interface CustomerProfileView {
   phone_last4: string;
   address: string | null;
   email: string | null;
+  tax_id: string | null;
   orders_count: number;
   refunded_orders_count: number;
   total_spent_piasters: number;
@@ -192,6 +193,7 @@ interface CustomerRow {
   phone_last4: string;
   address: string | null;
   email: string | null;
+  tax_id: string | null;
 }
 
 /**
@@ -236,32 +238,76 @@ export function computeCustomerLoyaltySummary(
   };
 }
 
-/**
- * Efficient single-query batch CRM customer summary listing (zero N+1 loops).
- */
-export function listCustomerSummaries(
+function queryCustomerDirectorySql(
   db: DatabaseSync,
-  options?: { query?: string; limit?: number },
-): CustomerDirectorySummary[] {
+  options?: {
+    query?: string;
+    segment?: 'all' | 'vip' | 'dormant' | 'credit';
+    branchId?: string;
+    limit?: number;
+    offset?: number;
+  },
+): { total_count: number; rows: CustomerListRecord[] } {
   const limit =
     options?.limit !== undefined && Number.isInteger(options.limit) && options.limit > 0
       ? options.limit
       : 500;
+  const offset =
+    options?.offset !== undefined && Number.isInteger(options.offset) && options.offset >= 0
+      ? options.offset
+      : 0;
+  const branchId = options?.branchId?.trim() || null;
+  const q = options?.query?.trim() ?? '';
+  const segment = options?.segment ?? 'all';
+  const dormantCutoffIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
 
-  const rows = db
-    .prepare(
-      `SELECT c.id, c.name, c.phone_display, c.phone_last4, c.address, c.email, c.tax_id, c.created_at,
-              COUNT(CASE WHEN o.status IN ('completed', 'out_with_courier') THEN 1 END) AS orders_count,
-              COUNT(CASE WHEN o.status = 'refunded' THEN 1 END) AS refunded_orders_count,
-              COALESCE(SUM(CASE WHEN o.status IN ('completed', 'out_with_courier') THEN o.total_piasters ELSE 0 END), 0) AS total_spent_piasters,
-              MAX(CASE WHEN o.status IN ('completed', 'out_with_courier') THEN COALESCE(o.completed_at, o.created_at) END) AS last_order_at
-       FROM customers c
-       LEFT JOIN orders o ON o.customer_id = c.id
-       GROUP BY c.id, c.name, c.phone_display, c.phone_last4, c.address, c.email, c.tax_id, c.created_at
-       ORDER BY total_spent_piasters DESC, c.created_at DESC
-       LIMIT ?`,
-    )
-    .all(limit) as unknown as Array<{
+  const whereClauses: string[] = [];
+  const whereParams: Array<string | number> = [];
+
+  if (q) {
+    const likePattern = `%${q.toLowerCase()}%`;
+    whereClauses.push(
+      '(lower(c.name) LIKE ? OR lower(c.phone_display) LIKE ? OR lower(c.phone_last4) LIKE ? OR lower(COALESCE(c.tax_id, \'\')) LIKE ?)',
+    );
+    whereParams.push(likePattern, likePattern, likePattern, likePattern);
+  }
+
+  const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+  const havingClauses: string[] = [];
+  const havingParams: Array<string | number> = [];
+
+  if (segment === 'vip') {
+    havingClauses.push('(orders_count >= ? OR total_spent_piasters >= ?)');
+    havingParams.push(CRM_VIP_MIN_ORDERS, CRM_VIP_MIN_SPENT_PIASTERS);
+  } else if (segment === 'dormant') {
+    havingClauses.push('(last_order_at IS NULL OR last_order_at < ?)');
+    havingParams.push(dormantCutoffIso);
+  } else if (segment === 'credit') {
+    havingClauses.push('outstanding_balance_piasters > 0');
+  }
+
+  const havingSql = havingClauses.length > 0 ? `HAVING ${havingClauses.join(' AND ')}` : '';
+
+  const sql = `
+    SELECT COUNT(*) OVER() AS total_count,
+           c.id, c.name, c.phone_display, c.phone_last4, c.address, c.email, c.tax_id, c.created_at,
+           COUNT(CASE WHEN o.status IN ('completed', 'out_with_courier') THEN 1 END) AS orders_count,
+           COUNT(CASE WHEN o.status = 'refunded' THEN 1 END) AS refunded_orders_count,
+           COALESCE(SUM(CASE WHEN o.status IN ('completed', 'out_with_courier') THEN o.total_piasters ELSE 0 END), 0) AS total_spent_piasters,
+           COALESCE(SUM(CASE WHEN o.amount_due_piasters > 0 AND o.status NOT IN ('voided_before_prep', 'voided_after_prep', 'refunded') THEN o.amount_due_piasters ELSE 0 END), 0) AS outstanding_balance_piasters,
+           MAX(CASE WHEN o.status IN ('completed', 'out_with_courier') THEN COALESCE(o.completed_at, o.created_at) END) AS last_order_at
+    FROM customers c
+    LEFT JOIN orders o ON o.customer_id = c.id AND (? IS NULL OR o.branch_id = ?)
+    ${whereSql}
+    GROUP BY c.id, c.name, c.phone_display, c.phone_last4, c.address, c.email, c.tax_id, c.created_at
+    ${havingSql}
+    ORDER BY total_spent_piasters DESC, c.created_at DESC, c.rowid DESC
+    LIMIT ? OFFSET ?`;
+
+  const rawRows = db
+    .prepare(sql)
+    .all(branchId, branchId, ...whereParams, ...havingParams, limit, offset) as unknown as Array<{
+    total_count: number;
     id: string;
     name: string;
     phone_display: string;
@@ -273,25 +319,43 @@ export function listCustomerSummaries(
     orders_count: number;
     refunded_orders_count: number;
     total_spent_piasters: number;
+    outstanding_balance_piasters: number;
     last_order_at: string | null;
   }>;
 
-  const q = options?.query?.trim().toLowerCase() ?? '';
-  const filtered = q
-    ? rows.filter(
-        (c) =>
-          c.name.toLowerCase().includes(q) ||
-          c.phone_display.includes(q) ||
-          c.phone_last4.includes(q),
-      )
-    : rows;
+  const nowMs = Date.now();
+  const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+  let totalCount = rawRows[0] ? Number(rawRows[0].total_count) : 0;
 
-  return filtered.map((c) => {
+  if (rawRows.length === 0 && offset > 0) {
+    const countSql = `
+      SELECT COUNT(*) AS cnt FROM (
+        SELECT c.id,
+               COUNT(CASE WHEN o.status IN ('completed', 'out_with_courier') THEN 1 END) AS orders_count,
+               COALESCE(SUM(CASE WHEN o.status IN ('completed', 'out_with_courier') THEN o.total_piasters ELSE 0 END), 0) AS total_spent_piasters,
+               COALESCE(SUM(CASE WHEN o.amount_due_piasters > 0 AND o.status NOT IN ('voided_before_prep', 'voided_after_prep', 'refunded') THEN o.amount_due_piasters ELSE 0 END), 0) AS outstanding_balance_piasters,
+               MAX(CASE WHEN o.status IN ('completed', 'out_with_courier') THEN COALESCE(o.completed_at, o.created_at) END) AS last_order_at
+        FROM customers c
+        LEFT JOIN orders o ON o.customer_id = c.id AND (? IS NULL OR o.branch_id = ?)
+        ${whereSql}
+        GROUP BY c.id
+        ${havingSql}
+      )`;
+    const cntRow = db
+      .prepare(countSql)
+      .get(branchId, branchId, ...whereParams, ...havingParams) as { cnt: number } | undefined;
+    totalCount = Number(cntRow?.cnt ?? 0);
+  }
+
+  const rows: CustomerListRecord[] = rawRows.map((c) => {
     const ordersCount = Number(c.orders_count);
     const refundedCount = Number(c.refunded_orders_count);
     const totalSpentPiasters = Number(c.total_spent_piasters);
+    const outstanding = Math.max(0, Math.trunc(Number(c.outstanding_balance_piasters ?? 0)));
     const metrics = buildLoyaltyMetrics(ordersCount, totalSpentPiasters);
     const msg = `أهلاً ${c.name}، شكراً لتعاملك معانا! رصيد نقاطك الحالي: ${metrics.loyalty_points} نقطة.`;
+    const lastMs = c.last_order_at ? Date.parse(c.last_order_at) : Number.NaN;
+    const isDormant = !c.last_order_at || Number.isNaN(lastMs) || nowMs - lastMs > thirtyDaysMs;
 
     return {
       id: c.id,
@@ -310,8 +374,22 @@ export function listCustomerSummaries(
       is_vip: metrics.is_vip,
       last_order_at: c.last_order_at,
       whatsapp_url: buildWhatsAppLink(c.phone_display, msg),
+      outstanding_balance_piasters: outstanding,
+      is_dormant: isDormant,
     };
   });
+
+  return { total_count: totalCount, rows };
+}
+
+/**
+ * Efficient single-query batch CRM customer summary listing (SQL-level filtering before LIMIT/OFFSET).
+ */
+export function listCustomerSummaries(
+  db: DatabaseSync,
+  options?: { query?: string; limit?: number; offset?: number; branchId?: string },
+): CustomerDirectorySummary[] {
+  return queryCustomerDirectorySql(db, options).rows;
 }
 
 function hydrateCustomerProfile(
@@ -341,6 +419,7 @@ function hydrateCustomerProfile(
     phone_last4: cust.phone_last4,
     address: cust.address,
     email: cust.email,
+    tax_id: cust.tax_id ?? null,
     orders_count: summary.orders_count,
     refunded_orders_count: summary.refunded_orders_count,
     total_spent_piasters: summary.total_spent_piasters,
@@ -504,32 +583,32 @@ export const crmCustomerLookupAction = defineAction<CustomerLookupInput, Custome
     if (!q) {
       rows = ctx.db
         .prepare(
-          'SELECT id, name, phone_display, phone_last4, address, email FROM customers ORDER BY created_at DESC LIMIT 100',
+          'SELECT id, name, phone_display, phone_last4, address, email, tax_id FROM customers ORDER BY created_at DESC LIMIT 100',
         )
         .all() as unknown as CustomerRow[];
     } else if (q.startsWith('cust_')) {
       rows = ctx.db
         .prepare(
-          'SELECT id, name, phone_display, phone_last4, address, email FROM customers WHERE id = ?',
+          'SELECT id, name, phone_display, phone_last4, address, email, tax_id FROM customers WHERE id = ?',
         )
         .all(q) as unknown as CustomerRow[];
     } else if (digitsOnly.length >= 7) {
       const hmac = computePhoneSearchHmac(digitsOnly, ctx.db);
       rows = ctx.db
         .prepare(
-          'SELECT id, name, phone_display, phone_last4, address, email FROM customers WHERE phone_search_hmac = ?',
+          'SELECT id, name, phone_display, phone_last4, address, email, tax_id FROM customers WHERE phone_search_hmac = ?',
         )
         .all(hmac) as unknown as CustomerRow[];
     } else if (digitsOnly.length === 4 && digitsOnly === q) {
       rows = ctx.db
         .prepare(
-          'SELECT id, name, phone_display, phone_last4, address, email FROM customers WHERE phone_last4 = ? ORDER BY created_at DESC LIMIT 20',
+          'SELECT id, name, phone_display, phone_last4, address, email, tax_id FROM customers WHERE phone_last4 = ? ORDER BY created_at DESC LIMIT 20',
         )
         .all(digitsOnly) as unknown as CustomerRow[];
     } else {
       rows = ctx.db
         .prepare(
-          'SELECT id, name, phone_display, phone_last4, address, email FROM customers WHERE lower(name) LIKE ? OR phone_last4 = ? ORDER BY created_at DESC LIMIT 20',
+          'SELECT id, name, phone_display, phone_last4, address, email, tax_id FROM customers WHERE lower(name) LIKE ? OR phone_last4 = ? ORDER BY created_at DESC LIMIT 20',
         )
         .all(`%${q.toLowerCase()}%`, digitsOnly) as unknown as CustomerRow[];
     }
@@ -566,14 +645,26 @@ export const crmCustomerListAction = defineAction<CustomerListInput, CustomerLis
   permissionCode: 'pos.order.read',
   additionalPermissionCodes: ['accounting.reports.read'],
   description:
-    'NexCRM Plugin: lists customers with VIP status, loyalty points, dormant flag (>30d), and outstanding credit balance (no sensitive hashes exposed).',
+    'NexCRM Plugin: lists customers with VIP status, loyalty points, dormant flag (>30d), and outstanding credit balance using SQL-level filtering (no 500-row truncation).',
   supportsIdempotency: false,
   supportsDryRun: true,
   isWrite: false,
   entityType: 'customer',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: 'Optional search string (name, phone, last4, tax_id).' },
+      segment: { type: 'string', enum: ['all', 'vip', 'dormant', 'credit'] },
+      filter: { type: 'string', enum: ['all', 'vip', 'dormant', 'credit'], description: 'Alias for segment.' },
+      branch_id: { type: 'string', description: 'Optional branch filter.' },
+      limit: { type: 'integer', minimum: 1, maximum: 500 },
+      offset: { type: 'integer', minimum: 0 },
+    },
+    additionalProperties: false,
+  },
   validate(raw) {
     const obj = raw === undefined || raw === null ? {} : asRecord(raw, 'crm.customer.list');
-    const rawSeg = optionalString(obj, 'segment') ?? 'all';
+    const rawSeg = optionalString(obj, 'segment') ?? optionalString(obj, 'filter') ?? 'all';
     if (rawSeg !== 'all' && rawSeg !== 'vip' && rawSeg !== 'dormant' && rawSeg !== 'credit') {
       throw new Error('crm.customer.list.segment must be all, vip, dormant, or credit');
     }
@@ -590,69 +681,150 @@ export const crmCustomerListAction = defineAction<CustomerListInput, CustomerLis
   getEntityId: () => 'customers_list',
   handler(ctx, input) {
     assertCrmRoleAllowed(ctx.db, ctx.actorType, ctx.actorId);
-    const outstandingRows = (
-      input.branch_id
-        ? ctx.db
-            .prepare(
-              `SELECT customer_id, COALESCE(SUM(amount_due_piasters), 0) AS outstanding_balance_piasters
-               FROM orders
-               WHERE customer_id IS NOT NULL
-                 AND branch_id = ?
-                 AND amount_due_piasters > 0
-                 AND status NOT IN ('voided_before_prep', 'voided_after_prep', 'refunded')
-               GROUP BY customer_id`,
-            )
-            .all(input.branch_id)
-        : ctx.db
-            .prepare(
-              `SELECT customer_id, COALESCE(SUM(amount_due_piasters), 0) AS outstanding_balance_piasters
-               FROM orders
-               WHERE customer_id IS NOT NULL
-                 AND amount_due_piasters > 0
-                 AND status NOT IN ('voided_before_prep', 'voided_after_prep', 'refunded')
-               GROUP BY customer_id`,
-            )
-            .all()
-    ) as unknown as Array<{
-      customer_id: string;
-      outstanding_balance_piasters: number;
-    }>;
-
-    const outstandingByCustomer = new Map<string, number>();
-    for (const row of outstandingRows) {
-      outstandingByCustomer.set(
-        row.customer_id,
-        Math.max(0, Math.trunc(Number(row.outstanding_balance_piasters ?? 0))),
-      );
-    }
-
-    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
-    const nowMs = Date.now();
-    const allSummaries = listCustomerSummaries(ctx.db, {
+    const result = queryCustomerDirectorySql(ctx.db, {
       query: input.query,
-    }).map<CustomerListRecord>((c) => {
-      const lastMs = c.last_order_at ? Date.parse(c.last_order_at) : Number.NaN;
-      const isDormant = !c.last_order_at || Number.isNaN(lastMs) || nowMs - lastMs > thirtyDaysMs;
-      return {
-        ...c,
-        outstanding_balance_piasters: outstandingByCustomer.get(c.id) ?? 0,
-        is_dormant: isDormant,
-      };
-    });
-
-    const filtered = allSummaries.filter((c) => {
-      if (input.segment === 'vip') return c.is_vip;
-      if (input.segment === 'dormant') return c.is_dormant;
-      if (input.segment === 'credit') return c.outstanding_balance_piasters > 0;
-      return true;
-    });
-
-    const page = filtered.slice(input.offset, input.offset + input.limit);
-    return {
-      total_count: filtered.length,
+      segment: input.segment,
+      branchId: input.branch_id,
       limit: input.limit,
       offset: input.offset,
-      customers: page,
+    });
+    return {
+      total_count: result.total_count,
+      limit: input.limit,
+      offset: input.offset,
+      customers: result.rows,
+    };
+  },
+});
+
+export interface CustomerUpdateInput {
+  customer_id: string;
+  name?: string;
+  phone?: string;
+  address?: string;
+  email?: string;
+  tax_id?: string;
+}
+
+export interface CustomerUpdateOutput {
+  customer_id: string;
+  name: string;
+  phone_display: string;
+  phone_last4: string;
+  address: string | null;
+  email: string | null;
+  tax_id: string | null;
+}
+
+export const crmCustomerUpdateAction = defineAction<CustomerUpdateInput, CustomerUpdateOutput>({
+  name: 'crm.customer.update',
+  module: 'crm',
+  permissionCode: 'pos.order.create',
+  additionalPermissionCodes: ['accounting.reports.read'],
+  description:
+    'NexCRM Plugin: updates an existing customer profile (name, phone, address, email, tax_id) with HMAC re-indexing.',
+  supportsIdempotency: true,
+  supportsDryRun: true,
+  isWrite: true,
+  entityType: 'customer',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      customer_id: { type: 'string', description: 'Target customer ID (cust_...).' },
+      name: { type: 'string' },
+      phone: { type: 'string' },
+      address: { type: 'string' },
+      email: { type: 'string' },
+      tax_id: { type: 'string' },
+    },
+    required: ['customer_id'],
+    additionalProperties: false,
+  },
+  validate(raw) {
+    const obj = asRecord(raw, 'crm.customer.update');
+    return {
+      customer_id: requireString(obj, 'customer_id', 'crm.customer.update'),
+      name: optionalString(obj, 'name'),
+      phone: optionalString(obj, 'phone'),
+      address: optionalString(obj, 'address'),
+      email: optionalString(obj, 'email'),
+      tax_id: optionalString(obj, 'tax_id'),
+    };
+  },
+  getEntityId: (input) => input.customer_id,
+  handler(ctx, input) {
+    assertCrmRoleAllowed(ctx.db, ctx.actorType, ctx.actorId);
+    const current = ctx.db
+      .prepare(
+        'SELECT id, name, phone_display, phone_last4, phone_search_hmac, address, email, tax_id FROM customers WHERE id = ?',
+      )
+      .get(input.customer_id) as
+      | {
+          id: string;
+          name: string;
+          phone_display: string;
+          phone_last4: string;
+          phone_search_hmac: string;
+          address: string | null;
+          email: string | null;
+          tax_id: string | null;
+        }
+      | undefined;
+    if (!current) {
+      throw new Error(`CUSTOMER_NOT_FOUND: '${input.customer_id}'`);
+    }
+
+    const nextName = input.name ?? current.name;
+    let nextPhoneDisplay = current.phone_display;
+    let nextPhoneLast4 = current.phone_last4;
+    let nextHmac = current.phone_search_hmac;
+
+    if (input.phone !== undefined) {
+      const digits = normalizeEgyptianPhone(input.phone);
+      const hmac = computePhoneSearchHmac(digits, ctx.db);
+      const dup = ctx.db
+        .prepare('SELECT id FROM customers WHERE phone_search_hmac = ? AND id != ?')
+        .get(hmac, current.id) as { id: string } | undefined;
+      if (dup) {
+        throw new Error(`PHONE_ALREADY_EXISTS: phone already linked to customer '${dup.id}'`);
+      }
+      nextPhoneDisplay = digits;
+      nextPhoneLast4 = digits.slice(-4);
+      nextHmac = hmac;
+    }
+
+    const nextAddress = input.address !== undefined ? input.address : current.address;
+    const nextEmail = input.email !== undefined ? input.email : current.email;
+    const nextTaxId = input.tax_id !== undefined ? input.tax_id : current.tax_id;
+
+    if (!ctx.dryRun) {
+      ctx.db
+        .prepare(
+          `UPDATE customers
+           SET name = ?, phone_search_hmac = ?, phone_display = ?, phone_last4 = ?,
+               address = ?, email = ?, tax_id = ?
+           WHERE id = ?`,
+        )
+        .run(
+          nextName,
+          nextHmac,
+          nextPhoneDisplay,
+          nextPhoneLast4,
+          nextAddress,
+          nextEmail,
+          nextTaxId,
+          current.id,
+        );
+    }
+
+    return {
+      customer_id: current.id,
+      name: nextName,
+      phone_display: nextPhoneDisplay,
+      phone_last4: nextPhoneLast4,
+      address: nextAddress,
+      email: nextEmail,
+      tax_id: nextTaxId,
     };
   },
 });

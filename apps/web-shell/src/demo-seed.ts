@@ -263,7 +263,10 @@ export function seedCairoDemoDatabase(db: DatabaseSync): CairoDemoSeedResult {
        ('item_acc_cap_01', 'ACC-CAP-01', '6220001000080', 'كاب كتان بيج', 'cat_acc', 'ready_item', 'piece', 'piece', 1, 11000000, 26000, 6, 'none', 1, 0, 1, '2026-01-01T00:00:00Z'),
        ('item_caf_lat', 'CAF-LAT', '6220002000018', 'كافيه لاتيه ساخن', 'cat_cafe', 'ready_item', 'piece', 'piece', 1, 2500000, 9500, 5, 'bar', 1, 0, 1, '2026-01-01T00:00:00Z'),
        ('item_caf_esp', 'CAF-ESP', '6220002000025', 'دبل إسبريسو', 'cat_cafe', 'ready_item', 'piece', 'piece', 1, 1800000, 7000, 5, 'bar', 1, 0, 1, '2026-01-01T00:00:00Z'),
-       ('item_caf_cak', 'CAF-CAK', '6220002000032', 'تشيز كيك لوتس', 'cat_cafe', 'ready_item', 'piece', 'piece', 1, 5500000, 14500, 4, 'kitchen', 1, 0, 1, '2026-01-01T00:00:00Z')`,
+       ('item_caf_cak', 'CAF-CAK', '6220002000032', 'تشيز كيك لوتس', 'cat_cafe', 'ready_item', 'piece', 'piece', 1, 5500000, 14500, 4, 'kitchen', 1, 0, 1, '2026-01-01T00:00:00Z'),
+       ('item_raw_beans', 'RAW-BEAN-G', '6220002000049', 'حبوب بن أرابيكا (جم)', 'cat_cafe', 'raw_ingredient', 'gram', 'kg', 1000, 120000, 250, 200, 'none', 1, 0, 1, '2026-01-01T00:00:00Z'),
+       ('item_raw_milk', 'RAW-MILK-ML', '6220002000056', 'حليب طازج كامل الدسم (مل)', 'cat_cafe', 'raw_ingredient', 'ml', 'liter', 1000, 5000, 0, 500, 'none', 1, 0, 1, '2026-01-01T00:00:00Z'),
+       ('item_spec_lat', 'SPEC-LAT', '6220002000063', 'سبشياليتي لاتيه (وصفة)', 'cat_cafe', 'recipe_item', 'piece', 'piece', 1, 3060000, 11000, 0, 'bar', 1, 0, 1, '2026-01-01T00:00:00Z')`,
   ).run();
 
   const swatches: Record<string, string> = {
@@ -396,6 +399,10 @@ export function seedCairoDemoDatabase(db: DatabaseSync): CairoDemoSeedResult {
     ['wh_br1_main', 'item_caf_lat', 40, 2500000],
     ['wh_br1_main', 'item_caf_esp', 50, 1800000],
     ['wh_br1_main', 'item_caf_cak', 18, 5500000],
+    ['wh_br1_main', 'item_raw_beans', 3000, 120000],
+    ['wh_br1_main', 'item_raw_milk', 6000, 5000],
+    ['wh_nasr', 'item_raw_beans', 2000, 120000],
+    ['wh_nasr', 'item_raw_milk', 4000, 5000],
   ];
 
   for (const [whId, itemId, qty, cost] of stockSeeds) {
@@ -448,13 +455,34 @@ export function seedCairoDemoDatabase(db: DatabaseSync): CairoDemoSeedResult {
     },
   );
 
-  // Seed sample retail customers for NexCRM lookup
+  // Seed recipe on recipe_item (item_spec_lat) 100% through defineAction
   executeRegisteredAction(
+    'inventory.recipe.set',
+    {
+      parent_item_id: 'item_spec_lat',
+      variant_key: 'BASE',
+      lines: [
+        { ingredient_item_id: 'item_raw_beans', quantity_base_units: 18, yield_factor_bps: 10000 },
+        { ingredient_item_id: 'item_raw_milk', quantity_base_units: 180, yield_factor_bps: 10000 },
+      ],
+    },
+    {
+      db,
+      actorType: 'user',
+      actorId: 'user_owner_default',
+      deviceId: 'device_srv_br1',
+      idempotencyKey: 'demo-recipe-spec-lat',
+    },
+  );
+
+  // Seed sample retail customers for NexCRM lookup
+  const demoCust1 = executeRegisteredAction(
     'crm.customer.upsert',
     {
       name: 'أحمد محمود',
       phone: '01012345678',
       address: 'المعادي، القاهرة',
+      tax_id: '310-445-882',
     },
     {
       db,
@@ -463,7 +491,7 @@ export function seedCairoDemoDatabase(db: DatabaseSync): CairoDemoSeedResult {
       deviceId: 'device_srv_br1',
       idempotencyKey: 'demo-cust-1',
     },
-  );
+  ).data as { customer_id: string };
 
   executeRegisteredAction(
     'crm.customer.upsert',
@@ -478,6 +506,107 @@ export function seedCairoDemoDatabase(db: DatabaseSync): CairoDemoSeedResult {
       actorId: 'user_cashier_1',
       deviceId: 'device_srv_br1',
       idempotencyKey: 'demo-cust-2',
+    },
+  );
+
+  // Realistic sample operational cycle in branch_nasr 100% through defineAction (and closed cleanly -> 0 open shifts)
+  const demoShift = executeRegisteredAction(
+    'pos.shift.open',
+    {
+      branch_id: 'branch_nasr',
+      device_id: 'device_nasr_1',
+      cashier_user_id: 'user_cashier_1',
+      tax_policy_id: 'tax_policy_nasr_v1',
+      opening_float_piasters: 10000,
+    },
+    {
+      db,
+      actorType: 'user',
+      actorId: 'user_cashier_1',
+      deviceId: 'device_nasr_1',
+      idempotencyKey: 'demo-shift-open-1',
+    },
+  ).data as { shift_id: string };
+
+  const demoOrder = executeRegisteredAction(
+    'pos.order.create',
+    {
+      branch_id: 'branch_nasr',
+      shift_id: demoShift.shift_id,
+      order_type: 'takeaway',
+      customer_id: demoCust1.customer_id,
+      customer_name: 'أحمد محمود',
+    },
+    {
+      db,
+      actorType: 'user',
+      actorId: 'user_cashier_1',
+      deviceId: 'device_nasr_1',
+      idempotencyKey: 'demo-ord-create-1',
+    },
+  ).data as { order_id: string };
+
+  const addedOrder = executeRegisteredAction(
+    'pos.order.addItems',
+    {
+      order_id: demoOrder.order_id,
+      items: [{ item_id: 'item_spec_lat', quantity: 1 }],
+    },
+    {
+      db,
+      actorType: 'user',
+      actorId: 'user_cashier_1',
+      deviceId: 'device_nasr_1',
+      idempotencyKey: 'demo-ord-add-1',
+    },
+  ).data as { added_order_item_ids: string[]; total_piasters: number };
+
+  executeRegisteredAction(
+    'pos.order.fireItems',
+    {
+      order_id: demoOrder.order_id,
+      order_item_ids: [addedOrder.added_order_item_ids[0]!],
+    },
+    {
+      db,
+      actorType: 'user',
+      actorId: 'user_cashier_1',
+      deviceId: 'device_nasr_1',
+      idempotencyKey: 'demo-ord-fire-1',
+    },
+  );
+
+  executeRegisteredAction(
+    'pos.order.payAndComplete',
+    {
+      order_id: demoOrder.order_id,
+      payments: [{ payment_method: 'cash', amount_piasters: addedOrder.total_piasters }],
+    },
+    {
+      db,
+      actorType: 'user',
+      actorId: 'user_cashier_1',
+      deviceId: 'device_nasr_1',
+      idempotencyKey: 'demo-ord-pay-1',
+    },
+  );
+
+  const expectedShiftCash = 10000 + addedOrder.total_piasters;
+  executeRegisteredAction(
+    'pos.shift.closeBlind',
+    {
+      shift_id: demoShift.shift_id,
+      counted_cash_piasters: expectedShiftCash,
+      counted_denominations_json: JSON.stringify([
+        { denomination_piasters: expectedShiftCash, count: 1 },
+      ]),
+    },
+    {
+      db,
+      actorType: 'user',
+      actorId: 'user_cashier_1',
+      deviceId: 'device_nasr_1',
+      idempotencyKey: 'demo-shift-close-1',
     },
   );
 

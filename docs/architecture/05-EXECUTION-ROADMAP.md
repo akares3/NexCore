@@ -1,4 +1,4 @@
-# خريطة التنفيذ المرجعية — المسار المرقّم الموحد (`Phase 0 → Phase 12 (V1.0) → V2`)
+# خريطة التنفيذ المرجعية — المسار المرقّم الموحد (`Phase 0 → Phase 14 (V1.0) → V1.1 → V2`)
 
 > **المبدأ المرجعي:** كل قرار فني ومالي وتصميمي يُقارن بـ **`D:\Brave Downloads\Gits\erpnext`** ويُنفّذ بمسار **«صفر إعادة شغل»** عبر **OpenSpec + Clarify + Goldfish Pre-Code Review + Antigravity Swarm** ([PROCESS.md](./PROCESS.md)).  
 > **البوصلة الحاكمة:** [`OWNER_VISION.md`](../../OWNER_VISION.md) (`NexCore Business OS` — `Everything-is-a-Plugin`).
@@ -27,15 +27,32 @@
 
 ---
 
-## 🚀 Phase 12 *(المرحلة النشطة التالية — آخر مرحلة في `V1.0`)* — تطبيق Windows دبل كليك (`Electron .exe`) ([ADR-014](./adr/ADR-014-desktop-electron-and-thermal-printer.md))
+## 🚀 Phase 12 *(المرحلة النشطة الآن — 0 تعديل DDL)* — التثبيت الجراحي + `Hybrid NexPilot` + جاهزية الطباعة والنسخ والمزامنة
 
-- غلاف `Electron` إنتاجي لـ Windows (`apps/desktop`) يعمل بـ Double-Click مباشر بدون شاشة طرفية.
-- استبدال واجهة `apps/desktop/src/ui` التجريبية القديمة (`cashier-app.ts` / `index.html`) بواجهة `apps/web-shell` الحقيقية، مع لمسة انتقالات `Navigation API` داخل `Electron` فقط ← بوابة **`phase-12-accepted`** وإطلاق **`V1.0`**.
+- إغلاق كل عيوب الكود المثبتة في الفحص الميداني (`P12-01..P12-14` + `P12-CRM-1..2`) دون المساس بالـ 61 جدولاً أو الـ 16 Trigger أو الـ 35 حساباً (مع حفظ ربط توكن المستخدم مؤقتاً في `settings` لحين ترحيل `13A`).
+- **ضوابط النقدية والمحاسبة والمخزون والـ KDS والـ CRM:** فصل المهام (`approver !== actor`) + سقف عجز افتراضي `500 ج.م` وحد درج `5,000 ج.م` قابلين للتعديل، فحص تطابق عدّ الفئات، سد ثغرة الدفع الجزئي، مطابقة ضريبة `posRegister` مع `acc_2020` وتوحيد `low_stock` و`stock_gl_parity`، قفل حسابات الـ Control ضد القيد اليدوي، إرسال المطبخ التلقائي (`Auto-Fire`) ومنع بيع وصفة بلا وصفة، إزالة حد الـ 500 في `NexCRM` وإضافة التعديل و`tax_id`، `Auto-Lock` للشاشة المشتركة مع حفظ السلة، توحيد عقود `MCP`/`CLI`، و`Demo Seed` نظيف 100% عبر `defineAction`.
+- **التشغيل الحقيقي:** تشغيل `ThermalPrintWorker` بملفَي طابعة (`receipt` + `kitchen/bar`) ودعم عربي `CP1256/CP864`، `Daily Backup Scheduler` مرن وقابل للتعديل بالكامل من الإعدادات + فصل `.backup-master.key` + مسار نسخ خارجي اختياري، إزالة خداع `InMemoryCloudSyncTransport` في الأوفلاين، وتفعيل `requireLicense: true` للإنتاج فقط.
+- **`Hybrid NexPilot` الآمن لكل مستخدم:** إصلاح `OpenCode` + حارس نصوص المساعدة، المالك افتراضياً مع `2 Toggles` لكل موظف (`CLI Agent` محلي على الـ Terminal عبر HTTP `/mcp` أو مفتاح `Direct HTTP API` المحفوظ مشفّراً من المالك)، طابور أولوية 5 خانات + Fallback، تقاطع الصلاحيات الحقيقي، سد ثغرات `Blind Close` وتكلفة الأصناف، عزل الشات والذاكرة (`<= 4KB`) لكل `(فرع + مستخدم)`، وشخصية مصرية مختصرة من السيرفر فقط.
 
 ---
 
-## 🔧 ما بعد الإطلاق (`V2`) — بالترتيب المعتمد
+## 🏗️ Phase 13 *(4 موجات مستقلة `13A → 13B → 13C → 13D` — `v2.6` Additive Migrations)* — نواة الـ ERP الكاملة + إضافات `Bucket B` + تطويرات `NexCRM`
 
-1. **الأولوية الأولى (`Phase 13 / V2.1` — `v2.6 Layer B`):** توسعات النواة الإضافية (`Additive Forward-Only Migrations` بدون المساس بالـ 16 Trigger): `FEFO`، الكوبونات والخصومات، أوامر الشراء والاستلام (`PO/GRN`)، مراكز التكلفة، شؤون العاملين الخفيفة (`Light HR`)، وتجهيز الفاتورة الإلكترونية المصرية (`ETA`).
-2. **الإضافات القطاعية الكاملة:** `NexCustody` (بمرجعية `D:\Brave Downloads\TheBridgeACC`)، `NexContracting`، `NexFurniture` — تصب جميعها في الدفتر الموحد عبر `accounting.journal.postFromPlugin` مع تحميل شاشات React مخصصة عبر `client_entry` و`UI Slots` + التفعيل عن بُعد (`Remote Provisioning`).
-3. **توسعات الذكاء الاصطناعي المحلية:** دمج شات `Claude` و`Codex` داخل `NexPilot` + تشغيل النماذج المحلية الأوفلاين بالكامل (`OpenVINO` / `Cactus` / `minimind` عبر مقبس `nexpilotProvider`).
+1. **`Wave 13A` (أساس `v2.6` والحوكمة والأبعاد):** ترحيل أمامي إضافي `003-v26-erp-core.ts` (`user_version = 3` + 14 حساباً إضافياً منها `1220 stock_in_transit` + Triggers `17–20`)، دورة حياة المستند ومحرك الموافقات، مراكز التكلفة، السنوات المالية وإعادة فتح الفترة، متوسط التكلفة لكل مخزن (`Per-Warehouse WAC`)، ونقل `subject_user_id`/`auth_session_id` إلى `mcp_tokens`.
+2. **`Wave 13B` (المدفوعات والخزينة والـ `NexCRM`):** دفتر الأستاذ المساعد للمدفوعات والتخصيص والدفعات المقدمة (`AR/AP`)، البيع الآجل وتسوية الدفع الجزئي، أعمار الديون التاريخية (`Aging as-of-date`)، مطابقة البنك والكارت، التدفقات النقدية، وتطويرات `NexCRM` (الأفراد/الشركات، الملاحظات والمهام، دفتر نقاط الولاء، واستيراد `CSV/XLSX`).
+3. **`Wave 13C` (المشتريات الثلاثية + `Landed Cost` + `FEFO`):** `PO → GRN → Purchase Invoice` (3-Way Match + إشعار مدين)، `Landed Cost Voucher`، الباتش والصلاحية الاختيارية (`FEFO`)، جداول حقيقية للتحويلات والمقترحات، وفحص ثبات اللقطات المالية تمهيداً لـ `ETA`.
+4. **`Wave 13D` (إضافات `Bucket B` الاختيارية بـ `Everything-is-a-Plugin`):** 6 إضافات قابلة للتشغيل والإطفاء تصب مالياً عبر `accounting.journal.postFromPlugin` (`treasury-pdc` الشيكات المؤجلة، `pricing` العروض والكوبونات وحد الائتمان، `hr-lite` الرواتب الخفيفة، `b2b-sales` مبيعات الجملة، `batch-prep` التجميع الخفيف، و`assets` الأصول الثابتة والإهلاك).
+
+---
+
+## 📦 Phase 14 *(التغليف النهائي لمرة واحدة — إطلاق `V1.0`)* — مثبّت Windows `NexCore-Setup.exe` + ربط `/pulse` السحابي ([ADR-014](./adr/ADR-014-desktop-electron-and-thermal-printer.md))
+
+- تغليف `apps/desktop` (`Electron` + `Web Shell` الحقيقي بلمسة `Navigation API`) في مثبّت Windows واحد **`NexCore-Setup.exe`** بوضعَي تشغيل: **`Primary Hub`** و**`Terminal`** (بجسر طباعة USB محلي وربط `CLI Agent` عبر Hub HTTP `/mcp` بلا قاعدة بيانات محلية + Firewall/QR/mDNS/Auto-Lock/Recovery Key).
+- ربط موبايل المالك `/pulse` على `Supabase Auth JWT` وتفعيل `requireLicense: true` في نسخة الإنتاج.
+
+---
+
+## 🔧 ما بعد الإطلاق (`V1.1 → V2`) — بالترتيب المعتمد
+
+1. **`V1.1` *(أول تحديث بعد `.exe`)*:** إضافة الفاتورة والإيصال الإلكتروني المصري **`nexcore.plugin.eta`** + التحديث التلقائي **`Auto-Update`**.
+2. **`V2` — الإضافات القطاعية الكاملة والذكاء الأوفلاين:** `NexCustody` (بمرجعية `D:\Brave Downloads\TheBridgeACC`)، `NexContracting`، `NexFurniture` (بشاشات React مخصصة عبر `client_entry` و`UI Slots` + `Remote Provisioning`)، وتشغيل النماذج المحلية الأوفلاين بالكامل (`OpenVINO` / `Cactus` / `minimind` عبر مقبس `nexpilotProvider`).

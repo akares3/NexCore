@@ -5,4 +5,7 @@ export * from './plugin-creator.js';
 export * from './report-creator.js';
 export * from './acp-adapter.js';
 export * from './ollama-adapter.js';
+export * from './openai-compatible-adapter.js';
+export * from './priority-queue.js';
+export * from './persona-prompt.js';
 export * from './chat-orchestrator.js';

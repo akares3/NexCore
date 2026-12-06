@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { defineAction } from '@nexcore/core';
+import { canActorViewItemCost, computeLowStockSummary } from '../stock-parity.js';
 import { assertInventoryPeriodOpen, postBalancedInventoryJournalEntry } from './gl-helper.js';
 
 function asRecord(raw: unknown, actionName: string): Record<string, unknown> {
@@ -74,7 +75,7 @@ interface ItemRow {
   category_id: string;
   base_unit: string;
   sale_price_piasters: number;
-  avg_cost_milli_piasters: number;
+  avg_cost_milli_piasters: number | null;
   reorder_level_base_units: number;
 }
 
@@ -174,7 +175,7 @@ export interface BranchMatrixItemRow {
   category_id: string;
   base_unit: string;
   sale_price_piasters: number;
-  avg_cost_milli_piasters: number;
+  avg_cost_milli_piasters: number | null;
   reorder_level_base_units: number;
   total_on_hand_base_units: number;
   total_in_transit_base_units: number;
@@ -755,7 +756,6 @@ export const inventoryStockBranchMatrixAction = defineAction<
     const balanceRows = ctx.db
       .prepare(
         `SELECT warehouse_id, item_id,
-                COUNT(*) AS mov_cnt,
                 COALESCE(SUM(quantity_delta_base_units), 0) AS qty
          FROM stock_movements
          GROUP BY warehouse_id, item_id`,
@@ -763,16 +763,13 @@ export const inventoryStockBranchMatrixAction = defineAction<
       .all() as unknown as Array<{
       warehouse_id: string;
       item_id: string;
-      mov_cnt: number;
       qty: number;
     }>;
 
     const onHandByKey = new Map<string, number>();
-    const hasHistoryByKey = new Map<string, boolean>();
     for (const row of balanceRows) {
       const key = `${row.warehouse_id}::${row.item_id}`;
       onHandByKey.set(key, Number(row.qty));
-      hasHistoryByKey.set(key, Number(row.mov_cnt) > 0);
     }
 
     const transfers = loadAllTransfers(ctx.db);
@@ -798,6 +795,20 @@ export const inventoryStockBranchMatrixAction = defineAction<
       }
     }
 
+    const canViewCost = canActorViewItemCost(
+      ctx.db,
+      ctx.actorType,
+      ctx.actorId,
+      ctx.subjectUserId,
+    );
+    const lowStockSummary = computeLowStockSummary(ctx.db, {
+      branchId: input.branch_id,
+      warehouseId: input.warehouse_id,
+    });
+    const lowAlertKeys = new Set<string>(
+      lowStockSummary.alerts.map((a) => `${a.warehouse_id}::${a.item_id}`),
+    );
+
     const searchNeedle = input.search?.toLowerCase();
     const matrixRows: BranchMatrixItemRow[] = [];
     let lowStockCount = 0;
@@ -819,20 +830,14 @@ export const inventoryStockBranchMatrixAction = defineAction<
       let totalInTransit = 0;
       const lowStockWarehouseIds: string[] = [];
 
-      // Evaluate low stock strictly per warehouse that actually stocks this item
-      // so unstocked warehouses (0 historical movements) never emit false alarms,
-      // and totals across branches are never mixed with per-warehouse alerts.
+      // Evaluate low stock via unified computeLowStockSummary() (per-warehouse with hasHistory)
       const byWarehouse: ItemWarehouseStockCell[] = warehouses.map((wh) => {
         const key = `${wh.warehouse_id}::${item.id}`;
         const onHand = onHandByKey.get(key) ?? 0;
-        const hasHistory = hasHistoryByKey.get(key) === true;
         const inTransitIn = inTransitByDestKey.get(key) ?? 0;
         totalOnHand += onHand;
         totalInTransit += inTransitIn;
-        const cellLow =
-          item.reorder_level_base_units > 0 &&
-          hasHistory &&
-          onHand <= item.reorder_level_base_units;
+        const cellLow = lowAlertKeys.has(key);
         if (cellLow) {
           lowStockWarehouseIds.push(wh.warehouse_id);
         }
@@ -864,7 +869,7 @@ export const inventoryStockBranchMatrixAction = defineAction<
         category_id: item.category_id,
         base_unit: item.base_unit,
         sale_price_piasters: item.sale_price_piasters,
-        avg_cost_milli_piasters: item.avg_cost_milli_piasters,
+        avg_cost_milli_piasters: canViewCost ? item.avg_cost_milli_piasters : null,
         reorder_level_base_units: item.reorder_level_base_units,
         total_on_hand_base_units: totalOnHand,
         total_in_transit_base_units: totalInTransit,

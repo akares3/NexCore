@@ -154,6 +154,8 @@ export interface JournalPostInput {
   reference_type?: string;
   reference_id?: string;
   reversal_of_entry_id?: string;
+  allow_control_account_override?: boolean;
+  override_reason?: string;
   lines?: JournalLineInput[];
 }
 
@@ -230,6 +232,8 @@ export const accountingJournalPostAction = defineAction<JournalPostInput, Journa
       reference_type: optionalString(obj, 'reference_type'),
       reference_id: optionalString(obj, 'reference_id'),
       reversal_of_entry_id: reversalOf,
+      allow_control_account_override: optionalBoolean(obj, 'allow_control_account_override'),
+      override_reason: optionalString(obj, 'override_reason'),
       lines: parsedLines,
     };
   },
@@ -286,6 +290,57 @@ export const accountingJournalPostAction = defineAction<JournalPostInput, Journa
 
     if (!lines) {
       throw new Error('accounting.journal.post requires at least 2 journal lines');
+    }
+
+    const refTypeNorm = input.reference_type?.trim() ?? '';
+    const isManualEntry =
+      !input.reversal_of_entry_id &&
+      (refTypeNorm === '' || refTypeNorm === 'manual' || refTypeNorm === 'manual_adjustment');
+
+    if (isManualEntry) {
+      let actorRoleCode: string | null = null;
+      if (ctx.actorType === 'user' && ctx.actorId) {
+        const uRow = ctx.db
+          .prepare(
+            `SELECT r.code AS role_code
+             FROM users u
+             JOIN roles r ON r.id = u.role_id
+             WHERE u.id = ?`,
+          )
+          .get(ctx.actorId) as { role_code: string } | undefined;
+        actorRoleCode = uRow?.role_code ?? null;
+      } else if (ctx.actorType === 'system') {
+        actorRoleCode = 'owner';
+      }
+
+      for (const line of lines) {
+        let resolvedRole = line.system_role ?? null;
+        if (!resolvedRole && line.account_id) {
+          const accRow = ctx.db
+            .prepare('SELECT system_role FROM accounts WHERE id = ?')
+            .get(line.account_id) as { system_role: string | null } | undefined;
+          resolvedRole = accRow?.system_role ?? null;
+        }
+        if (resolvedRole === 'inventory_asset') {
+          const hasOverride =
+            actorRoleCode === 'owner' &&
+            input.allow_control_account_override === true &&
+            typeof input.override_reason === 'string' &&
+            input.override_reason.trim().length > 0;
+          if (!hasOverride) {
+            throw new Error(
+              'CONTROL_ACCOUNT_MANUAL_POST_FORBIDDEN: manual entries touching 1210 inventory_asset require owner authority, allow_control_account_override=true, and override_reason',
+            );
+          }
+        }
+        if (resolvedRole === 'supplier_payable' || resolvedRole === 'customer_receivable') {
+          if (!line.subledger_entity_id || !line.subledger_entity_type) {
+            throw new Error(
+              `CONTROL_ACCOUNT_SUBLEDGER_REQUIRED: manual entries touching ${resolvedRole} require subledger_entity_type and subledger_entity_id`,
+            );
+          }
+        }
+      }
     }
 
     const entryDate = input.entry_date ?? todayIsoDate();
@@ -645,8 +700,10 @@ export const accountingExpenseRecordAction = defineAction<ExpenseRecordInput, Ex
     }
 
     const shiftRow = ctx.db
-      .prepare('SELECT id, branch_id FROM shifts WHERE id = ?')
-      .get(input.shift_id) as { id: string; branch_id: string } | undefined;
+      .prepare('SELECT id, branch_id, cashier_user_id FROM shifts WHERE id = ?')
+      .get(input.shift_id) as
+      | { id: string; branch_id: string; cashier_user_id: string }
+      | undefined;
     if (!shiftRow || shiftRow.branch_id !== input.branch_id) {
       throw new Error(`SHIFT_NOT_FOUND_IN_BRANCH: '${input.shift_id}'`);
     }
@@ -671,6 +728,11 @@ export const accountingExpenseRecordAction = defineAction<ExpenseRecordInput, Ex
       if (!effectiveApproverId) {
         throw new Error(
           `DRAWER_EXPENSE_CAP_EXCEEDED: ${input.amount_piasters} exceeds drawer cap ${branchRow.drawer_expense_max_piasters}; manager/owner approved_by_user_id is required`,
+        );
+      }
+      if (effectiveApproverId === shiftRow.cashier_user_id) {
+        throw new Error(
+          `DRAWER_EXPENSE_APPROVAL_DENIED: SELF_APPROVAL_FORBIDDEN: shift cashier '${shiftRow.cashier_user_id}' cannot approve their own drawer expense`,
         );
       }
       const approver = ctx.db
@@ -1406,6 +1468,13 @@ export interface ReportBalancesOutput {
   is_balanced: boolean;
 }
 
+export interface ReportBalancesInput {
+  branch_id: string;
+  as_of_date?: string;
+  include_closing?: boolean;
+  exclude_closing?: boolean;
+}
+
 export const accountingReportsBalancesAction = defineAction<
   ReportBalancesInput,
   ReportBalancesOutput
@@ -1414,6 +1483,17 @@ export const accountingReportsBalancesAction = defineAction<
   module: 'accounting',
   permissionCode: 'accounting.reports.read',
   description: 'Generate branch trial balance across all chart accounts',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      branch_id: { type: 'string' },
+      as_of_date: { type: 'string' },
+      include_closing: { type: 'boolean' },
+      exclude_closing: { type: 'boolean' },
+    },
+    required: ['branch_id'],
+    additionalProperties: false,
+  },
   supportsIdempotency: false,
   supportsDryRun: false,
   isWrite: false,
@@ -1421,9 +1501,14 @@ export const accountingReportsBalancesAction = defineAction<
   validate(raw) {
     const obj = asRecord(raw, 'accounting.reports.balances');
     const asOfDate = optionalString(obj, 'as_of_date');
+    const hasInclude = 'include_closing' in obj && obj['include_closing'] !== undefined;
+    const includeClosing = hasInclude ? optionalBoolean(obj, 'include_closing') : true;
+    const excludeClosing = optionalBoolean(obj, 'exclude_closing');
     return {
       branch_id: requireString(obj, 'branch_id', 'accounting.reports.balances'),
       as_of_date: asOfDate ? parseIsoYearMonth(asOfDate).datePart : undefined,
+      include_closing: includeClosing && !excludeClosing,
+      exclude_closing: excludeClosing,
     };
   },
   getEntityId(input) {
@@ -1431,6 +1516,7 @@ export const accountingReportsBalancesAction = defineAction<
   },
   handler(ctx, input) {
     verifyAccountingChartIntegrity(ctx.db);
+    const includeClosingBit = input.include_closing === false || input.exclude_closing === true ? 0 : 1;
 
     const rows = ctx.db
       .prepare(
@@ -1447,10 +1533,16 @@ export const accountingReportsBalancesAction = defineAction<
            ON je.id = jl.journal_entry_id
           AND je.branch_id = ?
           AND (? IS NULL OR je.entry_date <= ?)
+          AND (? = 1 OR COALESCE(je.reference_type, '') <> 'period_close')
          GROUP BY a.id, a.code, a.name, a.account_type, a.system_role
          ORDER BY a.code ASC`,
       )
-      .all(input.branch_id, input.as_of_date ?? null, input.as_of_date ?? null) as Array<{
+      .all(
+        input.branch_id,
+        input.as_of_date ?? null,
+        input.as_of_date ?? null,
+        includeClosingBit,
+      ) as Array<{
       account_id: string;
       code: string;
       name: string;
@@ -1670,14 +1762,25 @@ export const accountingReportsVatAction = defineAction<ReportVatInput, ReportVat
   module: 'accounting',
   permissionCode: 'accounting.reports.read',
   description: 'Calculate monthly VAT output, VAT input, and net VAT payable from journal lines',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      branch_id: { type: 'string' },
+      year: { type: 'integer' },
+      month: { type: 'integer' },
+    },
+    required: ['branch_id'],
+    additionalProperties: false,
+  },
   supportsIdempotency: false,
   supportsDryRun: false,
   isWrite: false,
   entityType: 'accounting_period',
   validate(raw) {
     const obj = asRecord(raw, 'accounting.reports.vat');
-    const year = requireInt(obj, 'year', 'accounting.reports.vat');
-    const month = requireInt(obj, 'month', 'accounting.reports.vat');
+    const now = new Date();
+    const year = optionalInt(obj, 'year') ?? now.getUTCFullYear();
+    const month = optionalInt(obj, 'month') ?? now.getUTCMonth() + 1;
     if (year < 2020) {
       throw new Error('accounting.reports.vat.year must be >= 2020');
     }
@@ -1719,12 +1822,14 @@ export const accountingReportsVatAction = defineAction<ReportVatInput, ReportVat
          WHERE je.branch_id = ?
            AND COALESCE(je.reference_type, '') <> 'period_close'
            AND (
-             (ap.year = ? AND ap.month = ?)
-             OR substr(je.entry_date, 1, 7) = ?
+             CASE
+               WHEN length(COALESCE(je.entry_date, '')) >= 7 THEN substr(je.entry_date, 1, 7) = ?
+               ELSE (ap.year = ? AND ap.month = ?)
+             END
            )
          GROUP BY a.system_role`,
       )
-      .all(input.branch_id, input.year, input.month, ymPrefix) as Array<{
+      .all(input.branch_id, ymPrefix, input.year, input.month) as Array<{
       system_role: string | null;
       entry_cnt: number;
       sum_debit: number;
@@ -1739,11 +1844,13 @@ export const accountingReportsVatAction = defineAction<ReportVatInput, ReportVat
          WHERE je.branch_id = ?
            AND COALESCE(je.reference_type, '') <> 'period_close'
            AND (
-             (ap.year = ? AND ap.month = ?)
-             OR substr(je.entry_date, 1, 7) = ?
+             CASE
+               WHEN length(COALESCE(je.entry_date, '')) >= 7 THEN substr(je.entry_date, 1, 7) = ?
+               ELSE (ap.year = ? AND ap.month = ?)
+             END
            )`,
       )
-      .get(input.branch_id, input.year, input.month, ymPrefix) as { cnt: number } | undefined;
+      .get(input.branch_id, ymPrefix, input.year, input.month) as { cnt: number } | undefined;
 
     let vatOutputCredit = 0;
     let vatOutputDebit = 0;

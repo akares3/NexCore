@@ -30,6 +30,7 @@ export interface CreateBackupOptions {
   branchId: string;
   backupType: BackupType;
   outputDir?: string;
+  secondaryDir?: string | null;
   passphrase?: string;
   retentionCount?: number;
   now?: Date;
@@ -48,6 +49,9 @@ export interface BackupRecordResult {
   rowCountSnapshot: Record<string, number>;
   prunedIds: string[];
   createdAt: string;
+  secondaryCopyStatus?: 'skipped' | 'copied' | 'warning';
+  secondaryCopyPath?: string | null;
+  secondaryWarning?: string | null;
 }
 
 export interface VerifyBackupResult {
@@ -123,6 +127,19 @@ const DEFAULT_RETENTION_BY_TYPE: Record<BackupType, number> = {
   pre_migration: 10,
 };
 
+export function resolveBackupKeysDir(): string {
+  if (process.env['NEXCORE_KEYS_DIR']) {
+    return path.resolve(process.env['NEXCORE_KEYS_DIR']);
+  }
+  if (process.env['NEXCORE_HOME']) {
+    return path.join(path.resolve(process.env['NEXCORE_HOME']), 'keys');
+  }
+  if (process.env['NEXCORE_BACKUP_DIR']) {
+    return path.resolve(process.env['NEXCORE_BACKUP_DIR'], '..', 'keys');
+  }
+  return path.join(os.homedir(), '.nexcore', 'keys');
+}
+
 export function resolveBackupPassphrase(explicitPassphrase?: string): string {
   if (explicitPassphrase !== undefined) {
     if (explicitPassphrase.length === 0) {
@@ -134,17 +151,26 @@ export function resolveBackupPassphrase(explicitPassphrase?: string): string {
   if (fromEnv && fromEnv.length > 0) {
     return fromEnv;
   }
-  const keyBaseDir = process.env['NEXCORE_BACKUP_DIR'] ?? path.join(os.homedir(), '.nexcore', 'backups');
-  fs.mkdirSync(keyBaseDir, { recursive: true });
-  const keyFilePath = path.join(keyBaseDir, '.backup-master.key');
-  if (fs.existsSync(keyFilePath)) {
-    const existing = fs.readFileSync(keyFilePath, 'utf8').trim();
+  const keysDir = resolveBackupKeysDir();
+  const separatedKeyPath = path.join(keysDir, '.backup-master.key');
+  if (fs.existsSync(separatedKeyPath)) {
+    const existing = fs.readFileSync(separatedKeyPath, 'utf8').trim();
     if (existing.length >= 32) {
       return existing;
     }
   }
+  // Legacy fallback: read pre-Phase-12 key from backup dir if present without creating new keys there
+  const legacyDir = process.env['NEXCORE_BACKUP_DIR'] ?? path.join(os.homedir(), '.nexcore', 'backups');
+  const legacyKeyPath = path.join(legacyDir, '.backup-master.key');
+  if (fs.existsSync(legacyKeyPath)) {
+    const legacyExisting = fs.readFileSync(legacyKeyPath, 'utf8').trim();
+    if (legacyExisting.length >= 32) {
+      return legacyExisting;
+    }
+  }
+  fs.mkdirSync(keysDir, { recursive: true, mode: 0o700 });
   const generated = crypto.randomBytes(32).toString('hex');
-  fs.writeFileSync(keyFilePath, `${generated}\n`, { encoding: 'utf8', mode: 0o600 });
+  fs.writeFileSync(separatedKeyPath, `${generated}\n`, { encoding: 'utf8', mode: 0o600 });
   return generated;
 }
 
@@ -339,6 +365,32 @@ export function createEncryptedBackup(
       options.retentionCount,
     );
 
+    let secondaryCopyStatus: 'skipped' | 'copied' | 'warning' = 'skipped';
+    let secondaryCopyPath: string | null = null;
+    let secondaryWarning: string | null = null;
+
+    if (options.secondaryDir && options.secondaryDir.trim().length > 0) {
+      const resolvedSecondary = path.resolve(options.secondaryDir.trim());
+      try {
+        assertNotActiveDatabasePath(db, resolvedSecondary);
+        const parsedRoot = path.parse(resolvedSecondary).root;
+        if (parsedRoot && !fs.existsSync(parsedRoot)) {
+          secondaryCopyStatus = 'warning';
+          secondaryWarning = `Secondary backup drive/folder is unavailable: ${resolvedSecondary}`;
+        } else {
+          const branchSecondaryDir = path.join(resolvedSecondary, options.branchId);
+          fs.mkdirSync(branchSecondaryDir, { recursive: true });
+          const destFile = path.join(branchSecondaryDir, path.basename(filePath));
+          fs.copyFileSync(filePath, destFile);
+          secondaryCopyStatus = 'copied';
+          secondaryCopyPath = destFile;
+        }
+      } catch (copyErr: unknown) {
+        secondaryCopyStatus = 'warning';
+        secondaryWarning = copyErr instanceof Error ? copyErr.message : String(copyErr);
+      }
+    }
+
     return {
       id: backupId,
       branchId: options.branchId,
@@ -352,6 +404,9 @@ export function createEncryptedBackup(
       rowCountSnapshot,
       prunedIds,
       createdAt,
+      secondaryCopyStatus,
+      secondaryCopyPath,
+      secondaryWarning,
     };
   } finally {
     fs.rmSync(tempSnapshotDir, { recursive: true, force: true });

@@ -63,7 +63,7 @@ async function main(): Promise<void> {
     console.log(`LAN / Mobile  : http://${ip}:${running.port}`);
   }
   if (dataMode === 'demo') {
-    console.log('Demo PINs     : Cashier 1234 | Manager 9988 | Owner 0000 | Barista 4321');
+    console.log('Auth Mode     : Demo workspace ready — sign in from the UI PIN pad');
   } else {
     console.log('Auth Mode     : Fresh company active — sign in with your configured Owner PIN');
   }

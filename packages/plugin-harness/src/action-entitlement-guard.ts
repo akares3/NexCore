@@ -6,7 +6,10 @@ import {
   type ActionPluginGuardContext,
   type ActionVisibilityFilterFn,
 } from '@nexcore/core';
-import { OfflineEd25519LicenseProvider } from './offline-license.js';
+import {
+  OfflineEd25519LicenseProvider,
+  registerSharedLicenseProviderInstance,
+} from './offline-license.js';
 import { BUILTIN_NEXCORE_PLUGINS, NexCorePluginHarness } from './plugin-registry.js';
 import type { NexCorePluginManifest } from './types.js';
 
@@ -61,6 +64,7 @@ function buildActionPluginLookupIndex(
 
 const sharedEntitlementRegistry = new NexCorePluginHarness();
 let sharedActionLicenseProvider = new OfflineEd25519LicenseProvider();
+registerSharedLicenseProviderInstance(sharedActionLicenseProvider);
 
 export function getSharedActionLicenseProvider(): OfflineEd25519LicenseProvider {
   return sharedActionLicenseProvider;
@@ -68,6 +72,7 @@ export function getSharedActionLicenseProvider(): OfflineEd25519LicenseProvider 
 
 export function setSharedActionLicenseProvider(provider: OfflineEd25519LicenseProvider): void {
   sharedActionLicenseProvider = provider;
+  registerSharedLicenseProviderInstance(provider);
 }
 
 /**

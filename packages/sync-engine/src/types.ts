@@ -204,6 +204,8 @@ export interface SyncRunReport {
   duplicate_noops: number;
   failed: number;
   skipped_already_synced: number;
+  skipped_offline?: boolean;
+  mode?: 'offline_only' | 'supabase_http';
   errors: SyncRunErrorItem[];
 }
 

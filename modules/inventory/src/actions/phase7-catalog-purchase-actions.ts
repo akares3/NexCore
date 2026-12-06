@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { defineAction } from '@nexcore/core';
 import { rebuildItemCostProjection } from '../costing-engine.js';
+import { assertWarehouseBelongsToBranch } from '../stock-parity.js';
 import {
   assertInventoryPeriodOpen,
   postBalancedInventoryJournalEntry,
@@ -707,6 +708,7 @@ export const inventoryPurchaseRecordWithGlAction = defineAction<
         vat_input_receivable_piasters: output.vat_input_receivable_piasters,
         total_piasters: output.total_piasters,
         journal_entry_id: output.journal_entry_id,
+        schema_version: 1,
       },
     };
   },
@@ -725,14 +727,7 @@ export const inventoryPurchaseRecordWithGlAction = defineAction<
       );
     }
 
-    const whRow = ctx.db
-      .prepare('SELECT id, branch_id, is_active FROM warehouses WHERE id = ?')
-      .get(input.warehouse_id) as unknown as
-      | { id: string; branch_id: string; is_active: number }
-      | undefined;
-    if (!whRow || whRow.is_active !== 1) {
-      throw new Error(`WAREHOUSE_NOT_FOUND_OR_INACTIVE: '${input.warehouse_id}'`);
-    }
+    const branchId = assertWarehouseBelongsToBranch(ctx.db, input.warehouse_id, input.branch_id);
 
     const supplierRow = ctx.db
       .prepare('SELECT id, is_active FROM suppliers WHERE id = ?')
@@ -741,7 +736,6 @@ export const inventoryPurchaseRecordWithGlAction = defineAction<
       throw new Error(`SUPPLIER_NOT_FOUND_OR_INACTIVE: '${input.supplier_id}'`);
     }
 
-    const branchId = input.branch_id ?? whRow.branch_id;
     assertInventoryPeriodOpen(ctx.db, branchId, input.invoice_date);
     const invoiceId = input.id ?? `pinv_${crypto.randomUUID()}`;
     const createdBy = ctx.actorId ?? input.created_by ?? 'user_owner_default';
@@ -1010,6 +1004,7 @@ export const inventoryPurchaseSettleWithGlAction = defineAction<
         remaining_payable_piasters: output.remaining_payable_piasters,
         paid_from_account_role: output.paid_from_account_role,
         journal_entry_id: output.journal_entry_id,
+        schema_version: 1,
       },
     };
   },

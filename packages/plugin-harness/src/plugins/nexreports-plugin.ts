@@ -9,6 +9,7 @@ import {
   type DailyExportCellValue,
 } from '@nexcore/accounting';
 import { assertPathWithinAllowedRoots, defineAction, type ActionTransactionContext } from '@nexcore/core';
+import { computeStockVsGlParity } from '@nexcore/inventory';
 import {
   assertPluginsEnabledForReport,
   COMMON_FILTER_SPECS,
@@ -1346,7 +1347,7 @@ export const reportsGrossProfitAction = defineAction<GrossProfitInput, GrossProf
     const kpis: ReportKpiCard[] = [
       { key: 'revenue', label_ar: 'صافي المبيعات (بدون ضريبة)', label_en: 'Ex-VAT Net Sales', value: totalRevenue, format: 'currency_piasters' },
       { key: 'cogs', label_ar: 'تكلفة البضاعة المباعة', label_en: 'COGS', value: totalCogs, format: 'currency_piasters' },
-      { key: 'gross_profit', label_ar: 'مجمل الربح', label_en: 'Gross Profit', value: totalGrossProfit, format: 'currency_piasters', tone: totalGrossProfit >= 0 ? 'success' : 'danger' },
+      { key: 'gross_profit', label_ar: 'مجمل الربح (قبل المصاريف)', label_en: 'Gross Profit (Ex-VAT Net - COGS)', value: totalGrossProfit, format: 'currency_piasters', tone: totalGrossProfit >= 0 ? 'success' : 'danger' },
       { key: 'margin', label_ar: 'متوسط هامش الربح', label_en: 'Gross Margin %', value: overallMarginBps, format: 'bps_percent' },
     ];
 
@@ -1432,54 +1433,11 @@ export const reportsStockLedgerAction = defineAction<StockLedgerInput, StockLedg
     const branchFilter = scope.effectiveBranchId;
 
     // 1. Live Stock-vs-GL Parity check across entire filtered branch(es) against acc_1210 (inventory_asset)
-    const movValRow = ctx.db
-      .prepare(
-        `SELECT COALESCE(SUM(
-                  CASE WHEN sm.quantity_delta_base_units > 0 THEN sm.cost_piasters_total
-                       ELSE -sm.cost_piasters_total END
-                ), 0) AS ledger_val
-         FROM stock_movements sm
-         JOIN warehouses w ON w.id = sm.warehouse_id
-         WHERE (? = 'all' OR w.branch_id = ?)`,
-      )
-      .get(branchFilter, branchFilter) as { ledger_val: number } | undefined;
-
-    const projItemRows = ctx.db
-      .prepare(
-        `SELECT sm.item_id,
-                COALESCE(SUM(sm.quantity_delta_base_units), 0) AS qty,
-                i.avg_cost_milli_piasters
-         FROM stock_movements sm
-         JOIN warehouses w ON w.id = sm.warehouse_id
-         JOIN items i ON i.id = sm.item_id
-         WHERE (? = 'all' OR w.branch_id = ?)
-         GROUP BY sm.item_id`,
-      )
-      .all(branchFilter, branchFilter) as Array<{
-      item_id: string;
-      qty: number;
-      avg_cost_milli_piasters: number;
-    }>;
-
-    const projectedAvgValuation = projItemRows.reduce(
-      (sum, r) => sum + Math.round((Number(r.qty) * Number(r.avg_cost_milli_piasters)) / 1000),
-      0,
-    );
-
-    const glAssetRow = ctx.db
-      .prepare(
-        `SELECT COALESCE(SUM(jl.debit_piasters - jl.credit_piasters), 0) AS gl_val
-         FROM journal_lines jl
-         JOIN journal_entries je ON je.id = jl.journal_entry_id
-         JOIN accounts a ON a.id = jl.account_id
-         WHERE a.system_role = 'inventory_asset'
-           AND (? = 'all' OR je.branch_id = ?)`,
-      )
-      .get(branchFilter, branchFilter) as { gl_val: number } | undefined;
-
-    const stockLedgerValuation = Number(movValRow?.ledger_val ?? 0);
-    const glInventoryAsset = Number(glAssetRow?.gl_val ?? 0);
-    const variance = stockLedgerValuation - glInventoryAsset;
+    const stockParityRes = computeStockVsGlParity(ctx.db, { branchId: branchFilter });
+    const stockLedgerValuation = stockParityRes.stock_valuation_piasters;
+    const projectedAvgValuation = stockParityRes.projected_avg_valuation_piasters;
+    const glInventoryAsset = stockParityRes.gl_inventory_asset_piasters;
+    const variance = stockParityRes.variance_piasters;
 
     // 2. Chronological stock ledger rows with running qty per item+warehouse
     const movementRows = ctx.db
@@ -1655,7 +1613,10 @@ export interface PosRegisterOutput extends ReportExecutionResult {
   gross_sales_piasters: number;
   refunds_piasters: number;
   net_collected_piasters: number;
+  discount_total_piasters: number;
   vat_total_piasters: number;
+  gl_vat_collected_piasters: number;
+  order_vat_piasters: number;
   service_charge_piasters: number;
   payment_totals: Record<string, number>;
 }
@@ -1783,7 +1744,66 @@ export const reportsPosRegisterAction = defineAction<PosRegisterInput, PosRegist
       };
     });
 
+    const orderAggregateRow = ctx.db
+      .prepare(
+        `SELECT COALESCE(SUM(o.discount_piasters), 0) AS discount_total,
+                COALESCE(SUM(o.service_charge_piasters), 0) AS service_total,
+                COALESCE(SUM(o.tax_piasters), 0) AS order_vat_total
+         FROM orders o
+         WHERE substr(o.created_at, 1, 10) >= ?
+           AND substr(o.created_at, 1, 10) <= ?
+           AND (? = 'all' OR o.branch_id = ?)
+           AND (? IS NULL OR o.shift_id = ?)
+           AND (? IS NULL OR o.created_by = ?)
+           AND (? IS NULL OR o.order_type = ?)
+           AND (? IS NULL OR o.status = ?)
+           AND o.status NOT IN ('open', 'on_hold', 'split_parent', 'merged', 'voided_before_prep', 'voided_after_prep')`,
+      )
+      .get(
+        input.from_date,
+        input.to_date,
+        branchFilter,
+        branchFilter,
+        input.shift_id ?? null,
+        input.shift_id ?? null,
+        input.user_id ?? null,
+        input.user_id ?? null,
+        input.order_type ?? null,
+        input.order_type ?? null,
+        input.status ?? null,
+        input.status ?? null,
+      ) as
+      | { discount_total: number; service_total: number; order_vat_total: number }
+      | undefined;
+
+    const glVatRow = ctx.db
+      .prepare(
+        `SELECT COALESCE(SUM(jl.credit_piasters - jl.debit_piasters), 0) AS gl_vat_net
+         FROM journal_lines jl
+         JOIN journal_entries je ON je.id = jl.journal_entry_id
+         JOIN accounts a ON a.id = jl.account_id
+         WHERE a.system_role = 'vat_output_payable'
+           AND je.entry_date >= ?
+           AND je.entry_date <= ?
+           AND (? = 'all' OR je.branch_id = ?)
+           AND je.reference_type != 'period_close'`,
+      )
+      .get(input.from_date, input.to_date, branchFilter, branchFilter) as
+      | { gl_vat_net: number }
+      | undefined;
+
     const netCollected = grossSales - refunds;
+    const discountTotal = Number(orderAggregateRow?.discount_total ?? 0);
+    const serviceChargeTotal =
+      !input.payment_method && !input.shift_id && !input.user_id && !input.order_type && !input.status
+        ? Number(orderAggregateRow?.service_total ?? serviceTotal)
+        : serviceTotal;
+    const orderVatTotal = Number(orderAggregateRow?.order_vat_total ?? vatTotal);
+    const glVatCollected = Number(glVatRow?.gl_vat_net ?? 0);
+    const effectiveVatTotal =
+      !input.payment_method && !input.shift_id && !input.user_id && !input.order_type && !input.status
+        ? glVatCollected
+        : vatTotal;
 
     const columns: ReportColumnDescriptor[] = [
       { key: 'entry_date', label_ar: 'التاريخ', label_en: 'Date', format: 'date' },
@@ -1800,7 +1820,8 @@ export const reportsPosRegisterAction = defineAction<PosRegisterInput, PosRegist
       { key: 'gross', label_ar: 'إجمالي التحصيل', label_en: 'Gross Collected', value: grossSales, format: 'currency_piasters' },
       { key: 'refunds', label_ar: 'المرتجعات', label_en: 'Refunds', value: refunds, format: 'currency_piasters', tone: refunds > 0 ? 'warning' : 'neutral' },
       { key: 'net', label_ar: 'صافي التحصيل', label_en: 'Net Collected', value: netCollected, format: 'currency_piasters', tone: 'success' },
-      { key: 'vat', label_ar: 'ضريبة الفواتير', label_en: 'Order VAT', value: vatTotal, format: 'currency_piasters' },
+      { key: 'vat', label_ar: 'ضريبة المخرجات (2020)', label_en: 'GL Output VAT (2020)', value: effectiveVatTotal, format: 'currency_piasters' },
+      { key: 'discount', label_ar: 'الخصومات', label_en: 'Discounts', value: discountTotal, format: 'currency_piasters', tone: discountTotal > 0 ? 'warning' : 'neutral' },
     ];
 
     return {
@@ -1824,8 +1845,11 @@ export const reportsPosRegisterAction = defineAction<PosRegisterInput, PosRegist
       gross_sales_piasters: grossSales,
       refunds_piasters: refunds,
       net_collected_piasters: netCollected,
-      vat_total_piasters: vatTotal,
-      service_charge_piasters: serviceTotal,
+      discount_total_piasters: discountTotal,
+      vat_total_piasters: effectiveVatTotal,
+      gl_vat_collected_piasters: glVatCollected,
+      order_vat_piasters: orderVatTotal,
+      service_charge_piasters: serviceChargeTotal,
       payment_totals: paymentTotals,
     };
   },

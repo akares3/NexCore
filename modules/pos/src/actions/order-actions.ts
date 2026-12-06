@@ -7,7 +7,7 @@ import {
   verifyAccountingChartIntegrity,
   type OrderChannelType,
 } from '@nexcore/accounting';
-import { defineAction } from '@nexcore/core';
+import { defineAction, readBranchShiftControls } from '@nexcore/core';
 import {
   calculateRecipeCostAndRequirements,
   deductOrderRecipeStock,
@@ -44,6 +44,7 @@ interface OrderRow {
   order_number: string;
   order_type: OrderChannelType;
   status: string;
+  customer_id: string | null;
   table_id: string | null;
   courier_user_id: string | null;
   delivery_status: string | null;
@@ -64,7 +65,7 @@ function getOrderOrThrow(db: DatabaseSync, orderId: string): OrderRow {
   const row = db
     .prepare(
       `SELECT id, branch_id, device_id, shift_id, closed_in_shift_id, tax_policy_id,
-              order_number, order_type, status, table_id, courier_user_id, delivery_status,
+              order_number, order_type, status, customer_id, table_id, courier_user_id, delivery_status,
               delivery_fee_piasters, subtotal_piasters, discount_piasters,
               service_charge_piasters, tax_piasters, total_piasters, rounding_piasters,
               tip_piasters, paid_piasters, amount_due_piasters, calculated_food_cost_piasters
@@ -75,7 +76,134 @@ function getOrderOrThrow(db: DatabaseSync, orderId: string): OrderRow {
   if (!row) {
     throw new Error(`ORDER_NOT_FOUND: '${orderId}'`);
   }
-  return row;
+    return row;
+}
+
+function fireKdsPrepStations(
+  db: DatabaseSync,
+  params: {
+    order: OrderRow;
+    roundNumber: number;
+    tableCode: string | null;
+    lines: Array<{
+      id: string;
+      name: string;
+      quantity: number;
+      prep_station: 'bar' | 'kitchen' | 'none';
+    }>;
+    actorId: string;
+    idempotencyKey: string;
+    nowIso: string;
+    sourcePrintJobId?: string | null;
+    reason?: string;
+    supersededTicketIds?: string[];
+  },
+): { ticketIds: string[]; printJobId: string | null; firedCount: number } {
+  const byStation = new Map<
+    'bar' | 'kitchen',
+    Array<{ order_item_id: string; name: string; quantity: number }>
+  >();
+
+  let firedCount = 0;
+  for (const line of params.lines) {
+    if (line.prep_station !== 'bar' && line.prep_station !== 'kitchen') {
+      continue;
+    }
+    firedCount += 1;
+    const bucket = byStation.get(line.prep_station) ?? [];
+    bucket.push({ order_item_id: line.id, name: line.name, quantity: line.quantity });
+    byStation.set(line.prep_station, bucket);
+
+    db.prepare('UPDATE order_items SET sent_to_prep = 1, round_number = ? WHERE id = ?').run(
+      params.roundNumber,
+      line.id,
+    );
+  }
+
+  const ticketIds: string[] = [];
+  const stationsSummary: Array<{
+    station: 'bar' | 'kitchen';
+    ticket_id: string;
+    items: Array<{ order_item_id: string; name: string; quantity: number }>;
+  }> = [];
+  const allItems: Array<{
+    order_item_id: string;
+    name: string;
+    quantity: number;
+    station: 'bar' | 'kitchen';
+  }> = [];
+
+  for (const [station, itemsForStation] of byStation.entries()) {
+    const ticketId = newId('ktk');
+    db.prepare(
+      `INSERT INTO kds_tickets (
+        id, order_id, order_number, round_number, order_type, table_code,
+        station, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?)`,
+    ).run(
+      ticketId,
+      params.order.id,
+      params.order.order_number,
+      params.roundNumber,
+      params.order.order_type,
+      params.tableCode,
+      station,
+      params.nowIso,
+    );
+
+    for (const item of itemsForStation) {
+      db.prepare(
+        `INSERT INTO kds_ticket_items (
+          id, ticket_id, order_item_id, station, status, fired_at
+        ) VALUES (?, ?, ?, ?, 'queued', ?)`,
+      ).run(newId('kti'), ticketId, item.order_item_id, station, params.nowIso);
+      allItems.push({
+        order_item_id: item.order_item_id,
+        name: item.name,
+        quantity: item.quantity,
+        station,
+      });
+    }
+
+    ticketIds.push(ticketId);
+    stationsSummary.push({ station, ticket_id: ticketId, items: itemsForStation });
+  }
+
+  if (ticketIds.length === 0) {
+    return { ticketIds, printJobId: null, firedCount };
+  }
+
+  const printJobId = newId('prt');
+  db.prepare(
+    `INSERT INTO print_jobs (
+      id, order_id, ticket_id, round_number, printer_name, document_type,
+      payload_json, status, source_print_job_id, idempotency_key, created_by, created_at
+    ) VALUES (?, ?, ?, ?, 'prep_printer_1', 'prep_ticket', ?, 'queued', ?, ?, ?, ?)`,
+  ).run(
+    printJobId,
+    params.order.id,
+    ticketIds[0] ?? null,
+    params.roundNumber,
+    JSON.stringify({
+      order_id: params.order.id,
+      order_number: params.order.order_number,
+      table_code: params.tableCode,
+      round_number: params.roundNumber,
+      station: stationsSummary[0]?.station ?? 'kitchen',
+      ticket_id: ticketIds[0] ?? null,
+      ticket_ids: ticketIds,
+      items: allItems,
+      stations: stationsSummary,
+      ...(params.reason ? { reason: params.reason } : {}),
+      ...(params.supersededTicketIds ? { superseded_ticket_ids: params.supersededTicketIds } : {}),
+    }),
+    params.sourcePrintJobId ?? null,
+    params.idempotencyKey,
+    params.actorId,
+    params.nowIso,
+  );
+
+  return { ticketIds, printJobId, firedCount };
 }
 
 function nextOrderRoundNumber(db: DatabaseSync, orderId: string): number {
@@ -374,7 +502,12 @@ export const posOrderAddItemsAction = defineAction<OrderAddItemsInput, OrderAddI
   },
   handler(ctx, input) {
     const order = getOrderOrThrow(ctx.db, input.order_id);
+    const hasPendingReview = Boolean(
+      ctx.db.prepare('SELECT key FROM settings WHERE key = ?').get(`order_payment_review:${order.id}`),
+    );
     if (
+      hasPendingReview ||
+      order.status === 'partially_paid' ||
       order.status === 'split_parent' ||
       order.status === 'merged' ||
       order.status === 'completed' ||
@@ -466,36 +599,45 @@ export const posOrderAddItemsAction = defineAction<OrderAddItemsInput, OrderAddI
       const unitPrice = catalogUnitPrice;
       const lineTotal = (unitPrice + modifiersUnitTotal) * lineInput.quantity;
 
+      if (itemRow.item_type === 'raw_ingredient' && itemRow.sale_price_piasters <= 0) {
+        throw new Error(
+          `RAW_INGREDIENT_NOT_SELLABLE: item '${itemRow.id}' (${itemRow.name}) has no sale price`,
+        );
+      }
+
       let lineFoodCostMilli = itemRow.avg_cost_milli_piasters * lineInput.quantity;
       if (itemRow.item_type === 'recipe_item') {
         const hasRecipe = ctx.db
           .prepare('SELECT id FROM recipes WHERE parent_item_id = ? LIMIT 1')
           .get(itemRow.id);
-        if (hasRecipe) {
-          const fallbackRow = ctx.db
-            .prepare(
-              `SELECT variant_key
-               FROM recipes
-               WHERE parent_item_id = ?
-               ORDER BY CASE WHEN variant_key IN ('BASE', 'default') THEN 0 ELSE 1 END, rowid ASC
-               LIMIT 1`,
-            )
-            .get(itemRow.id) as { variant_key: string } | undefined;
-          const variantKey =
-            ctx.db
-              .prepare('SELECT id FROM recipes WHERE parent_item_id = ? AND variant_key = ? LIMIT 1')
-              .get(itemRow.id, variantNameKey) !== undefined
-              ? variantNameKey
-              : (fallbackRow?.variant_key ?? 'BASE');
-          const recipeCalc = calculateRecipeCostAndRequirements(
-            ctx.db,
-            itemRow.id,
-            lineInput.quantity,
-            variantKey,
-            lineInput.modifier_ids ?? [],
+        if (!hasRecipe) {
+          throw new Error(
+            `RECIPE_MISSING: recipe_item '${itemRow.id}' (${itemRow.name}) has no configured recipe`,
           );
-          lineFoodCostMilli = Math.round(recipeCalc.totalExactCostMilliPiasters);
         }
+        const fallbackRow = ctx.db
+          .prepare(
+            `SELECT variant_key
+             FROM recipes
+             WHERE parent_item_id = ?
+             ORDER BY CASE WHEN variant_key IN ('BASE', 'default') THEN 0 ELSE 1 END, rowid ASC
+             LIMIT 1`,
+          )
+          .get(itemRow.id) as { variant_key: string } | undefined;
+        const variantKey =
+          ctx.db
+            .prepare('SELECT id FROM recipes WHERE parent_item_id = ? AND variant_key = ? LIMIT 1')
+            .get(itemRow.id, variantNameKey) !== undefined
+            ? variantNameKey
+            : (fallbackRow?.variant_key ?? 'BASE');
+        const recipeCalc = calculateRecipeCostAndRequirements(
+          ctx.db,
+          itemRow.id,
+          lineInput.quantity,
+          variantKey,
+          lineInput.modifier_ids ?? [],
+        );
+        lineFoodCostMilli = Math.round(recipeCalc.totalExactCostMilliPiasters);
       }
 
       const orderItemId = newId('oi');
@@ -566,7 +708,7 @@ export interface OrderFireItemsOutput {
   round_number: number;
   fired_item_count: number;
   ticket_ids: string[];
-  print_job_id: string;
+  print_job_id: string | null;
 }
 
 export const posOrderFireItemsAction = defineAction<OrderFireItemsInput, OrderFireItemsOutput>({
@@ -624,12 +766,17 @@ export const posOrderFireItemsAction = defineAction<OrderFireItemsInput, OrderFi
       tableCode = tRow?.table_code ?? null;
     }
 
-    const byStation = new Map<'bar' | 'kitchen', Array<{ order_item_id: string; name: string }>>();
+    const fetchedLines: Array<{
+      id: string;
+      name: string;
+      quantity: number;
+      prep_station: 'bar' | 'kitchen' | 'none';
+    }> = [];
 
     for (const orderItemId of input.order_item_ids) {
       const line = ctx.db
         .prepare(
-          `SELECT oi.id, oi.order_id, oi.voided_at, i.name, i.prep_station
+          `SELECT oi.id, oi.order_id, oi.voided_at, oi.quantity, i.name, i.prep_station
            FROM order_items oi
            JOIN items i ON i.id = oi.item_id
            WHERE oi.id = ? AND oi.order_id = ?`,
@@ -639,6 +786,7 @@ export const posOrderFireItemsAction = defineAction<OrderFireItemsInput, OrderFi
             id: string;
             order_id: string;
             voided_at: string | null;
+            quantity: number;
             name: string;
             prep_station: 'bar' | 'kitchen' | 'none';
           }
@@ -648,76 +796,31 @@ export const posOrderFireItemsAction = defineAction<OrderFireItemsInput, OrderFi
         throw new Error(`FIRE_ITEM_INVALID_OR_VOIDED: '${orderItemId}'`);
       }
 
-      const station: 'bar' | 'kitchen' = line.prep_station === 'bar' ? 'bar' : 'kitchen';
-      const bucket = byStation.get(station) ?? [];
-      bucket.push({ order_item_id: line.id, name: line.name });
-      byStation.set(station, bucket);
-
-      ctx.db
-        .prepare('UPDATE order_items SET sent_to_prep = 1, round_number = ? WHERE id = ?')
-        .run(roundNumber, line.id);
+      fetchedLines.push({
+        id: line.id,
+        name: line.name,
+        quantity: line.quantity,
+        prep_station: line.prep_station,
+      });
     }
 
-    const ticketIds: string[] = [];
-    for (const [station, itemsForStation] of byStation.entries()) {
-      const ticketId = newId('ktk');
-      ctx.db
-        .prepare(
-          `INSERT INTO kds_tickets (
-            id, order_id, order_number, round_number, order_type, table_code,
-            station, status, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?)`,
-        )
-        .run(
-          ticketId,
-          order.id,
-          order.order_number,
-          roundNumber,
-          order.order_type,
-          tableCode,
-          station,
-          nowIso,
-        );
-
-      for (const item of itemsForStation) {
-        ctx.db
-          .prepare(
-            `INSERT INTO kds_ticket_items (
-              id, ticket_id, order_item_id, station, status, fired_at
-            ) VALUES (?, ?, ?, ?, 'queued', ?)`,
-          )
-          .run(newId('kti'), ticketId, item.order_item_id, station, nowIso);
-      }
-
-      ticketIds.push(ticketId);
-    }
-
-    const printJobId = newId('prt');
-    ctx.db
-      .prepare(
-        `INSERT INTO print_jobs (
-          id, order_id, ticket_id, round_number, printer_name, document_type,
-          payload_json, status, idempotency_key, created_by, created_at
-        ) VALUES (?, ?, ?, ?, 'prep_printer_1', 'prep_ticket', ?, 'queued', ?, ?, ?)`,
-      )
-      .run(
-        printJobId,
-        order.id,
-        ticketIds[0] ?? null,
-        roundNumber,
-        JSON.stringify({ order_id: order.id, round_number: roundNumber, ticket_ids: ticketIds }),
-        ctx.dryRun ? `dry_prt_${ctx.idempotencyKey}` : `prt_${ctx.idempotencyKey}`,
-        ctx.actorId ?? 'user_owner_default',
-        nowIso,
-      );
+    const fired = fireKdsPrepStations(ctx.db, {
+      order,
+      roundNumber,
+      tableCode,
+      lines: fetchedLines,
+      actorId: ctx.actorId ?? 'user_owner_default',
+      idempotencyKey: ctx.dryRun ? `dry_prt_${ctx.idempotencyKey}` : `prt_${ctx.idempotencyKey}`,
+      nowIso,
+    });
 
     return {
       order_id: order.id,
       shift_id: order.shift_id,
       round_number: roundNumber,
-      fired_item_count: input.order_item_ids.length,
-      ticket_ids: ticketIds,
-      print_job_id: printJobId,
+      fired_item_count: fired.firedCount,
+      ticket_ids: fired.ticketIds,
+      print_job_id: fired.printJobId,
     };
   },
 });
@@ -822,80 +925,32 @@ export const posOrderRefirePrepAction = defineAction<OrderRefirePrepInput, Order
 
     const itemsToRefire = ctx.db
       .prepare(
-        `SELECT oi.id, i.prep_station
+        `SELECT oi.id, oi.quantity, i.name, i.prep_station
          FROM order_items oi
          JOIN items i ON i.id = oi.item_id
          WHERE oi.order_id = ? AND oi.voided_at IS NULL AND oi.sent_to_prep = 1`,
       )
-      .all(order.id) as Array<{ id: string; prep_station: 'bar' | 'kitchen' | 'none' }>;
+      .all(order.id) as Array<{
+      id: string;
+      quantity: number;
+      name: string;
+      prep_station: 'bar' | 'kitchen' | 'none';
+    }>;
 
-    const byStation = new Map<'bar' | 'kitchen', string[]>();
-    for (const item of itemsToRefire) {
-      const station: 'bar' | 'kitchen' = item.prep_station === 'bar' ? 'bar' : 'kitchen';
-      const arr = byStation.get(station) ?? [];
-      arr.push(item.id);
-      byStation.set(station, arr);
-    }
-
-    const newTicketIds: string[] = [];
-    for (const [station, itemIds] of byStation.entries()) {
-      const newTicketId = newId('ktk');
-      ctx.db
-        .prepare(
-          `INSERT INTO kds_tickets (
-            id, order_id, order_number, round_number, order_type, table_code,
-            station, status, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?)`,
-        )
-        .run(
-          newTicketId,
-          order.id,
-          order.order_number,
-          roundNumber,
-          order.order_type,
-          existingTickets[0]?.table_code ?? null,
-          station,
-          nowIso,
-        );
-
-      for (const orderItemId of itemIds) {
-        ctx.db
-          .prepare(
-            `INSERT INTO kds_ticket_items (
-              id, ticket_id, order_item_id, station, status, fired_at
-            ) VALUES (?, ?, ?, ?, 'queued', ?)`,
-          )
-          .run(newId('kti'), newTicketId, orderItemId, station, nowIso);
-      }
-
-      newTicketIds.push(newTicketId);
-    }
-
-    const printJobId = newId('prt');
-    ctx.db
-      .prepare(
-        `INSERT INTO print_jobs (
-          id, order_id, ticket_id, round_number, printer_name, document_type,
-          payload_json, status, source_print_job_id, idempotency_key, created_by, created_at
-        ) VALUES (?, ?, ?, ?, 'prep_printer_1', 'prep_ticket', ?, 'queued', ?, ?, ?, ?)`,
-      )
-      .run(
-        printJobId,
-        order.id,
-        newTicketIds[0] ?? null,
-        roundNumber,
-        JSON.stringify({
-          order_id: order.id,
-          round_number: roundNumber,
-          reason: input.reason,
-          superseded_ticket_ids: supersededIds,
-          new_ticket_ids: newTicketIds,
-        }),
-        prevPrint?.id ?? null,
-        ctx.dryRun ? `dry_prt_${ctx.idempotencyKey}` : `prt_${ctx.idempotencyKey}`,
-        input.manager_user_id,
-        nowIso,
-      );
+    const fired = fireKdsPrepStations(ctx.db, {
+      order,
+      roundNumber,
+      tableCode: existingTickets[0]?.table_code ?? null,
+      lines: itemsToRefire,
+      actorId: input.manager_user_id,
+      idempotencyKey: ctx.dryRun ? `dry_prt_${ctx.idempotencyKey}` : `prt_${ctx.idempotencyKey}`,
+      nowIso,
+      sourcePrintJobId: prevPrint?.id ?? null,
+      reason: input.reason,
+      supersededTicketIds: supersededIds,
+    });
+    const newTicketIds = fired.ticketIds;
+    const printJobId = fired.printJobId ?? newId('prt');
 
     return {
       order_id: order.id,
@@ -1803,6 +1858,7 @@ export interface OrderPaymentAllocationInput {
   change_piasters?: number;
   reference_number?: string;
   aggregator_name?: string;
+  pending_confirmation?: boolean;
 }
 
 export interface OrderPayAndCompleteInput {
@@ -1816,7 +1872,7 @@ export interface OrderPayAndCompleteInput {
 export interface OrderPayAndCompleteOutput {
   order_id: string;
   shift_id: string;
-  status: 'partially_paid' | 'out_with_courier' | 'completed';
+  status: 'on_hold' | 'partially_paid' | 'out_with_courier' | 'completed';
   payment_ids: string[];
   total_piasters: number;
   rounding_piasters: number;
@@ -1824,6 +1880,8 @@ export interface OrderPayAndCompleteOutput {
   paid_piasters: number;
   journal_entry_id: string | null;
   cogs_journal_entry_id: string | null;
+  payment_review_status?: 'payment_pending_review';
+  recognition_mode?: 'pending_review' | 'initial_sale' | 'receivable_settlement';
 }
 
 function deductReadyItemInventory(
@@ -1970,6 +2028,7 @@ export const posOrderPayAndCompleteAction = defineAction<
         change_piasters: optionalInt(rec, 'change_piasters'),
         reference_number: optionalString(rec, 'reference_number'),
         aggregator_name: optionalString(rec, 'aggregator_name'),
+        pending_confirmation: optionalBoolBit(rec, 'pending_confirmation', 0) === 1,
       };
     });
 
@@ -1990,7 +2049,7 @@ export const posOrderPayAndCompleteAction = defineAction<
     return input.order_id;
   },
   buildOutboxEvent(_input, output) {
-    if (output.status === 'partially_paid') {
+    if (output.recognition_mode !== 'initial_sale') {
       return null;
     }
     return {
@@ -2059,9 +2118,144 @@ export const posOrderPayAndCompleteAction = defineAction<
       );
     }
 
+    const isSubsequentPartialSettlement = order.status === 'partially_paid';
+    const hasPendingConfirmation = input.payments.some((p) => p.pending_confirmation === true);
     const nowIso = new Date().toISOString();
     const actorId = ctx.actorId ?? 'user_owner_default';
     const paymentIds: string[] = [];
+
+    if (!hasPendingConfirmation && !isSubsequentPartialSettlement && order.order_type === 'dine_in') {
+      const unfiredPrepLines = ctx.db
+        .prepare(
+          `SELECT oi.id, i.name, oi.quantity, i.prep_station
+           FROM order_items oi
+           JOIN items i ON i.id = oi.item_id
+           WHERE oi.order_id = ?
+             AND oi.voided_at IS NULL
+             AND oi.sent_to_prep = 0
+             AND i.prep_station IN ('bar', 'kitchen')`,
+        )
+        .all(order.id) as Array<{
+        id: string;
+        name: string;
+        quantity: number;
+        prep_station: 'bar' | 'kitchen';
+      }>;
+      if (unfiredPrepLines.length > 0) {
+        const controls = readBranchShiftControls(ctx.db, order.branch_id);
+        if (!controls.kds_auto_fire_on_pay) {
+          throw new Error(
+            `DINE_IN_UNFIRED_ITEMS_BLOCKED: dine_in order '${order.id}' has ${unfiredPrepLines.length} unfired kitchen/bar items`,
+          );
+        }
+        let tableCode: string | null = null;
+        if (order.table_id) {
+          const tRow = ctx.db
+            .prepare('SELECT table_code FROM dining_tables WHERE id = ?')
+            .get(order.table_id) as { table_code: string } | undefined;
+          tableCode = tRow?.table_code ?? null;
+        }
+        const roundNumber = nextOrderRoundNumber(ctx.db, order.id);
+        fireKdsPrepStations(ctx.db, {
+          order,
+          roundNumber,
+          tableCode,
+          lines: unfiredPrepLines,
+          actorId,
+          idempotencyKey: ctx.dryRun
+            ? `dry_autofire_${ctx.idempotencyKey}`
+            : `autofire_${ctx.idempotencyKey}`,
+          nowIso,
+        });
+      }
+    }
+
+    if (hasPendingConfirmation) {
+      let tipPending = tipPiasters;
+      for (let i = 0; i < input.payments.length; i += 1) {
+        const p = input.payments[i];
+        if (!p) continue;
+        let tipSlice = 0;
+        if (tipPending > 0 && i === input.payments.length - 1) {
+          tipSlice = Math.min(tipPending, p.amount_piasters);
+          tipPending -= tipSlice;
+        }
+        const saleSlice = p.amount_piasters - tipSlice;
+        if (saleSlice > 0) {
+          const payId = newId('pay');
+          ctx.db
+            .prepare(
+              `INSERT INTO order_payments (
+                id, order_id, shift_id, original_shift_id, payment_method, payment_kind,
+                aggregator_name, amount_piasters, cash_tendered_piasters, change_piasters,
+                reference_number, cod_collected_at, settlement_status,
+                idempotency_key, created_at
+              ) VALUES (?, ?, ?, ?, ?, 'sale', ?, ?, ?, ?, ?, NULL, 'pending', ?, ?)`,
+            )
+            .run(
+              payId,
+              order.id,
+              order.shift_id,
+              order.shift_id,
+              p.payment_method,
+              p.aggregator_name ?? null,
+              saleSlice,
+              p.cash_tendered_piasters ?? null,
+              p.change_piasters ?? 0,
+              p.reference_number ?? null,
+              ctx.dryRun
+                ? `dry_payrev_${ctx.idempotencyKey}:${i}`
+                : `${ctx.idempotencyKey}:rev:${i}`,
+              nowIso,
+            );
+          paymentIds.push(payId);
+        }
+      }
+
+      ctx.db
+        .prepare("UPDATE orders SET status = 'on_hold', rounding_piasters = ? WHERE id = ?")
+        .run(roundingDelta, order.id);
+
+      ctx.db
+        .prepare(
+          `INSERT INTO settings (key, branch_id, value_json, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(key, branch_id) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+        )
+        .run(
+          `order_payment_review:${order.id}`,
+          order.branch_id,
+          JSON.stringify({
+            order_id: order.id,
+            status: 'payment_pending_review',
+            payment_ids: paymentIds,
+            created_at: nowIso,
+          }),
+          nowIso,
+        );
+
+      return {
+        order_id: order.id,
+        shift_id: order.shift_id,
+        status: 'on_hold',
+        payment_ids: paymentIds,
+        total_piasters: order.total_piasters + roundingDelta,
+        rounding_piasters: roundingDelta,
+        tip_piasters: tipPiasters,
+        paid_piasters: order.paid_piasters,
+        journal_entry_id: null,
+        cogs_journal_entry_id: null,
+        payment_review_status: 'payment_pending_review',
+        recognition_mode: 'pending_review',
+      };
+    }
+
+    ctx.db.prepare('DELETE FROM settings WHERE key = ?').run(`order_payment_review:${order.id}`);
+    ctx.db
+      .prepare(
+        "DELETE FROM order_payments WHERE order_id = ? AND settlement_status = 'pending' AND payment_method != 'cod'",
+      )
+      .run(order.id);
 
     // Allocate tip_piasters off the last payment row cleanly if tips exist
     let tipRemaining = tipPiasters;
@@ -2202,24 +2396,11 @@ export const posOrderPayAndCompleteAction = defineAction<
     let saleJournalEntryId: string | null = null;
     let cogsJournalEntryId: string | null = null;
 
-    if (finalStatus !== 'partially_paid') {
-      if (order.paid_piasters > 0) {
-        salePaymentsByRole.clear();
-        const allOrderPayments = ctx.db
-          .prepare(
-            `SELECT payment_method, amount_piasters
-             FROM order_payments
-             WHERE order_id = ? AND payment_kind IN ('sale', 'tip')`,
-          )
-          .all(order.id) as Array<{ payment_method: PaymentMethod; amount_piasters: number }>;
-        for (const op of allOrderPayments) {
-          const role = paymentMethodToAccountRole(op.payment_method);
-          salePaymentsByRole.set(role, (salePaymentsByRole.get(role) ?? 0) + op.amount_piasters);
-        }
-      }
-
+    if (!isSubsequentPartialSettlement) {
       const jeLines: Array<{
         system_role: string;
+        subledger_entity_type?: 'customer' | null;
+        subledger_entity_id?: string | null;
         debit_piasters: number;
         credit_piasters: number;
         memo: string;
@@ -2234,6 +2415,17 @@ export const posOrderPayAndCompleteAction = defineAction<
             memo: `Order ${order.order_number} (${role})`,
           });
         }
+      }
+
+      if (newAmountDue > 0) {
+        jeLines.push({
+          system_role: 'customer_receivable',
+          subledger_entity_type: order.customer_id ? 'customer' : null,
+          subledger_entity_id: order.customer_id,
+          debit_piasters: newAmountDue,
+          credit_piasters: 0,
+          memo: `Order ${order.order_number} customer receivable`,
+        });
       }
 
       if (order.discount_piasters > 0) {
@@ -2319,7 +2511,7 @@ export const posOrderPayAndCompleteAction = defineAction<
       // Deduct recipe/ready stock and post COGS journal entry
       const activeLines = ctx.db
         .prepare(
-          `SELECT oi.id, oi.item_id, oi.variant_id, oi.quantity, i.item_type
+          `SELECT oi.id, oi.item_id, oi.variant_id, oi.quantity, i.item_type, i.name
            FROM order_items oi
            JOIN items i ON i.id = oi.item_id
            WHERE oi.order_id = ? AND oi.voided_at IS NULL`,
@@ -2330,6 +2522,7 @@ export const posOrderPayAndCompleteAction = defineAction<
         variant_id: string | null;
         quantity: number;
         item_type: string;
+        name: string;
       }>;
 
       const warehouseId = getDefaultPrepWarehouseId(ctx.db, order.branch_id);
@@ -2348,50 +2541,53 @@ export const posOrderPayAndCompleteAction = defineAction<
           const hasRecipe = ctx.db
             .prepare('SELECT id FROM recipes WHERE parent_item_id = ? LIMIT 1')
             .get(line.item_id);
-          if (hasRecipe) {
-            const fallbackRow = ctx.db
-              .prepare(
-                `SELECT variant_key
-                 FROM recipes
-                 WHERE parent_item_id = ?
-                 ORDER BY CASE WHEN variant_key IN ('BASE', 'default') THEN 0 ELSE 1 END, rowid ASC
-                 LIMIT 1`,
-              )
-              .get(line.item_id) as { variant_key: string } | undefined;
-            let variantKey = fallbackRow?.variant_key ?? 'BASE';
-            if (line.variant_id) {
-              const vRow = ctx.db
-                .prepare('SELECT name FROM item_variants WHERE id = ?')
-                .get(line.variant_id) as { name: string } | undefined;
-              if (
-                vRow &&
-                ctx.db
-                  .prepare(
-                    'SELECT id FROM recipes WHERE parent_item_id = ? AND variant_key = ? LIMIT 1',
-                  )
-                  .get(line.item_id, vRow.name)
-              ) {
-                variantKey = vRow.name;
-              }
-            }
-            const dedRes = deductOrderRecipeStock(ctx.db, {
-              warehouseId,
-              branchId: order.branch_id,
-              parentItemId: line.item_id,
-              variantKey,
-              orderQty: line.quantity,
-              modifierIds,
-              referenceType: 'pos_order',
-              referenceId: order.id,
-              actorType: ctx.actorType,
-              createdBy: actorId,
-              idempotencyKeyPrefix: ctx.dryRun
-                ? `dry_ded_${ctx.idempotencyKey}:${li}`
-                : `ded_${ctx.idempotencyKey}:${li}`,
-            });
-            totalBookedCogs += dedRes.totalBookedCostPiasters;
+          if (!hasRecipe) {
+            throw new Error(
+              `RECIPE_MISSING: recipe_item '${line.item_id}' (${line.name}) has no configured recipe`,
+            );
           }
-        } else if (line.item_type === 'ready_item') {
+          const fallbackRow = ctx.db
+            .prepare(
+              `SELECT variant_key
+               FROM recipes
+               WHERE parent_item_id = ?
+               ORDER BY CASE WHEN variant_key IN ('BASE', 'default') THEN 0 ELSE 1 END, rowid ASC
+               LIMIT 1`,
+            )
+            .get(line.item_id) as { variant_key: string } | undefined;
+          let variantKey = fallbackRow?.variant_key ?? 'BASE';
+          if (line.variant_id) {
+            const vRow = ctx.db
+              .prepare('SELECT name FROM item_variants WHERE id = ?')
+              .get(line.variant_id) as { name: string } | undefined;
+            if (
+              vRow &&
+              ctx.db
+                .prepare(
+                  'SELECT id FROM recipes WHERE parent_item_id = ? AND variant_key = ? LIMIT 1',
+                )
+                .get(line.item_id, vRow.name)
+            ) {
+              variantKey = vRow.name;
+            }
+          }
+          const dedRes = deductOrderRecipeStock(ctx.db, {
+            warehouseId,
+            branchId: order.branch_id,
+            parentItemId: line.item_id,
+            variantKey,
+            orderQty: line.quantity,
+            modifierIds,
+            referenceType: 'pos_order',
+            referenceId: order.id,
+            actorType: ctx.actorType,
+            createdBy: actorId,
+            idempotencyKeyPrefix: ctx.dryRun
+              ? `dry_ded_${ctx.idempotencyKey}:${li}`
+              : `ded_${ctx.idempotencyKey}:${li}`,
+          });
+          totalBookedCogs += dedRes.totalBookedCostPiasters;
+        } else if (line.item_type === 'ready_item' || line.item_type === 'raw_ingredient') {
           totalBookedCogs += deductReadyItemInventory(ctx.db, {
             warehouseId,
             branchId: order.branch_id,
@@ -2434,8 +2630,64 @@ export const posOrderPayAndCompleteAction = defineAction<
         });
         cogsJournalEntryId = cogsJe.journal_entry_id;
       }
+    } else {
+      const settlementLines: Array<{
+        system_role: string;
+        subledger_entity_type?: 'customer' | null;
+        subledger_entity_id?: string | null;
+        debit_piasters: number;
+        credit_piasters: number;
+        memo: string;
+      }> = [];
 
-      // Queue customer receipt print job if not already queued for this order
+      for (const [role, amount] of salePaymentsByRole.entries()) {
+        if (amount > 0) {
+          settlementLines.push({
+            system_role: role,
+            debit_piasters: amount,
+            credit_piasters: 0,
+            memo: `Order ${order.order_number} receivable settlement (${role})`,
+          });
+        }
+      }
+      if (totalAppliedToOrder > 0) {
+        settlementLines.push({
+          system_role: 'customer_receivable',
+          subledger_entity_type: order.customer_id ? 'customer' : null,
+          subledger_entity_id: order.customer_id,
+          debit_piasters: 0,
+          credit_piasters: totalAppliedToOrder,
+          memo: `Settle customer receivable (${order.order_number})`,
+        });
+      }
+      if (tipPiasters > 0) {
+        settlementLines.push({
+          system_role: 'tips_payable',
+          debit_piasters: 0,
+          credit_piasters: tipPiasters,
+          memo: 'Staff tips payable (settlement)',
+        });
+      }
+
+      if (settlementLines.length > 0) {
+        const settleJe = postBalancedJournalEntry(ctx.db, {
+          branchId: order.branch_id,
+          entryDate: todayIsoDate(),
+          description: `POS receivable settlement ${order.order_number}`,
+          referenceType: 'pos_receivable_settlement',
+          referenceId: order.id,
+          idempotencyKey: ctx.dryRun
+            ? `dry_jesettle_${ctx.idempotencyKey}`
+            : `jesettle_${ctx.idempotencyKey}`,
+          createdBy: actorId,
+          lines: settlementLines,
+        });
+        saleJournalEntryId = settleJe.journal_entry_id;
+      }
+    }
+
+    if (finalStatus !== 'partially_paid') {
+      // Queue customer receipt print job when order completes
       const receiptPrintRound =
         Number(
           (
@@ -2482,6 +2734,7 @@ export const posOrderPayAndCompleteAction = defineAction<
       paid_piasters: newPaidPiasters,
       journal_entry_id: saleJournalEntryId,
       cogs_journal_entry_id: cogsJournalEntryId,
+      recognition_mode: isSubsequentPartialSettlement ? 'receivable_settlement' : 'initial_sale',
     };
   },
 });
@@ -2546,6 +2799,20 @@ export const posOrderVoidItemAction = defineAction<OrderVoidItemInput, OrderVoid
   },
   handler(ctx, input) {
     const order = getOrderOrThrow(ctx.db, input.order_id);
+    const hasPendingReview = Boolean(
+      ctx.db.prepare('SELECT key FROM settings WHERE key = ?').get(`order_payment_review:${order.id}`),
+    );
+    if (
+      hasPendingReview ||
+      order.status === 'partially_paid' ||
+      order.status === 'split_parent' ||
+      order.status === 'merged' ||
+      order.status === 'completed' ||
+      order.status === 'refunded' ||
+      order.status.startsWith('voided')
+    ) {
+      throw new Error(`ORDER_NOT_EDITABLE: '${order.id}' has status '${order.status}'`);
+    }
     const item = ctx.db
       .prepare(
         `SELECT id, line_total_piasters, voided_at

@@ -29,7 +29,7 @@ function collectDefinedActionNames() {
     path.join(ROOT_DIR, 'packages', 'plugin-harness', 'src'),
     path.join(ROOT_DIR, 'modules'),
   ];
-  const names = new Set(['nexpilot.proposal.propose']);
+  const names = new Set();
   const actionRegex = /defineAction[\s\S]{0,400}?name:\s*['"]([a-zA-Z0-9_.-]+)['"]/g;
 
   for (const root of roots) {
