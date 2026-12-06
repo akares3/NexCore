@@ -401,7 +401,7 @@ export class NexPilotChatOrchestrator {
         new OpenAiCompatibleProviderAdapter({ nexcoreHome: options?.nexcoreHome }),
     };
     this.recorder = options?.recorder;
-    this.defaultTimeoutMs = options?.defaultTimeoutMs ?? 45_000;
+    this.defaultTimeoutMs = options?.defaultTimeoutMs ?? 180_000;
     this.queue = new NexPilotPriorityQueue(
       options?.maxConcurrency ?? 5,
       options?.maxQueueSize ?? 5,

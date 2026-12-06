@@ -1579,7 +1579,7 @@ export async function streamPilotChatTurnApi(params: {
 }
 
 export async function lockScreenApi(): Promise<void> {
-  await apiPost<{ ok: boolean }>('/api/auth/lock', {});
+  await apiPost<{ ok: boolean }>('/api/auth/lock', {}, { notifyUnauthorized: false });
 }
 
 export async function changeOwnPinApi(params: {

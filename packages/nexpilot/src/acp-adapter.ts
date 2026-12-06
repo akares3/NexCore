@@ -61,6 +61,7 @@ export interface AcpCliProviderAdapterOptions {
   probeModelsFn?: AcpModelProbeFn;
   enableModelProbe?: boolean;
   defaultTimeoutMs?: number;
+  postOutputIdleMs?: number;
   models?: readonly NexPilotModelDescriptor[];
 }
 
@@ -117,6 +118,8 @@ const TEMP_CACHE_DIR_RE = /^(_MEI|agy-?acp)/i;
 const OPENCODE_MODELS_CACHE_TTL_MS = 60_000;
 const OPENCODE_DEFAULT_MODEL_ALIASES = new Set(['opencode/default', 'default']);
 const VALID_OPENCODE_MODEL_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._:@-]+$/;
+export const DEFAULT_ACP_IDLE_TIMEOUT_MS = 180_000;
+export const DEFAULT_OPENCODE_POST_OUTPUT_IDLE_MS = 12_000;
 
 /**
  * Strips ANSI terminal escape codes (CSI color/cursor sequences, OSC hyperlinks/titles,
@@ -273,6 +276,7 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
   private readonly probeModelsFn: AcpModelProbeFn;
   private readonly enableModelProbe: boolean;
   private readonly defaultTimeoutMs: number;
+  private readonly postOutputIdleMs: number | null;
   private readonly customModels?: readonly NexPilotModelDescriptor[];
   private cachedProbedModels: { expiresAt: number; models: NexPilotModelDescriptor[] } | null = null;
 
@@ -311,7 +315,15 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
     this.enableModelProbe =
       resolvedOptions.enableModelProbe ??
       (resolvedOptions.probeModelsFn !== undefined || !isTestEnv);
-    this.defaultTimeoutMs = resolvedOptions.defaultTimeoutMs ?? 30_000;
+    this.defaultTimeoutMs = resolvedOptions.defaultTimeoutMs ?? DEFAULT_ACP_IDLE_TIMEOUT_MS;
+    this.postOutputIdleMs =
+      resolvedOptions.postOutputIdleMs !== undefined
+        ? resolvedOptions.postOutputIdleMs > 0
+          ? resolvedOptions.postOutputIdleMs
+          : null
+        : this.id === 'opencode'
+          ? DEFAULT_OPENCODE_POST_OUTPUT_IDLE_MS
+          : null;
     this.customModels = resolvedOptions.models;
   }
 
@@ -440,16 +452,22 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
       ? `${request.systemPrompt.trim()}\n\n${request.prompt}`
       : request.prompt;
     const timeoutMs = Math.max(100, request.timeoutMs ?? this.defaultTimeoutMs);
+    const effectivePostOutputIdleMs =
+      this.postOutputIdleMs !== null ? Math.min(this.postOutputIdleMs, timeoutMs) : null;
 
     return await new Promise<NexPilotTurnResult>((resolvePromise) => {
       let settled = false;
       let timedOut = false;
+      let idleSettledAfterOutput = false;
       let aborted = false;
       let spawnErrorMessage: string | undefined;
       let stdoutText = '';
       let stderrText = '';
       let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+      let postOutputTimer: ReturnType<typeof setTimeout> | null = null;
+      let stdoutEndTimer: ReturnType<typeof setTimeout> | null = null;
       let forceKillTimer: ReturnType<typeof setTimeout> | null = null;
+      let finalizeFallbackTimer: ReturnType<typeof setTimeout> | null = null;
       let child: AcpSpawnProcess;
 
       try {
@@ -475,39 +493,94 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
           clearTimeout(timeoutTimer);
           timeoutTimer = null;
         }
+        if (postOutputTimer) {
+          clearTimeout(postOutputTimer);
+          postOutputTimer = null;
+        }
+        if (stdoutEndTimer) {
+          clearTimeout(stdoutEndTimer);
+          stdoutEndTimer = null;
+        }
         if (forceKillTimer) {
           clearTimeout(forceKillTimer);
           forceKillTimer = null;
+        }
+        if (finalizeFallbackTimer) {
+          clearTimeout(finalizeFallbackTimer);
+          finalizeFallbackTimer = null;
         }
         if (request.signal) {
           request.signal.removeEventListener('abort', onAbort);
         }
       };
 
-      const terminateChild = (): void => {
-        if (settled || child.killed) {
+      const terminateChild = (fallbackExitCode: number): void => {
+        if (settled) {
           return;
         }
-        try {
-          child.kill('SIGTERM');
-        } catch {
-          // Child may already be closed
-        }
-        forceKillTimer = setTimeout(() => {
+        if (!child.killed) {
           try {
-            if (!settled && !child.killed) {
-              child.kill('SIGKILL');
-            }
+            child.kill('SIGTERM');
           } catch {
-            // Child already closed
+            // Child may already be closed
           }
-        }, 1000);
-        forceKillTimer.unref?.();
+          forceKillTimer = setTimeout(() => {
+            try {
+              if (!settled && !child.killed) {
+                child.kill('SIGKILL');
+              }
+            } catch {
+              // Child already closed
+            }
+          }, 1000);
+          forceKillTimer.unref?.();
+        }
+        // On Windows, orphaned grandchild handles can delay Node's 'close' event indefinitely
+        if (finalizeFallbackTimer) {
+          clearTimeout(finalizeFallbackTimer);
+        }
+        finalizeFallbackTimer = setTimeout(() => {
+          finalize(fallbackExitCode);
+        }, 1500);
+        finalizeFallbackTimer.unref?.();
+      };
+
+      const armIdleTimeout = (): void => {
+        if (timeoutTimer) {
+          clearTimeout(timeoutTimer);
+        }
+        timeoutTimer = setTimeout(() => {
+          timedOut = true;
+          const hasValidOut = (() => {
+            const cleaned = stripAnsiEscapeCodes(stdoutText).trim();
+            return cleaned.length > 0 && !looksLikeCliHelpBanner(cleaned);
+          })();
+          terminateChild(hasValidOut ? 0 : 1);
+        }, timeoutMs);
+        timeoutTimer.unref?.();
+      };
+
+      const armPostOutputIdleTimer = (): void => {
+        if (effectivePostOutputIdleMs === null) {
+          return;
+        }
+        if (postOutputTimer) {
+          clearTimeout(postOutputTimer);
+        }
+        const cleanedNow = stripAnsiEscapeCodes(stdoutText).trim();
+        if (!cleanedNow || looksLikeCliHelpBanner(cleanedNow)) {
+          return;
+        }
+        postOutputTimer = setTimeout(() => {
+          idleSettledAfterOutput = true;
+          terminateChild(0);
+        }, effectivePostOutputIdleMs);
+        postOutputTimer.unref?.();
       };
 
       const onAbort = (): void => {
         aborted = true;
-        terminateChild();
+        terminateChild(1);
       };
 
       const finalize = (code: number | null): void => {
@@ -520,24 +593,42 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
         let error: string | undefined;
         let trimmedOutput = stripAnsiEscapeCodes(stdoutText).trim();
         const cleanedStderr = stripAnsiEscapeCodes(stderrText).trim();
+        const hasRealOutput = trimmedOutput.length > 0 && !looksLikeCliHelpBanner(trimmedOutput);
+
         if (ok && looksLikeCliHelpBanner(trimmedOutput)) {
           ok = false;
           trimmedOutput = '';
           error = `PROVIDER_CLI_PROTOCOL_ERROR: ${this.id} printed a CLI help banner instead of model output`;
+        } else if (
+          (idleSettledAfterOutput || timedOut) &&
+          hasRealOutput &&
+          !aborted &&
+          !spawnErrorMessage
+        ) {
+          // Preserve complete or partial model output instead of erasing it when CLI lingers/times out
+          ok = true;
+          error = undefined;
         } else if (!ok) {
           if (timedOut) {
             error = `TIMEOUT: ${this.id} exceeded ${timeoutMs}ms`;
+            trimmedOutput = '';
           } else if (aborted) {
             error = `ABORTED: ${this.id} turn cancelled`;
+            if (!hasRealOutput) {
+              trimmedOutput = '';
+            }
           } else if (spawnErrorMessage) {
             error = stripAnsiEscapeCodes(spawnErrorMessage).trim();
+            if (!hasRealOutput) {
+              trimmedOutput = '';
+            }
           } else {
             error =
               cleanedStderr ||
               trimmedOutput ||
               `CLI execution failed with exit code ${code ?? 1}`;
+            trimmedOutput = '';
           }
-          trimmedOutput = '';
         }
         resolvePromise({
           ok,
@@ -552,11 +643,7 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
         request.signal.addEventListener('abort', onAbort, { once: true });
       }
 
-      timeoutTimer = setTimeout(() => {
-        timedOut = true;
-        terminateChild();
-      }, timeoutMs);
-      timeoutTimer.unref?.();
+      armIdleTimeout();
 
       child.stdout?.on('data', (chunk: Buffer | string) => {
         const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
@@ -564,9 +651,24 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
           return;
         }
         stdoutText += text;
+        armIdleTimeout();
+        armPostOutputIdleTimer();
         const cleanChunk = stripAnsiEscapeCodes(text);
         if (cleanChunk) {
           request.onDelta?.(cleanChunk);
+        }
+      });
+
+      child.stdout?.on('end', () => {
+        const cleanedNow = stripAnsiEscapeCodes(stdoutText).trim();
+        if (cleanedNow && !looksLikeCliHelpBanner(cleanedNow) && !settled && !stdoutEndTimer) {
+          stdoutEndTimer = setTimeout(() => {
+            if (!settled) {
+              idleSettledAfterOutput = true;
+              terminateChild(0);
+            }
+          }, 500);
+          stdoutEndTimer.unref?.();
         }
       });
 
@@ -576,6 +678,7 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
         }
         const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
         stderrText += text.slice(0, MAX_STDERR_BYTES - stderrText.length);
+        armIdleTimeout();
       });
 
       child.on('error', (err) => {

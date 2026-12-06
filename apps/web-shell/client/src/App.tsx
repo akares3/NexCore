@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   PILOT_TAB_LABELS_AR,
   PILOT_TAB_LABELS_EN,
@@ -38,6 +38,7 @@ import { useI18n } from './lib/i18n';
 import {
   getEnabledNavRoutes,
   isRouteEnabledForBootstrap,
+  reduceAuthLockEvent,
 } from './lib/uxHelpers';
 import type {
   AuthUser,
@@ -170,13 +171,19 @@ export function App(): JSX.Element {
 
   // Shared-screen Auto-Lock overlay (preserves active POS state underneath)
   const [screenLocked, setScreenLocked] = useState<boolean>(false);
+  const screenLockedRef = useRef<boolean>(false);
+
+  const updateScreenLocked = useCallback((next: boolean): void => {
+    screenLockedRef.current = next;
+    setScreenLocked(next);
+  }, []);
 
   const handleLockScreen = useCallback((): void => {
-    setScreenLocked(true);
+    updateScreenLocked(true);
     void lockScreenApi().catch(() => {
       // UI remains locked locally even if session lock call returned early
     });
-  }, []);
+  }, [updateScreenLocked]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !user || !bootstrap || screenLocked) return;
@@ -348,6 +355,7 @@ export function App(): JSX.Element {
         fetchCurrentSessionUser(),
       ]);
       if (currentUser) {
+        updateScreenLocked(false);
         setUser(currentUser);
         const currentPath =
           typeof window !== 'undefined' ? window.location.pathname : '/';
@@ -358,16 +366,25 @@ export function App(): JSX.Element {
         }
         await refreshBootstrap(currentUser.branch_id ?? info?.active_branch_id ?? 'branch_br1');
       } else {
+        updateScreenLocked(false);
         setUser(null);
         setBootstrap(null);
       }
     } finally {
       setLoadingInit(false);
     }
-  }, [navigate, refreshBootstrap, refreshLoginInfo]);
+  }, [navigate, refreshBootstrap, refreshLoginInfo, updateScreenLocked]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
+      const transition = reduceAuthLockEvent(
+        { authenticated: true, screenLocked: screenLockedRef.current },
+        'unauthorized_401',
+      );
+      if (transition.ignoreUnauthorized) {
+        return;
+      }
+      updateScreenLocked(transition.next.screenLocked);
       setUser(null);
       setBootstrap(null);
       void refreshLoginInfo();
@@ -376,7 +393,7 @@ export function App(): JSX.Element {
     return () => {
       setUnauthorizedHandler(null);
     };
-  }, [initializeSession, refreshLoginInfo]);
+  }, [initializeSession, refreshLoginInfo, updateScreenLocked]);
 
   const handleBranchChange = (branchId: string): void => {
     setActiveBranchId(branchId);
@@ -384,6 +401,7 @@ export function App(): JSX.Element {
   };
 
   const handleLogout = async (): Promise<void> => {
+    updateScreenLocked(false);
     try {
       await logoutSession();
     } catch {
@@ -396,6 +414,7 @@ export function App(): JSX.Element {
   };
 
   const handleResetComplete = (_nextBootstrap: BootstrapData | null, message: string): void => {
+    updateScreenLocked(false);
     setUser(null);
     setBootstrap(null);
     navigate('launcher', { replace: true });
@@ -620,6 +639,7 @@ export function App(): JSX.Element {
         <LoginScreen
           loginInfo={loginInfo}
           onLoginSuccess={(loggedInUser) => {
+            updateScreenLocked(false);
             setUser(loggedInUser);
             const currentPath =
               typeof window !== 'undefined' ? window.location.pathname : '/';
@@ -799,11 +819,11 @@ export function App(): JSX.Element {
         branchId={activeBranchId}
         onUnlocked={(unlockedUser) => {
           setUser(unlockedUser);
-          setScreenLocked(false);
+          updateScreenLocked(false);
           void refreshBootstrap(unlockedUser.branch_id ?? activeBranchId);
         }}
         onLogout={() => {
-          setScreenLocked(false);
+          updateScreenLocked(false);
           void handleLogout();
         }}
       />

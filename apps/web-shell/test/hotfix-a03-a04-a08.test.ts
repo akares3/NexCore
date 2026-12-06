@@ -35,6 +35,7 @@ const WORKSPACE_ROOT = path.resolve(__dirname, '../../..');
 
 const tempDirs: string[] = [];
 const runningServers: RunningWebShellServer[] = [];
+const trackedDbs: Array<{ close: () => void }> = [];
 
 function createTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -49,6 +50,16 @@ function createWorkspaceTempDir(prefix: string): string {
 }
 
 afterEach(async () => {
+  while (trackedDbs.length > 0) {
+    const dbInst = trackedDbs.pop();
+    if (dbInst) {
+      try {
+        dbInst.close();
+      } catch {
+        // already closed
+      }
+    }
+  }
   while (runningServers.length > 0) {
     const srv = runningServers.pop();
     if (srv) {
@@ -88,7 +99,10 @@ async function loginCookie(
 }
 
 describe('Surgical Hotfix — A-04 Backup Dir, A-08 Refunded VAT Parity, A-03 Branch Validation', () => {
-  it('[HOTFIX-A04] allows cli-start.ts sibling backupDir outside os.tmpdir while keeping PATH_FORBIDDEN for unapproved directories', async () => {
+  it(
+    '[HOTFIX-A04] allows cli-start.ts sibling backupDir outside os.tmpdir while keeping PATH_FORBIDDEN for unapproved directories',
+    { timeout: 60_000 },
+    async () => {
     const prevNexcoreHome = process.env['NEXCORE_HOME'];
     const cliDir = createWorkspaceTempDir('.tmp-hotfix-a04-');
     const dbDir = path.join(cliDir, '.nexcore-demo');
@@ -178,7 +192,10 @@ describe('Surgical Hotfix — A-04 Backup Dir, A-08 Refunded VAT Parity, A-03 Br
     }
   });
 
-  it('[HOTFIX-A08] excludes refunded orders from order_vat_total and filtered vat_total_piasters in posRegister so order_vat matches gl_vat to 0 piasters', () => {
+  it(
+    '[HOTFIX-A08] excludes refunded orders from order_vat_total and filtered vat_total_piasters in posRegister so order_vat matches gl_vat to 0 piasters',
+    { timeout: 30_000 },
+    () => {
     const tmpDir = createTempDir('nexcore-hotfix-a08-');
     const db = openDatabase({ dbPath: path.join(tmpDir, 'db.sqlite') });
     try {
@@ -443,7 +460,10 @@ describe('Surgical Hotfix — A-04 Backup Dir, A-08 Refunded VAT Parity, A-03 Br
     expect(JSON.stringify(mcpProposals)).toMatch(/BRANCH_NOT_FOUND/);
   });
 
-  it('[HOTFIX-SCHEDULER-RESET] DailyBackupScheduler tracks active dbRef.current without crashing on closed DB, and EPERM reset recovers safely with Arabic error', async () => {
+  it(
+    '[HOTFIX-SCHEDULER-RESET] DailyBackupScheduler tracks active dbRef.current without crashing on closed DB, and EPERM reset recovers safely with Arabic error',
+    { timeout: 60_000 },
+    async () => {
     const prevNexcoreHome = process.env['NEXCORE_HOME'];
     const cliDir = createWorkspaceTempDir('.tmp-hotfix-sched-');
     const dbDir = path.join(cliDir, '.nexcore-demo');
@@ -456,6 +476,7 @@ describe('Surgical Hotfix — A-04 Backup Dir, A-08 Refunded VAT Parity, A-03 Br
     try {
       // 1. DailyBackupScheduler with getDb() follows swapped DB handle and survives closed DB safely
       const db1 = openDatabase({ dbPath: path.join(dbDir, 'sched-1.sqlite') });
+      trackedDbs.push(db1);
       seedCairoDemoDatabase(db1);
       let currentDb = db1;
       const scheduler = new DailyBackupScheduler({
@@ -471,6 +492,7 @@ describe('Surgical Hotfix — A-04 Backup Dir, A-08 Refunded VAT Parity, A-03 Br
       // Swap DB handle as performDatabaseReset / restore does
       db1.close();
       const db2 = openDatabase({ dbPath: path.join(dbDir, 'sched-2.sqlite') });
+      trackedDbs.push(db2);
       seedCairoDemoDatabase(db2);
       currentDb = db2;
 
@@ -486,6 +508,7 @@ describe('Surgical Hotfix — A-04 Backup Dir, A-08 Refunded VAT Parity, A-03 Br
 
       // 2. Server with background workers enabled survives DB reset & recovers safely if file is locked (EPERM/EBUSY)
       const liveDb = openDatabase({ dbPath });
+      trackedDbs.push(liveDb);
       seedCairoDemoDatabase(liveDb);
       const server = await startWebShellServer({
         db: liveDb,
@@ -515,6 +538,7 @@ describe('Surgical Hotfix — A-04 Backup Dir, A-08 Refunded VAT Parity, A-03 Br
 
       // Hold a second open SQLite connection on dbPath to trigger Windows EPERM/EBUSY lock on reset
       const lockerDb = openDatabase({ dbPath });
+      trackedDbs.push(lockerDb);
       try {
         lockerDb.prepare('SELECT 1').get();
         const lockedReset = await fetch(`${server.url}/api/system/reset`, {

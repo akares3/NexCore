@@ -358,3 +358,54 @@ export function getEnabledNavRoutes(
   ];
   return allRoutes.filter((r) => isRouteEnabledForBootstrap(bootstrap, r));
 }
+
+export interface AuthLockState {
+  authenticated: boolean;
+  screenLocked: boolean;
+}
+
+export type AuthLockEvent =
+  | 'lock_screen'
+  | 'unauthorized_401'
+  | 'unlock_success'
+  | 'logout'
+  | 'login_success'
+  | 'reset_complete';
+
+/**
+ * Pure state machine preventing double-lock (LoginScreen + AutoLockModal):
+ * - Background 401 responses while Auto-Lock is active are ignored so the active screen stays preserved behind the lock overlay.
+ * - Logout, LoginScreen sign-in, Unlock, Reset, and non-locked 401 all clear `screenLocked = false`.
+ */
+export function reduceAuthLockEvent(
+  state: AuthLockState,
+  event: AuthLockEvent,
+): { next: AuthLockState; ignoreUnauthorized: boolean } {
+  switch (event) {
+    case 'lock_screen':
+      return {
+        next: { authenticated: state.authenticated, screenLocked: state.authenticated },
+        ignoreUnauthorized: false,
+      };
+    case 'unauthorized_401':
+      if (state.screenLocked) {
+        return { next: state, ignoreUnauthorized: true };
+      }
+      return {
+        next: { authenticated: false, screenLocked: false },
+        ignoreUnauthorized: false,
+      };
+    case 'unlock_success':
+    case 'login_success':
+      return {
+        next: { authenticated: true, screenLocked: false },
+        ignoreUnauthorized: false,
+      };
+    case 'logout':
+    case 'reset_complete':
+      return {
+        next: { authenticated: false, screenLocked: false },
+        ignoreUnauthorized: false,
+      };
+  }
+}

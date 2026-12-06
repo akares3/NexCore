@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { PluginVertical } from '@nexcore/plugin-harness';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
+import { PilotMarkdown } from '../components/PilotMarkdown';
 import { Badge, Button, Card, Modal, PageHeader } from '../components/UiPrimitives';
 import {
   apiPost,
@@ -78,6 +79,8 @@ interface ChatUiMessage {
   createdAt: string;
   engine?: string;
   model?: string;
+  errorMessage?: string;
+  retryPrompt?: string;
   proposal?: ProposalRecord;
   proposalRef?: {
     proposal_id: string;
@@ -263,9 +266,23 @@ export function PilotPage(props: {
   const [loadingModels, setLoadingModels] = useState<boolean>(false);
   const [promptInput, setPromptInput] = useState<string>('');
   const [streaming, setStreaming] = useState<boolean>(false);
+  const [streamingElapsedSec, setStreamingElapsedSec] = useState<number>(0);
   const [offlineBannerReason, setOfflineBannerReason] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!streaming) {
+      setStreamingElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setStreamingElapsedSec(0);
+    const id = window.setInterval(() => {
+      setStreamingElapsedSec(Math.max(1, Math.floor((Date.now() - startedAt) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [streaming]);
 
   // Quick Prompts state
   const [quickPrompts, setQuickPrompts] = useState<PilotQuickPrompt[]>([]);
@@ -500,6 +517,9 @@ export function PilotPage(props: {
     setStreaming(true);
 
     let resolvedSessionId = activeSessionId ?? undefined;
+    let receivedAnyDelta = false;
+    let receivedError = false;
+    let receivedProposal = false;
 
     try {
       await streamPilotChatTurnApi({
@@ -516,12 +536,15 @@ export function PilotPage(props: {
             setActiveSessionId(ev.session_id);
           }
           if (ev.type === 'delta' && ev.text) {
+            receivedAnyDelta = true;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantMsgId ? { ...m, content: `${m.content}${ev.text}` } : m,
               ),
             );
+            chatBottomRef.current?.scrollIntoView({ behavior: 'auto' });
           } else if (ev.type === 'proposal' && ev.proposal) {
+            receivedProposal = true;
             const prop = ev.proposal;
             setMessages((prev) =>
               prev.map((m) =>
@@ -530,23 +553,49 @@ export function PilotPage(props: {
             );
             void props.onRefresh();
           } else if (ev.type === 'error') {
+            receivedError = true;
             if (ev.offline_engine) {
               setOfflineBannerReason(ev.error ?? 'ENGINE_OFFLINE');
             }
-            if (ev.text) {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === assistantMsgId
-                    ? { ...m, content: m.content ? `${m.content}\n${ev.text}` : ev.text ?? '' }
-                    : m,
-                ),
-              );
-            } else if (ev.error) {
-              props.notify('error', translateError(ev.error, lang));
+            const readableErr = ev.text
+              ? ev.text
+              : ev.error
+                ? translateError(ev.error, lang)
+                : tx('تعذّر إكمال الرد من المحرك.', 'Failed to complete response.');
+            if (!ev.text && ev.error) {
+              props.notify('error', readableErr);
             }
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      content: ev.text && !m.content ? ev.text : m.content,
+                      errorMessage: readableErr,
+                      retryPrompt: content,
+                    }
+                  : m,
+              ),
+            );
           } else if (ev.type === 'done') {
             if (ev.offline_engine) {
               setOfflineBannerReason(ev.error ?? 'ENGINE_OFFLINE');
+            }
+            if (!receivedAnyDelta && !receivedError && !receivedProposal) {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantMsgId && !m.content && !m.errorMessage
+                    ? {
+                        ...m,
+                        errorMessage: tx(
+                          'لم يرجع المحرك أي نص. يمكنك إعادة المحاولة أو تجربة محرك آخر.',
+                          'The engine returned no text. Retry or switch engines.',
+                        ),
+                        retryPrompt: content,
+                      }
+                    : m,
+                ),
+              );
             }
             void listPilotChatSessionsApi(branchId, activeDeviceId).then((list) => {
               setSessions(list);
@@ -560,8 +609,24 @@ export function PilotPage(props: {
         props.notify('error', msg);
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === assistantMsgId && !m.content
-              ? { ...m, content: tx('تعذّر إكمال الرد. يمكنك مراجعة إعدادات المحرك.', 'Could not complete response. Check engine settings.') }
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  errorMessage: msg || tx('تعذّر إكمال الرد.', 'Could not complete response.'),
+                  retryPrompt: content,
+                }
+              : m,
+          ),
+        );
+      } else {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId && !m.content && !m.errorMessage
+              ? {
+                  ...m,
+                  errorMessage: tx('تم إيقاف الرد.', 'Response stopped.'),
+                  retryPrompt: content,
+                }
               : m,
           ),
         );
@@ -875,8 +940,8 @@ export function PilotPage(props: {
       {tab === 'copilot' ? (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           {/* Branch-Isolated Saved Sessions Sidebar */}
-          <Card className="flex flex-col gap-3 p-3.5 lg:col-span-4 xl:col-span-3">
-            <div className="flex items-center justify-between gap-2">
+          <Card className="flex flex-col gap-3 p-3.5 lg:col-span-4 lg:h-[calc(100vh-220px)] lg:min-h-[460px] lg:overflow-hidden xl:col-span-3">
+            <div className="flex shrink-0 items-center justify-between gap-2">
               <span className="text-xs font-bold text-[var(--ink-primary)]">
                 {tx('المحادثات المحفوظة', 'Saved Chats')}
               </span>
@@ -891,7 +956,7 @@ export function PilotPage(props: {
               </Button>
             </div>
 
-            <div className="max-h-[420px] space-y-1.5 overflow-y-auto">
+            <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto">
               {loadingSessions ? (
                 <div className="py-6 text-center text-xs text-[var(--ink-muted)]">
                   {t('loading')}
@@ -940,9 +1005,12 @@ export function PilotPage(props: {
           </Card>
 
           {/* Main Streaming Chat Column */}
-          <Card className="flex min-h-[540px] flex-col justify-between p-4 lg:col-span-8 xl:col-span-9">
+          <Card
+            data-testid="pilot-chat-card"
+            className="flex h-[calc(100vh-220px)] min-h-[460px] flex-col justify-between overflow-hidden p-4 lg:col-span-8 xl:col-span-9"
+          >
             {/* Engine & Model Controls */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--outline-subtle)] pb-3">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--outline-subtle)] pb-3">
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <label className="font-semibold text-[var(--ink-secondary)]">
                   {tx('المحرك:', 'Engine:')}
@@ -1033,7 +1101,7 @@ export function PilotPage(props: {
             ) : null}
 
             {/* Message Thread */}
-            <div className="my-3 flex-1 space-y-3 overflow-y-auto px-1">
+            <div className="my-3 min-h-0 flex-1 space-y-3 overflow-y-auto px-1">
               {messages.length === 0 ? (
                 <div className="flex h-full min-h-[240px] flex-col items-center justify-center rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-6 text-center">
                   <Bot className="mb-2 h-7 w-7 text-[var(--ink-muted)]" strokeWidth={1.5} />
@@ -1083,9 +1151,54 @@ export function PilotPage(props: {
                             : 'border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-primary)]'
                         }`}
                       >
-                        <div className="whitespace-pre-wrap">
-                          {msg.content || (streaming && msg.role === 'assistant' ? tx('جاري التفكير...', 'Thinking...') : '')}
-                        </div>
+                        {msg.content ? (
+                          msg.role === 'assistant' ? (
+                            <PilotMarkdown content={msg.content} />
+                          ) : (
+                            <div className="whitespace-pre-wrap">{msg.content}</div>
+                          )
+                        ) : streaming && msg.role === 'assistant' && !msg.errorMessage ? (
+                          <div
+                            data-testid="pilot-thinking-indicator"
+                            className="flex items-center gap-2 py-0.5 text-[var(--ink-secondary)]"
+                          >
+                            <span className="inline-flex items-center gap-1" aria-hidden="true">
+                              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--ink-primary)]" />
+                              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--ink-primary)] [animation-delay:150ms]" />
+                              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--ink-primary)] [animation-delay:300ms]" />
+                            </span>
+                            <span className="font-semibold">
+                              {tx('جاري التفكير...', 'Thinking...')}
+                            </span>
+                            <span className="rounded bg-[var(--surface-base)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
+                              {streamingElapsedSec}s
+                            </span>
+                          </div>
+                        ) : null}
+
+                        {msg.errorMessage && msg.role === 'assistant' ? (
+                          <div
+                            data-testid="pilot-message-error"
+                            className={`${msg.content ? 'mt-2.5 border-t border-[var(--outline-subtle)] pt-2' : ''} flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--tone-danger-ink)]`}
+                          >
+                            <div className="flex items-start gap-1.5 font-medium">
+                              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                              <span>{msg.errorMessage}</span>
+                            </div>
+                            {msg.retryPrompt ? (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                disabled={streaming}
+                                onClick={() => void sendChatMessage(msg.retryPrompt)}
+                                icon={<RefreshCw className="h-3 w-3" strokeWidth={1.5} />}
+                              >
+                                {tx('إعادة المحاولة', 'Retry')}
+                              </Button>
+                            ) : null}
+                          </div>
+                        ) : null}
 
                         {propRefId ? (
                           <InlineChatProposalCard
@@ -1126,7 +1239,7 @@ export function PilotPage(props: {
             </div>
 
             {/* Extensible Quick Prompts Bar + Customize Button */}
-            <div className="space-y-2.5 border-t border-[var(--outline-subtle)] pt-3">
+            <div className="shrink-0 space-y-2.5 border-t border-[var(--outline-subtle)] pt-3">
               <div className="flex flex-wrap items-center gap-1.5">
                 {quickPrompts.map((qp) => (
                   <button
