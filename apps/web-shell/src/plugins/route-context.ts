@@ -1,6 +1,7 @@
 import type http from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  assertBranchExists,
   createPrintTransportForConfig,
   dispatchQueuedPrintJob,
   executeRegisteredAction,
@@ -225,14 +226,46 @@ export class PluginRouteRegistry {
     return Array.from(new Set(this.registrations.map((r) => r.pluginId)));
   }
 
+  private validateExplicitRouteBranch(
+    ctx: WebShellPluginRouteContext,
+    rawBranch: string,
+  ): string {
+    const trimmed = rawBranch.trim();
+    if (trimmed === 'all' && ctx.pathname.startsWith('/api/reports')) {
+      if (ctx.session.roleCode === 'manager' && ctx.session.branchId) {
+        ctx.assertBranchAccess(ctx.session, 'all');
+      }
+      return ctx.resolveEffectiveBranchId(
+        ctx.db,
+        ctx.session.branchId ?? ctx.defaultBranchId,
+      );
+    }
+    ctx.assertBranchAccess(ctx.session, trimmed);
+    return assertBranchExists(ctx.db, trimmed);
+  }
+
   private async inferTargetBranchId(ctx: WebShellPluginRouteContext): Promise<string> {
     const queryBranch = ctx.reqUrl.searchParams.get('branch_id')?.trim();
     if (queryBranch) {
-      return ctx.resolveEffectiveBranchId(ctx.db, queryBranch);
+      return this.validateExplicitRouteBranch(ctx, queryBranch);
     }
 
     if (ctx.method === 'POST' || ctx.method === 'PUT' || ctx.method === 'PATCH') {
       const body = await ctx.readJsonBody(ctx.req);
+      const explicitBodyBranch =
+        typeof body['branch_id'] === 'string' && body['branch_id'].trim().length > 0
+          ? body['branch_id'].trim()
+          : typeof body['filters'] === 'object' &&
+              body['filters'] !== null &&
+              !Array.isArray(body['filters']) &&
+              typeof (body['filters'] as Record<string, unknown>)['branch_id'] === 'string' &&
+              ((body['filters'] as Record<string, unknown>)['branch_id'] as string).trim().length > 0
+            ? ((body['filters'] as Record<string, unknown>)['branch_id'] as string).trim()
+            : null;
+      if (explicitBodyBranch) {
+        return this.validateExplicitRouteBranch(ctx, explicitBodyBranch);
+      }
+
       const resolvedBranch = resolveBranchIdFromPayload(ctx.db, body);
       if (resolvedBranch) {
         return ctx.resolveEffectiveBranchId(ctx.db, resolvedBranch);

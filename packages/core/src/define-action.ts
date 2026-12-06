@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { assertBranchExists } from './branch-resolver.js';
 import {
   enqueueOutboxEvent,
   processPendingOutboxEvents,
@@ -367,6 +368,46 @@ export interface DefinedAction<TInput, TOutput> {
  * idempotency deduplication, atomic audit_logs + event_outbox persistence,
  * and deterministic crash injection hooks.
  */
+function assertExplicitBranchesInRecord(
+  db: DatabaseSync,
+  obj: Record<string, unknown>,
+  allowAllBranchId: boolean,
+): void {
+  const branchId = obj['branch_id'];
+  if (typeof branchId === 'string' && branchId.trim().length > 0) {
+    assertBranchExists(db, branchId, { allowAll: allowAllBranchId });
+  }
+  for (const field of ['from_branch_id', 'to_branch_id'] as const) {
+    const val = obj[field];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      assertBranchExists(db, val);
+    }
+  }
+}
+
+function assertExplicitBranchesExistInInput(
+  db: DatabaseSync,
+  rawInput: unknown,
+  moduleName: ActionDefinition<unknown, unknown>['module'],
+): void {
+  if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) {
+    return;
+  }
+  const obj = rawInput as Record<string, unknown>;
+  const allowAll = moduleName === 'reports';
+  assertExplicitBranchesInRecord(db, obj, allowAll);
+
+  const nestedFilters = obj['filters'];
+  if (typeof nestedFilters === 'object' && nestedFilters !== null && !Array.isArray(nestedFilters)) {
+    assertExplicitBranchesInRecord(db, nestedFilters as Record<string, unknown>, allowAll);
+  }
+
+  const nestedPayload = obj['payload'];
+  if (typeof nestedPayload === 'object' && nestedPayload !== null && !Array.isArray(nestedPayload)) {
+    assertExplicitBranchesInRecord(db, nestedPayload as Record<string, unknown>, false);
+  }
+}
+
 export function defineAction<TInput, TOutput>(
   definition: ActionDefinition<TInput, TOutput>,
 ): DefinedAction<TInput, TOutput> {
@@ -395,6 +436,8 @@ export function defineAction<TInput, TOutput>(
       dryRun,
       overrideByUserId,
     );
+
+    assertExplicitBranchesExistInInput(options.db, rawInput, definition.module);
 
     if (options.enforcePluginEntitlements) {
       assertActionPluginEntitlement({

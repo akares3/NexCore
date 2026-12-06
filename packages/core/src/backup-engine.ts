@@ -198,18 +198,49 @@ export function defaultBackupDirectory(branchId: string): string {
   return path.join(baseDir, branchId);
 }
 
-function getAllowedBackupDirs(): string[] {
+function getActiveDatabaseSiblingDirs(db: DatabaseSync | undefined, subDir: string): string[] {
+  if (!db) {
+    return [];
+  }
+  const dirs: string[] = [];
+  try {
+    const dbFiles = db.prepare('PRAGMA database_list;').all() as Array<{ file?: string }>;
+    for (const row of dbFiles) {
+      if (row.file && row.file.trim().length > 0 && row.file !== ':memory:') {
+        dirs.push(path.resolve(path.dirname(row.file), subDir));
+      }
+    }
+  } catch {
+    // ignore pragma inspection failures on closing connections
+  }
+  return dirs;
+}
+
+function getAllowedBackupDirs(db?: DatabaseSync): string[] {
   const dirs = [
     process.env['NEXCORE_BACKUP_DIR'] ?? path.join(os.homedir(), '.nexcore', 'backups'),
+    ...(process.env['NEXCORE_HOME']
+      ? [path.join(path.resolve(process.env['NEXCORE_HOME']), 'backups')]
+      : []),
+    ...getActiveDatabaseSiblingDirs(db, 'backups'),
+    path.resolve(process.cwd(), '.nexcore-demo', 'backups'),
     os.tmpdir(),
   ];
   return dirs;
 }
 
-function getAllowedRestoreDirs(): string[] {
+function getAllowedRestoreDirs(db?: DatabaseSync): string[] {
   return [
     process.env['NEXCORE_RESTORE_DIR'] ?? path.join(os.homedir(), '.nexcore', 'restores'),
     process.env['NEXCORE_BACKUP_DIR'] ?? path.join(os.homedir(), '.nexcore', 'backups'),
+    ...(process.env['NEXCORE_HOME']
+      ? [
+          path.join(path.resolve(process.env['NEXCORE_HOME']), 'restores'),
+          path.join(path.resolve(process.env['NEXCORE_HOME']), 'backups'),
+        ]
+      : []),
+    ...getActiveDatabaseSiblingDirs(db, 'restores'),
+    ...getActiveDatabaseSiblingDirs(db, 'backups'),
     os.tmpdir(),
   ];
 }
@@ -289,7 +320,7 @@ export function createEncryptedBackup(
   const createdAt = now.toISOString();
   const backupId = `bkp_${crypto.randomUUID()}`;
   const outDir = options.outputDir
-    ? assertPathWithinAllowedRoots(options.outputDir, getAllowedBackupDirs(), {
+    ? assertPathWithinAllowedRoots(options.outputDir, getAllowedBackupDirs(db), {
         label: 'backup output_dir',
         allowExactRoot: true,
       })
@@ -617,7 +648,7 @@ export function restoreEncryptedBackup(
   const passphrase = resolveBackupPassphrase(options.passphrase);
   const plaintextDb = decryptBackupPayload(fileBytes, passphrase, row.salt, row.nonce);
 
-  const targetPath = assertPathWithinAllowedRoots(options.targetPath, getAllowedRestoreDirs(), {
+  const targetPath = assertPathWithinAllowedRoots(options.targetPath, getAllowedRestoreDirs(db), {
     label: 'backup restore target_path',
     allowedExtensions: ['.db', '.sqlite', '.sqlite3'],
   });

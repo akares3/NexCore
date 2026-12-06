@@ -193,10 +193,12 @@ export type {
 } from './mcp-server.js';
 export { runCli } from './cli.js';
 export {
+  assertBranchExists,
   resolveBranchDeviceId,
   resolveBranchForWarehouse,
   resolveBranchIdFromPayload,
   resolveEffectiveBranchId,
+  resolveRequestedOrDefaultBranchId,
 } from './branch-resolver.js';
 export {
   buildTestPrintPayload,

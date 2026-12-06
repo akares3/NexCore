@@ -21,6 +21,7 @@ import {
   resolveEffectiveBranchId,
   resolveHardwarePrintConfig,
   resolveProfileForPrintJob,
+  resolveRequestedOrDefaultBranchId,
   restoreEncryptedBackup,
   revokeMcpTokensForSessionOrUser,
   verifyPinOrPassword,
@@ -280,6 +281,28 @@ function assertBranchAccess(
       `CROSS_BRANCH: branch '${targetBranchId}' is outside user branch '${session.branchId}'`,
     );
   }
+}
+
+function resolveHttpBranchId(
+  db: DatabaseSync,
+  session: { roleCode: string; branchId: string | null },
+  explicitBranchId: string | null | undefined,
+  fallbackBranchId: string,
+): string {
+  const trimmedExplicit =
+    typeof explicitBranchId === 'string' && explicitBranchId.trim().length > 0
+      ? explicitBranchId.trim()
+      : null;
+  if (trimmedExplicit) {
+    assertBranchAccess(session, trimmedExplicit);
+  }
+  const branchId = resolveRequestedOrDefaultBranchId(
+    db,
+    trimmedExplicit,
+    session.branchId ?? fallbackBranchId,
+  );
+  assertBranchAccess(session, branchId);
+  return branchId;
 }
 
 function collectTargetBranchesFromPayload(
@@ -1747,11 +1770,12 @@ export async function startWebShellServer(
       }
 
       if (method === 'GET' && pathname === '/api/shifts/controls') {
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          session,
+          reqUrl.searchParams.get('branch_id'),
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const controls = executeRegisteredAction(
           'core.shiftControls.get',
           { branch_id: branchId },
@@ -1770,13 +1794,12 @@ export async function startWebShellServer(
       if (method === 'POST' && pathname === '/api/shifts/controls') {
         requireRole(session.roleCode, ['owner', 'manager']);
         const body = await readJsonBody(req);
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-            ? body['branch_id'].trim()
-            : session.branchId ?? defaultBranchId,
+          session,
+          typeof body['branch_id'] === 'string' ? body['branch_id'] : undefined,
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const controls = executeRegisteredAction(
           'core.shiftControls.save',
           { ...body, branch_id: branchId },
@@ -1793,11 +1816,12 @@ export async function startWebShellServer(
       }
 
       if (method === 'GET' && pathname === '/api/bootstrap') {
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          session,
+          reqUrl.searchParams.get('branch_id'),
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const bootData = buildBootstrapState(db, harness, branchId, pluginManager, runtime, session, {
           licenseProvider,
           supabaseConfig,
@@ -1997,11 +2021,11 @@ export async function startWebShellServer(
         if (actionName === 'accounting.journal.postFromPlugin') {
           const targetPluginId =
             typeof rawPayload['plugin_id'] === 'string' ? rawPayload['plugin_id'].trim() : '';
-          const targetBranchId = resolveEffectiveBranchId(
+          const targetBranchId = resolveHttpBranchId(
             db,
-            typeof rawPayload['branch_id'] === 'string' && rawPayload['branch_id'].trim()
-              ? rawPayload['branch_id'].trim()
-              : defaultBranchId,
+            session,
+            typeof rawPayload['branch_id'] === 'string' ? rawPayload['branch_id'] : undefined,
+            defaultBranchId,
           );
           if (!targetPluginId || !isPluginActiveForBranch(pluginManager, db, targetBranchId, targetPluginId)) {
             sendJson(res, 403, {
@@ -2322,11 +2346,12 @@ export async function startWebShellServer(
       // 10. Encrypted Backups & System Data Reset (Core Kernel)
       if (method === 'GET' && pathname === '/api/backups') {
         requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          session,
+          reqUrl.searchParams.get('branch_id'),
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const result = executeRegisteredAction(
           'core.backup.list',
           { branch_id: branchId, limit: 30 },
@@ -2367,13 +2392,12 @@ export async function startWebShellServer(
       if (method === 'POST' && pathname === '/api/backups/run') {
         requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
         const body = await readJsonBody(req);
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-            ? body['branch_id'].trim()
-            : session.branchId ?? defaultBranchId,
+          session,
+          typeof body['branch_id'] === 'string' ? body['branch_id'] : undefined,
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const actorId = session.userId;
         const deviceId =
           typeof body['device_id'] === 'string' && body['device_id'].trim()
@@ -2754,13 +2778,12 @@ export async function startWebShellServer(
       if (method === 'POST' && pathname === '/api/plugins/preset') {
         requireRole(session.roleCode, ['owner', 'manager']);
         const body = await readJsonBody(req);
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim().length > 0
-            ? body['branch_id'].trim()
-            : session.branchId ?? defaultBranchId,
+          session,
+          typeof body['branch_id'] === 'string' ? body['branch_id'] : undefined,
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const presetRaw = typeof body['preset'] === 'string' ? body['preset'].trim() : '';
         if (!isVerticalPresetName(presetRaw)) {
           sendJson(res, 400, {
@@ -2838,13 +2861,12 @@ export async function startWebShellServer(
       if (method === 'POST' && pathname === '/api/plugins/toggle') {
         requireRole(session.roleCode, ['owner', 'manager']);
         const body = await readJsonBody(req);
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-            ? body['branch_id'].trim()
-            : session.branchId ?? defaultBranchId,
+          session,
+          typeof body['branch_id'] === 'string' ? body['branch_id'] : undefined,
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const pluginId = typeof body['plugin_id'] === 'string' ? body['plugin_id'].trim() : '';
         const enabled = body['enabled'] === true || body['enabled'] === 1;
         if (!pluginId) {
@@ -2931,11 +2953,12 @@ export async function startWebShellServer(
 
       // 11b. Unified Plugin Catalog & External Plugin Lifecycle
       if (method === 'GET' && pathname === '/api/plugins/catalog') {
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          session,
+          reqUrl.searchParams.get('branch_id'),
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const catalog = pluginManager.listCatalogWithStatus(db, branchId);
         sendJson(res, 200, { ok: true, catalog });
         return;
@@ -2944,13 +2967,12 @@ export async function startWebShellServer(
       if (method === 'POST' && pathname === '/api/plugins/external/install') {
         requireRole(session.roleCode, ['owner', 'manager']);
         const body = await readJsonBody(req);
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-            ? body['branch_id'].trim()
-            : session.branchId ?? defaultBranchId,
+          session,
+          typeof body['branch_id'] === 'string' ? body['branch_id'] : undefined,
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         if (enforceDeveloperPin) {
           const developerPin =
             typeof body['developer_pin'] === 'string' ? body['developer_pin'].trim() : undefined;
@@ -3023,13 +3045,12 @@ export async function startWebShellServer(
       if (method === 'POST' && pathname === '/api/plugins/external/uninstall') {
         requireRole(session.roleCode, ['owner', 'manager']);
         const body = await readJsonBody(req);
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-            ? body['branch_id'].trim()
-            : session.branchId ?? defaultBranchId,
+          session,
+          typeof body['branch_id'] === 'string' ? body['branch_id'] : undefined,
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const pluginId = typeof body['plugin_id'] === 'string' ? body['plugin_id'].trim() : '';
         if (!pluginId) {
           sendJson(res, 400, { ok: false, error: 'plugin_id is required' });
@@ -3072,13 +3093,12 @@ export async function startWebShellServer(
       if (method === 'POST' && pathname === '/api/plugins/external/restore') {
         requireRole(session.roleCode, ['owner', 'manager']);
         const body = await readJsonBody(req);
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-            ? body['branch_id'].trim()
-            : session.branchId ?? defaultBranchId,
+          session,
+          typeof body['branch_id'] === 'string' ? body['branch_id'] : undefined,
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const pluginId = typeof body['plugin_id'] === 'string' ? body['plugin_id'].trim() : '';
         if (!pluginId) {
           sendJson(res, 400, { ok: false, error: 'plugin_id is required' });
@@ -3125,11 +3145,12 @@ export async function startWebShellServer(
           sendJson(res, 400, { ok: false, error: 'plugin_id is required' });
           return;
         }
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          session,
+          reqUrl.searchParams.get('branch_id'),
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         if (!isPluginActiveForBranch(pluginManager, db, branchId, pluginId)) {
           sendJson(res, 403, {
             ok: false,
@@ -3151,13 +3172,12 @@ export async function startWebShellServer(
           return;
         }
         const body = await readJsonBody(req);
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-            ? body['branch_id'].trim()
-            : session.branchId ?? defaultBranchId,
+          session,
+          typeof body['branch_id'] === 'string' ? body['branch_id'] : undefined,
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         if (!isPluginActiveForBranch(pluginManager, db, branchId, pluginId)) {
           sendJson(res, 403, {
             ok: false,
@@ -3178,13 +3198,12 @@ export async function startWebShellServer(
       if (method === 'POST' && pathname === '/api/plugins/external/journal') {
         requireRole(session.roleCode, ['owner', 'manager']);
         const body = await readJsonBody(req);
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-            ? body['branch_id'].trim()
-            : session.branchId ?? defaultBranchId,
+          session,
+          typeof body['branch_id'] === 'string' ? body['branch_id'] : undefined,
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const pluginId = typeof body['plugin_id'] === 'string' ? body['plugin_id'].trim() : '';
         if (!pluginId || !isPluginActiveForBranch(pluginManager, db, branchId, pluginId)) {
           sendJson(res, 403, {
@@ -3275,11 +3294,12 @@ export async function startWebShellServer(
       }
 
       if (method === 'GET' && pathname === '/api/printer/hardware') {
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          session,
+          reqUrl.searchParams.get('branch_id'),
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const config = executeRegisteredAction(
           'core.printer.getHardwareConfig',
           { branch_id: branchId },
@@ -3298,13 +3318,12 @@ export async function startWebShellServer(
       if (method === 'POST' && pathname === '/api/printer/hardware') {
         requireRole(session.roleCode, ['owner', 'manager']);
         const body = await readJsonBody(req);
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-            ? body['branch_id'].trim()
-            : session.branchId ?? defaultBranchId,
+          session,
+          typeof body['branch_id'] === 'string' ? body['branch_id'] : undefined,
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const config = executeRegisteredAction(
           'core.printer.saveHardwareConfig',
           { ...body, branch_id: branchId },
@@ -3322,13 +3341,12 @@ export async function startWebShellServer(
 
       if (method === 'POST' && pathname === '/api/printer/test-print') {
         const body = await readJsonBody(req);
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-            ? body['branch_id'].trim()
-            : session.branchId ?? defaultBranchId,
+          session,
+          typeof body['branch_id'] === 'string' ? body['branch_id'] : undefined,
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const orderIdRaw = typeof body['order_id'] === 'string' ? body['order_id'].trim() : '';
         if (orderIdRaw) {
           const ordRow = db
@@ -3451,11 +3469,12 @@ export async function startWebShellServer(
       }
 
       if (method === 'GET' && pathname === '/api/printer/queue') {
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
+          session,
+          reqUrl.searchParams.get('branch_id'),
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const statusParam = reqUrl.searchParams.get('status')?.trim();
         const limitRaw = reqUrl.searchParams.get('limit');
         const limitVal = limitRaw !== null ? Number.parseInt(limitRaw, 10) : undefined;
@@ -3480,13 +3499,12 @@ export async function startWebShellServer(
 
       if (method === 'POST' && pathname === '/api/printer/retry') {
         const body = await readJsonBody(req);
-        const branchId = resolveEffectiveBranchId(
+        const branchId = resolveHttpBranchId(
           db,
-          typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-            ? body['branch_id'].trim()
-            : session.branchId ?? defaultBranchId,
+          session,
+          typeof body['branch_id'] === 'string' ? body['branch_id'] : undefined,
+          defaultBranchId,
         );
-        assertBranchAccess(session, branchId);
         const retryRes = executeRegisteredAction(
           'core.printer.retryFailed',
           { ...body, branch_id: branchId },

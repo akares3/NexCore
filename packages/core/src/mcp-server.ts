@@ -8,6 +8,7 @@ import {
   listRegisteredActions,
 } from './define-action.js';
 import { ensureAiAgentServiceAccount } from './actions/core-actions.js';
+import { assertBranchExists } from './branch-resolver.js';
 import { prepareProposalPayloadWithStableId } from './proposal-utils.js';
 import { sha256Hex } from './security.js';
 
@@ -111,6 +112,14 @@ function classifyMcpError(err: unknown): {
       httpStatus: err.httpStatus,
       rpcCode: err.rpcCode,
       errorCode: err.errorCode,
+      message,
+    };
+  }
+  if (message.startsWith('BRANCH_NOT_FOUND:')) {
+    return {
+      httpStatus: 404,
+      rpcCode: -32602,
+      errorCode: 'BRANCH_NOT_FOUND',
       message,
     };
   }
@@ -559,6 +568,7 @@ function createScopedProposalRecord(
       -32602,
     );
   }
+  assertBranchExists(db, requestedBranch);
   if (actionName === 'core.plugin.toggle' || actionName === 'core.module.toggle') {
     throw new McpGuardError(
       'DEVELOPER_PIN_REQUIRED',
@@ -734,6 +744,7 @@ function listScopedProposalRecords(
         : null;
 
   if (requestedBranch) {
+    assertBranchExists(db, requestedBranch);
     assertActionPluginEntitlement({
       db,
       actionName: 'nexpilot.proposal.list',

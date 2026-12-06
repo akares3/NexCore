@@ -8,7 +8,12 @@ import {
   parseIsoYearMonth,
   type DailyExportCellValue,
 } from '@nexcore/accounting';
-import { assertPathWithinAllowedRoots, defineAction, type ActionTransactionContext } from '@nexcore/core';
+import {
+  assertBranchExists,
+  assertPathWithinAllowedRoots,
+  defineAction,
+  type ActionTransactionContext,
+} from '@nexcore/core';
 import { computeStockVsGlParity } from '@nexcore/inventory';
 import {
   assertPluginsEnabledForReport,
@@ -116,6 +121,10 @@ function resolveReportCallerScope(
       );
     }
     effectiveBranchId = actorBranchId;
+  }
+
+  if (effectiveBranchId) {
+    effectiveBranchId = assertBranchExists(ctx.db, effectiveBranchId, { allowAll: true });
   }
 
   if (!effectiveBranchId) {
@@ -1728,7 +1737,9 @@ export const reportsPosRegisterAction = defineAction<PosRegisterInput, PosRegist
       }
       if (!seenOrders.has(p.order_number)) {
         seenOrders.add(p.order_number);
-        vatTotal += Number(p.tax_piasters);
+        if (p.order_status !== 'refunded') {
+          vatTotal += Number(p.tax_piasters);
+        }
         serviceTotal += Number(p.service_charge_piasters);
       }
 
@@ -1748,7 +1759,7 @@ export const reportsPosRegisterAction = defineAction<PosRegisterInput, PosRegist
       .prepare(
         `SELECT COALESCE(SUM(o.discount_piasters), 0) AS discount_total,
                 COALESCE(SUM(o.service_charge_piasters), 0) AS service_total,
-                COALESCE(SUM(o.tax_piasters), 0) AS order_vat_total
+                COALESCE(SUM(CASE WHEN o.status != 'refunded' THEN o.tax_piasters ELSE 0 END), 0) AS order_vat_total
          FROM orders o
          WHERE substr(o.created_at, 1, 10) >= ?
            AND substr(o.created_at, 1, 10) <= ?

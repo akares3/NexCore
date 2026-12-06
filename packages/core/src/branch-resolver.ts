@@ -29,6 +29,47 @@ export function resolveEffectiveBranchId(db: DatabaseSync, requestedBranchId: st
 }
 
 /**
+ * Verifies that an explicitly supplied branch ID exists in `branches` (or is `'all'` when permitted),
+ * throwing `BRANCH_NOT_FOUND` instead of silently falling back or returning empty lists.
+ */
+export function assertBranchExists(
+  db: DatabaseSync,
+  branchId: string,
+  options?: { allowAll?: boolean },
+): string {
+  const trimmed = branchId.trim();
+  if (!trimmed) {
+    throw new Error('BRANCH_NOT_FOUND: معرّف الفرع غير صالح أو فارغ');
+  }
+  if (options?.allowAll && trimmed === 'all') {
+    return 'all';
+  }
+  const row = db.prepare('SELECT id FROM branches WHERE id = ?').get(trimmed) as
+    | { id: string }
+    | undefined;
+  if (!row) {
+    throw new Error(`BRANCH_NOT_FOUND: الفرع غير موجود ('${trimmed}')`);
+  }
+  return row.id;
+}
+
+/**
+ * Validates an explicit branch ID with `assertBranchExists` when provided, or falls back to
+ * `resolveEffectiveBranchId` when omitted/blank.
+ */
+export function resolveRequestedOrDefaultBranchId(
+  db: DatabaseSync,
+  explicitBranchId: string | null | undefined,
+  fallbackBranchId: string,
+  options?: { allowAll?: boolean },
+): string {
+  if (typeof explicitBranchId === 'string' && explicitBranchId.trim().length > 0) {
+    return assertBranchExists(db, explicitBranchId, options);
+  }
+  return resolveEffectiveBranchId(db, fallbackBranchId);
+}
+
+/**
  * Resolves an active device ID registered for `branchId`, or returns `fallbackDeviceId`.
  */
 export function resolveBranchDeviceId(
