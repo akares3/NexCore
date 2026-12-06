@@ -1,10 +1,13 @@
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  DailyBackupScheduler,
   createEncryptedBackup,
   executeRegisteredAction,
   handleMcpJsonRpcRequest,
@@ -16,6 +19,13 @@ import { applySchemaAndSeeds, openDatabase } from '@nexcore/database';
 import '@nexcore/accounting';
 import '@nexcore/inventory';
 import '@nexcore/pos';
+import {
+  AcpCliProviderAdapter,
+  LocalAgentScanner,
+  parseOpenCodeModelsOutput,
+  stripAnsiEscapeCodes,
+  type AcpSpawnProcess,
+} from '@nexcore/nexpilot';
 import { seedCairoDemoDatabase } from '../src/demo-seed.js';
 import { startWebShellServer, type RunningWebShellServer } from '../src/server.js';
 
@@ -431,5 +441,209 @@ describe('Surgical Hotfix — A-04 Backup Dir, A-08 Refunded VAT Parity, A-03 Br
       { db, auth: { authorized: true, source: 'static', allBranches: true } },
     );
     expect(JSON.stringify(mcpProposals)).toMatch(/BRANCH_NOT_FOUND/);
+  });
+
+  it('[HOTFIX-SCHEDULER-RESET] DailyBackupScheduler tracks active dbRef.current without crashing on closed DB, and EPERM reset recovers safely with Arabic error', async () => {
+    const prevNexcoreHome = process.env['NEXCORE_HOME'];
+    const cliDir = createWorkspaceTempDir('.tmp-hotfix-sched-');
+    const dbDir = path.join(cliDir, '.nexcore-demo');
+    fs.mkdirSync(dbDir, { recursive: true });
+    const dbPath = path.join(dbDir, 'cairo-studio.sqlite');
+    const backupDir = path.resolve(path.dirname(dbPath), 'backups');
+    const homeDir = path.join(cliDir, 'nexcore-home');
+    process.env['NEXCORE_HOME'] = homeDir;
+
+    try {
+      // 1. DailyBackupScheduler with getDb() follows swapped DB handle and survives closed DB safely
+      const db1 = openDatabase({ dbPath: path.join(dbDir, 'sched-1.sqlite') });
+      seedCairoDemoDatabase(db1);
+      let currentDb = db1;
+      const scheduler = new DailyBackupScheduler({
+        getDb: () => currentDb,
+        defaultBranchId: 'branch_br1',
+        outputDir: backupDir,
+      });
+
+      const firstTick = scheduler.tick(new Date(), true);
+      expect(firstTick.ran).toBe(true);
+      expect(firstTick.verified).toBe(true);
+
+      // Swap DB handle as performDatabaseReset / restore does
+      db1.close();
+      const db2 = openDatabase({ dbPath: path.join(dbDir, 'sched-2.sqlite') });
+      seedCairoDemoDatabase(db2);
+      currentDb = db2;
+
+      const secondTick = scheduler.tick(new Date(), true);
+      expect(secondTick.ran).toBe(true);
+      expect(secondTick.verified).toBe(true);
+
+      // Even if active DB is closed mid-flight, tick() MUST NOT throw uncaught error
+      db2.close();
+      const closedTick = scheduler.tick(new Date(), true);
+      expect(closedTick.ran).toBe(false);
+      expect(typeof closedTick.error).toBe('string');
+
+      // 2. Server with background workers enabled survives DB reset & recovers safely if file is locked (EPERM/EBUSY)
+      const liveDb = openDatabase({ dbPath });
+      seedCairoDemoDatabase(liveDb);
+      const server = await startWebShellServer({
+        db: liveDb,
+        dbPath,
+        backupDir,
+        nexcoreHome: homeDir,
+        port: 0,
+        enableBackgroundWorkers: true,
+        enforceDeveloperPin: true,
+        allowLegacyTestBypass: true,
+      });
+      runningServers.push(server);
+
+      const ownerAuth = await loginCookie(server.url, '0000', 'user_owner_default');
+      expect(ownerAuth.status).toBe(200);
+
+      // Clean reset succeeds and server stays healthy with background timers active
+      const cleanReset = await fetch(`${server.url}/api/system/reset`, {
+        method: 'POST',
+        headers: { Cookie: ownerAuth.cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'demo', owner_pin: '0000' }),
+      });
+      expect(cleanReset.status).toBe(200);
+
+      const relogin = await loginCookie(server.url, '0000', 'user_owner_default');
+      expect(relogin.status).toBe(200);
+
+      // Hold a second open SQLite connection on dbPath to trigger Windows EPERM/EBUSY lock on reset
+      const lockerDb = openDatabase({ dbPath });
+      try {
+        lockerDb.prepare('SELECT 1').get();
+        const lockedReset = await fetch(`${server.url}/api/system/reset`, {
+          method: 'POST',
+          headers: { Cookie: relogin.cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'demo', owner_pin: '0000' }),
+        });
+        if (process.platform === 'win32') {
+          expect(lockedReset.status).toBe(409);
+          const lockedJson = (await lockedReset.json()) as { ok: boolean; error?: string };
+          expect(lockedJson.ok).toBe(false);
+          expect(lockedJson.error).toMatch(/DB_RESET_LOCKED/);
+          expect(lockedJson.error).toContain('تم إعادة فتح قاعدة البيانات السابقة بأمان');
+
+          // Server MUST have reopened the old DB and continue responding 200 OK
+          const postLockBootstrap = await fetch(`${server.url}/api/bootstrap`, {
+            headers: { Cookie: relogin.cookie },
+          });
+          expect(postLockBootstrap.status).toBe(200);
+        }
+      } finally {
+        lockerDb.close();
+      }
+    } finally {
+      if (prevNexcoreHome === undefined) {
+        delete process.env['NEXCORE_HOME'];
+      } else {
+        process.env['NEXCORE_HOME'] = prevNexcoreHome;
+      }
+    }
+  });
+
+  it('[HOTFIX-OPENCODE] omits --model for opencode/default, discovers real opencode models, and strips ANSI escape codes from errors & output', async () => {
+    const fakeBin = process.platform === 'win32' ? 'C:\\fake\\opencode.exe' : '/usr/local/bin/opencode';
+    const scanner = new LocalAgentScanner({
+      env: { PATH: path.dirname(fakeBin) },
+      pathExists: (target) => path.resolve(target).toLowerCase() === path.resolve(fakeBin).toLowerCase(),
+    });
+
+    const spawnedArgsList: string[][] = [];
+    let spawnBehavior: 'ok' | 'ansi_error' = 'ok';
+
+    const createFakeChild = (args: readonly string[]): AcpSpawnProcess => {
+      spawnedArgsList.push([...args]);
+      const emitter = new EventEmitter();
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const stdin = new PassThrough();
+      const proc: AcpSpawnProcess = {
+        stdout,
+        stderr,
+        stdin,
+        killed: false,
+        kill: () => true,
+        on(event, listener) {
+          emitter.on(event, listener);
+          return proc;
+        },
+      };
+      setImmediate(() => {
+        if (spawnBehavior === 'ok') {
+          stdout.write(Buffer.from('\u001b[32mملخص المبيعات اليوم\u001b[0m'));
+          stdout.end();
+          stderr.end();
+          emitter.emit('close', 0, null);
+        } else {
+          stderr.write(
+            Buffer.from('\u001b[31;1mError:\u001b[0m \u001b[33mProviderModelNotFoundError\u001b[0m'),
+          );
+          stdout.end();
+          stderr.end();
+          emitter.emit('close', 1, null);
+        }
+      });
+      return proc;
+    };
+
+    const adapter = new AcpCliProviderAdapter({
+      agentId: 'opencode',
+      scanner,
+      pathExists: (target) => path.resolve(target).toLowerCase() === path.resolve(fakeBin).toLowerCase(),
+      spawnFn: (_cmd, args) => createFakeChild(args),
+      probeModelsFn: () =>
+        '\u001b[32mgoogle/gemini-2.5-pro\u001b[0m\nanthropic/claude-sonnet-4-5\nopencode/big-pickle\n',
+    });
+
+    // 1. Dynamic model discovery from `opencode models` strips ANSI & keeps opencode/default first
+    const models = adapter.listModels();
+    expect(models[0]?.id).toBe('opencode/default');
+    expect(models[0]?.isDefault).toBe(true);
+    expect(models.map((m) => m.id)).toEqual([
+      'opencode/default',
+      'google/gemini-2.5-pro',
+      'anthropic/claude-sonnet-4-5',
+      'opencode/big-pickle',
+    ]);
+    expect(parseOpenCodeModelsOutput('\u001b[36mopenai/gpt-5\u001b[0m').map((m) => m.id)).toEqual([
+      'opencode/default',
+      'openai/gpt-5',
+    ]);
+
+    // 2. Selecting opencode/default MUST invoke `opencode run` WITHOUT `--model opencode/default`
+    const streamedChunks: string[] = [];
+    const defaultTurn = await adapter.streamTurn({
+      prompt: 'اعرض المبيعات',
+      model: 'opencode/default',
+      onDelta: (chunk) => streamedChunks.push(chunk),
+    });
+    expect(defaultTurn.ok).toBe(true);
+    expect(defaultTurn.outputText).toBe('ملخص المبيعات اليوم');
+    expect(streamedChunks.join('')).toBe('ملخص المبيعات اليوم');
+    expect(spawnedArgsList[0]).toEqual(['run']);
+
+    // 3. Selecting an explicit model passes `--model <model>`
+    const explicitTurn = await adapter.streamTurn({
+      prompt: 'اعرض المبيعات',
+      model: 'anthropic/claude-sonnet-4-5',
+    });
+    expect(explicitTurn.ok).toBe(true);
+    expect(spawnedArgsList[1]).toEqual(['run', '--model', 'anthropic/claude-sonnet-4-5']);
+
+    // 4. ANSI codes in CLI error messages are completely stripped
+    spawnBehavior = 'ansi_error';
+    const errTurn = await adapter.streamTurn({
+      prompt: 'اعرض المبيعات',
+      model: 'opencode/default',
+    });
+    expect(errTurn.ok).toBe(false);
+    expect(errTurn.error).toBe('Error: ProviderModelNotFoundError');
+    expect(stripAnsiEscapeCodes('\u001b[31mTest\u001b[0m')).toBe('Test');
   });
 });

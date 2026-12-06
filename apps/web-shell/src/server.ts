@@ -1154,92 +1154,25 @@ export async function startWebShellServer(
   const enableBackgroundWorkers = options.enableBackgroundWorkers ?? !isTestRuntime;
   let backupScheduler: DailyBackupScheduler | null = null;
   let printPollTimer: ReturnType<typeof setInterval> | null = null;
+  let dbSwapInProgress = false;
 
-  const startBackgroundWorkers = (): void => {
-    if (!enableBackgroundWorkers || serverClosed) {
-      return;
-    }
-    if (!backupScheduler) {
-      backupScheduler = new DailyBackupScheduler({
-        db: dbRef.current,
-        defaultBranchId,
-        outputDir: backupDir,
-      });
-      backupScheduler.start(60_000);
-    }
-    if (!printPollTimer) {
-      printPollTimer = setInterval(() => {
-        if (serverClosed) return;
-        const activeDb = dbRef.current;
-        const queuedBranches = activeDb
-          .prepare(
-            `SELECT DISTINCT COALESCE(o.branch_id, o2.branch_id, ?) AS branch_id
-             FROM print_jobs pj
-             LEFT JOIN orders o ON o.id = pj.order_id
-             LEFT JOIN kds_tickets kt ON kt.id = pj.ticket_id
-             LEFT JOIN orders o2 ON o2.id = kt.order_id
-             WHERE pj.status = 'queued'`,
-          )
-          .all(defaultBranchId) as Array<{ branch_id: string }>;
-        for (const row of queuedBranches) {
-          void dispatchQueuedPrintJob(activeDb, { branchId: row.branch_id, maxAttempts: 1 }).catch(
-            () => {
-              // Non-blocking worker flush
-            },
-          );
-        }
-      }, 4_000);
-      printPollTimer.unref?.();
-    }
-    if (supabaseConfig.configured) {
-      syncEngine.start(15_000);
-    }
+  const isFileLockError = (err: unknown): boolean => {
+    const rawCode =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? (err as { code?: unknown }).code
+        : undefined;
+    const code = typeof rawCode === 'string' ? rawCode : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    return (
+      code === 'EPERM' ||
+      code === 'EBUSY' ||
+      code === 'EACCES' ||
+      /\b(EPERM|EBUSY|EACCES)\b/.test(msg)
+    );
   };
-  startBackgroundWorkers();
 
-  const performDatabaseReset = (
-    mode: 'empty' | 'demo',
-    orgName?: string,
-    branchName?: string,
-  ): DatabaseSync => {
-    let nextDb: DatabaseSync;
-    if (options.onResetDatabase) {
-      nextDb = options.onResetDatabase(mode, orgName, branchName);
-    } else if (options.dbPath && options.dbPath !== ':memory:') {
-      try {
-        dbRef.current.close();
-      } catch {
-        // ignore already closed
-      }
-      for (const suffix of ['', '-wal', '-shm']) {
-        const target = `${options.dbPath}${suffix}`;
-        if (fs.existsSync(target)) {
-          fs.rmSync(target, { force: true });
-        }
-      }
-      nextDb = openDatabase({ dbPath: options.dbPath });
-      if (mode === 'empty') {
-        seedFreshCompanyDatabase(nextDb, { organizationName: orgName, branchName });
-      } else {
-        seedCairoDemoDatabase(nextDb);
-      }
-    } else {
-      if (dbRef.current !== options.db) {
-        try {
-          dbRef.current.close();
-        } catch {
-          // ignore
-        }
-      }
-      nextDb = openDatabase({ dbPath: ':memory:' });
-      if (mode === 'empty') {
-        seedFreshCompanyDatabase(nextDb, { organizationName: orgName, branchName });
-      } else {
-        seedCairoDemoDatabase(nextDb);
-      }
-    }
-
-    dbRef.current = nextDb;
+  const rebuildSyncEngineForActiveDb = (): void => {
+    syncEngine.stop();
     const nextCloudTransport = createConfiguredCloudSyncTransport({
       config: supabaseConfig,
       branchId: defaultBranchId,
@@ -1258,8 +1191,132 @@ export async function startWebShellServer(
       transport: runtime.resolveProvider<CloudSyncTransport>('cloudSyncTransport'),
       batchSize: 500,
     });
-    lastSyncError = null;
-    return nextDb;
+    if (enableBackgroundWorkers && !serverClosed && supabaseConfig.configured) {
+      syncEngine.start(15_000);
+    }
+  };
+
+  const startBackgroundWorkers = (): void => {
+    if (!enableBackgroundWorkers || serverClosed) {
+      return;
+    }
+    if (!backupScheduler) {
+      backupScheduler = new DailyBackupScheduler({
+        db: dbRef.current,
+        getDb: () => (serverClosed || dbSwapInProgress ? null : dbRef.current),
+        defaultBranchId,
+        outputDir: backupDir,
+      });
+      backupScheduler.start(60_000);
+    }
+    if (!printPollTimer) {
+      printPollTimer = setInterval(() => {
+        if (serverClosed || dbSwapInProgress) return;
+        try {
+          const activeDb = dbRef.current;
+          const queuedBranches = activeDb
+            .prepare(
+              `SELECT DISTINCT COALESCE(o.branch_id, o2.branch_id, ?) AS branch_id
+               FROM print_jobs pj
+               LEFT JOIN orders o ON o.id = pj.order_id
+               LEFT JOIN kds_tickets kt ON kt.id = pj.ticket_id
+               LEFT JOIN orders o2 ON o2.id = kt.order_id
+               WHERE pj.status = 'queued'`,
+            )
+            .all(defaultBranchId) as Array<{ branch_id: string }>;
+          for (const row of queuedBranches) {
+            void dispatchQueuedPrintJob(activeDb, { branchId: row.branch_id, maxAttempts: 1 }).catch(
+              () => {
+                // Non-blocking worker flush
+              },
+            );
+          }
+        } catch {
+          // Ignore transient closed/swapped DB handles in background print worker
+        }
+      }, 4_000);
+      printPollTimer.unref?.();
+    }
+    if (supabaseConfig.configured) {
+      syncEngine.start(15_000);
+    }
+  };
+  startBackgroundWorkers();
+
+  const performDatabaseReset = (
+    mode: 'empty' | 'demo',
+    orgName?: string,
+    branchName?: string,
+  ): DatabaseSync => {
+    dbSwapInProgress = true;
+    try {
+      syncEngine.stop();
+      let nextDb: DatabaseSync;
+      if (options.onResetDatabase) {
+        nextDb = options.onResetDatabase(mode, orgName, branchName);
+      } else if (options.dbPath && options.dbPath !== ':memory:') {
+        try {
+          dbRef.current.close();
+        } catch {
+          // ignore already closed
+        }
+        try {
+          for (const suffix of ['', '-wal', '-shm']) {
+            const target = `${options.dbPath}${suffix}`;
+            if (fs.existsSync(target)) {
+              fs.rmSync(target, { force: true, maxRetries: 3, retryDelay: 50 });
+            }
+          }
+          nextDb = openDatabase({ dbPath: options.dbPath });
+          if (mode === 'empty') {
+            seedFreshCompanyDatabase(nextDb, { organizationName: orgName, branchName });
+          } else {
+            seedCairoDemoDatabase(nextDb);
+          }
+        } catch (resetErr: unknown) {
+          if (fs.existsSync(options.dbPath)) {
+            try {
+              dbRef.current = openDatabase({ dbPath: options.dbPath });
+              rebuildSyncEngineForActiveDb();
+            } catch {
+              // keep original error below
+            }
+          }
+          if (isFileLockError(resetErr)) {
+            throw new HttpError(
+              409,
+              'DB_RESET_LOCKED: تعذّر إعادة تهيئة قاعدة البيانات لأن الملف مستخدم حالياً من عملية أخرى. تم إعادة فتح قاعدة البيانات السابقة بأمان دون فقدان بيانات — أغلق أي برنامج آخر يفتح الملف ثم أعد المحاولة.',
+            );
+          }
+          const detail = resetErr instanceof Error ? resetErr.message : String(resetErr);
+          throw new HttpError(
+            500,
+            `DB_RESET_FAILED: تعذّر إعادة تهيئة قاعدة البيانات وتمت إعادة فتح القاعدة السابقة بأمان (${detail})`,
+          );
+        }
+      } else {
+        if (dbRef.current !== options.db) {
+          try {
+            dbRef.current.close();
+          } catch {
+            // ignore
+          }
+        }
+        nextDb = openDatabase({ dbPath: ':memory:' });
+        if (mode === 'empty') {
+          seedFreshCompanyDatabase(nextDb, { organizationName: orgName, branchName });
+        } else {
+          seedCairoDemoDatabase(nextDb);
+        }
+      }
+
+      dbRef.current = nextDb;
+      rebuildSyncEngineForActiveDb();
+      lastSyncError = null;
+      return nextDb;
+    } finally {
+      dbSwapInProgress = false;
+    }
   };
 
   const server = http.createServer((req, res) => {
@@ -2615,64 +2672,71 @@ export async function startWebShellServer(
           ).data as { id: string; filePath: string };
 
           // 4. Atomic live DB swap (same-volume rename) + session invalidation
-          let nextDb: DatabaseSync;
-          if (options.dbPath && options.dbPath !== ':memory:') {
-            try {
-              dbRef.current.close();
-            } catch {
-              // ignore already closed
-            }
-            for (const suffix of ['-wal', '-shm']) {
-              const target = `${options.dbPath}${suffix}`;
-              if (fs.existsSync(target)) {
-                fs.rmSync(target, { force: true });
-              }
-            }
-            siblingSwapPath = path.join(
-              path.dirname(options.dbPath),
-              `.nexcore-restore-swap-${crypto.randomUUID()}.db`,
-            );
-            fs.copyFileSync(stagePath, siblingSwapPath);
-            fs.renameSync(siblingSwapPath, options.dbPath);
-            siblingSwapPath = null;
-            nextDb = openDatabase({ dbPath: options.dbPath });
-          } else {
-            const liveFallbackPath = path.join(
-              os.tmpdir(),
-              `nexcore-restored-live-${crypto.randomUUID()}.db`,
-            );
-            fs.copyFileSync(stagePath, liveFallbackPath);
-            if (dbRef.current !== options.db) {
+          dbSwapInProgress = true;
+          try {
+            syncEngine.stop();
+            let nextDb: DatabaseSync;
+            if (options.dbPath && options.dbPath !== ':memory:') {
               try {
                 dbRef.current.close();
               } catch {
-                // ignore
+                // ignore already closed
               }
+              try {
+                for (const suffix of ['-wal', '-shm']) {
+                  const target = `${options.dbPath}${suffix}`;
+                  if (fs.existsSync(target)) {
+                    fs.rmSync(target, { force: true, maxRetries: 3, retryDelay: 50 });
+                  }
+                }
+                siblingSwapPath = path.join(
+                  path.dirname(options.dbPath),
+                  `.nexcore-restore-swap-${crypto.randomUUID()}.db`,
+                );
+                fs.copyFileSync(stagePath, siblingSwapPath);
+                fs.renameSync(siblingSwapPath, options.dbPath);
+                siblingSwapPath = null;
+                nextDb = openDatabase({ dbPath: options.dbPath });
+              } catch (swapErr: unknown) {
+                if (fs.existsSync(options.dbPath)) {
+                  try {
+                    dbRef.current = openDatabase({ dbPath: options.dbPath });
+                    rebuildSyncEngineForActiveDb();
+                  } catch {
+                    // preserve original swap error
+                  }
+                }
+                if (isFileLockError(swapErr)) {
+                  throw new HttpError(
+                    409,
+                    'DB_RESTORE_LOCKED: تعذّر استبدال ملف قاعدة البيانات لأنه مستخدم مؤقتاً من عملية أخرى. تم إعادة فتح القاعدة الحالية بأمان — حاول مجدداً بعد ثوانٍ.',
+                  );
+                }
+                throw swapErr;
+              }
+            } else {
+              const liveFallbackPath = path.join(
+                os.tmpdir(),
+                `nexcore-restored-live-${crypto.randomUUID()}.db`,
+              );
+              fs.copyFileSync(stagePath, liveFallbackPath);
+              if (dbRef.current !== options.db) {
+                try {
+                  dbRef.current.close();
+                } catch {
+                  // ignore
+                }
+              }
+              nextDb = openDatabase({ dbPath: liveFallbackPath });
             }
-            nextDb = openDatabase({ dbPath: liveFallbackPath });
-          }
 
-          dbRef.current = nextDb;
-          const nextCloudTransport = createConfiguredCloudSyncTransport({
-            config: supabaseConfig,
-            branchId: defaultBranchId,
-          });
-          if (disposeActiveCloudTransportSeam) {
-            disposeActiveCloudTransportSeam();
+            dbRef.current = nextDb;
+            rebuildSyncEngineForActiveDb();
+            lastSyncError = null;
+            sessionStore.clearAll();
+          } finally {
+            dbSwapInProgress = false;
           }
-          disposeActiveCloudTransportSeam = runtime.registerProvider(
-            'cloudSyncTransport',
-            `configured_cloud_sync_transport_${crypto.randomUUID().slice(0, 8)}`,
-            nextCloudTransport,
-            { priority: 20 },
-          );
-          syncEngine = new CloudSyncEngine({
-            db: dbRef.current,
-            transport: runtime.resolveProvider<CloudSyncTransport>('cloudSyncTransport'),
-            batchSize: 500,
-          });
-          lastSyncError = null;
-          sessionStore.clearAll();
 
           sendJson(
             res,

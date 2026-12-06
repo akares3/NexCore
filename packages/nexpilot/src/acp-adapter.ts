@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,6 +45,12 @@ export type AcpSpawnFn = (
   options: AcpSpawnOptions,
 ) => AcpSpawnProcess;
 
+export type AcpModelProbeFn = (
+  command: string,
+  args: readonly string[],
+  env: Record<string, string>,
+) => string | null;
+
 export interface AcpCliProviderAdapterOptions {
   agentId: AcpAgentId;
   scanner?: LocalAgentScanner;
@@ -52,6 +58,8 @@ export interface AcpCliProviderAdapterOptions {
   env?: NodeJS.ProcessEnv;
   pathExists?: (targetPath: string) => boolean;
   spawnFn?: AcpSpawnFn;
+  probeModelsFn?: AcpModelProbeFn;
+  enableModelProbe?: boolean;
   defaultTimeoutMs?: number;
   models?: readonly NexPilotModelDescriptor[];
 }
@@ -106,6 +114,98 @@ const DEFAULT_ACP_MODELS: Record<AcpAgentId, readonly NexPilotModelDescriptor[]>
 const MAX_STDERR_BYTES = 64 * 1024;
 const MAX_TEMP_WALK_DEPTH = 16;
 const TEMP_CACHE_DIR_RE = /^(_MEI|agy-?acp)/i;
+const OPENCODE_MODELS_CACHE_TTL_MS = 60_000;
+const OPENCODE_DEFAULT_MODEL_ALIASES = new Set(['opencode/default', 'default']);
+const VALID_OPENCODE_MODEL_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._:@-]+$/;
+
+/**
+ * Strips ANSI terminal escape codes (CSI color/cursor sequences, OSC hyperlinks/titles,
+ * and stray ESC codes) so CLI error messages and responses render cleanly in the UI.
+ */
+export function stripAnsiEscapeCodes(input: string): string {
+  if (!input) {
+    return '';
+  }
+  const esc = String.fromCharCode(27);
+  const bel = String.fromCharCode(7);
+  const csiPattern = new RegExp(`${esc}\\[[0-9;?]*[ -/]*[@-~]`, 'g');
+  const oscPattern = new RegExp(`${esc}\\][^${bel}${esc}]*(?:${bel}|${esc}\\\\)`, 'g');
+  const singleEscPattern = new RegExp(`${esc}[@-Z\\\\-_]`, 'g');
+  return input
+    .replace(oscPattern, '')
+    .replace(csiPattern, '')
+    .replace(singleEscPattern, '');
+}
+
+/**
+ * Parses `opencode models` stdout into clean `NexPilotModelDescriptor` entries,
+ * always keeping `opencode/default` first so users can rely on OpenCode's configured default.
+ */
+export function parseOpenCodeModelsOutput(rawOutput: string): NexPilotModelDescriptor[] {
+  const cleaned = stripAnsiEscapeCodes(rawOutput);
+  const seen = new Set<string>(['opencode/default']);
+  const discovered: NexPilotModelDescriptor[] = [];
+
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const candidate = trimmed.split(/\s+/)[0] ?? '';
+    if (
+      !candidate ||
+      candidate.length > 128 ||
+      !VALID_OPENCODE_MODEL_RE.test(candidate) ||
+      hasUnsafeWindowsShimArg(candidate) ||
+      seen.has(candidate)
+    ) {
+      continue;
+    }
+    seen.add(candidate);
+    discovered.push({
+      id: candidate,
+      name: candidate,
+      providerId: 'opencode',
+    });
+    if (discovered.length >= 100) {
+      break;
+    }
+  }
+
+  if (discovered.length === 0) {
+    return [];
+  }
+
+  return [
+    {
+      id: 'opencode/default',
+      name: 'OpenCode Default',
+      providerId: 'opencode',
+      isDefault: true,
+    },
+    ...discovered,
+  ];
+}
+
+function defaultProbeModels(
+  command: string,
+  args: readonly string[],
+  env: Record<string, string>,
+): string | null {
+  try {
+    return execFileSync(command, [...args], {
+      env,
+      shell: false,
+      windowsHide: true,
+      timeout: 3000,
+      maxBuffer: 512 * 1024,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Guards against CLI binaries printing `--help` / usage banners instead of answering the prompt.
@@ -170,8 +270,11 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
   private readonly env: NodeJS.ProcessEnv;
   private readonly pathExists: (targetPath: string) => boolean;
   private readonly spawnFn: AcpSpawnFn;
+  private readonly probeModelsFn: AcpModelProbeFn;
+  private readonly enableModelProbe: boolean;
   private readonly defaultTimeoutMs: number;
   private readonly customModels?: readonly NexPilotModelDescriptor[];
+  private cachedProbedModels: { expiresAt: number; models: NexPilotModelDescriptor[] } | null = null;
 
   public constructor(
     agentId: AcpAgentId,
@@ -203,6 +306,11 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
         pathExists: this.pathExists,
       });
     this.spawnFn = resolvedOptions.spawnFn ?? defaultSpawn;
+    this.probeModelsFn = resolvedOptions.probeModelsFn ?? defaultProbeModels;
+    const isTestEnv = process.env['VITEST'] === 'true' || process.env['NODE_ENV'] === 'test';
+    this.enableModelProbe =
+      resolvedOptions.enableModelProbe ??
+      (resolvedOptions.probeModelsFn !== undefined || !isTestEnv);
     this.defaultTimeoutMs = resolvedOptions.defaultTimeoutMs ?? 30_000;
     this.customModels = resolvedOptions.models;
   }
@@ -228,7 +336,34 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
   }
 
   public listModels(): NexPilotModelDescriptor[] {
-    const models = this.customModels ?? DEFAULT_ACP_MODELS[this.id];
+    if (this.customModels) {
+      return this.customModels.map((m) => ({ ...m }));
+    }
+    if (this.id === 'opencode' && this.enableModelProbe) {
+      const now = Date.now();
+      if (this.cachedProbedModels && this.cachedProbedModels.expiresAt > now) {
+        return this.cachedProbedModels.models.map((m) => ({ ...m }));
+      }
+      const scan = this.scanner.scanAgent(this.descriptor, { probeVersion: false });
+      if (scan.installed && scan.executablePath) {
+        const sanitizedEnv = sanitizeSubprocessEnv(this.env, this.descriptor.authEnvKeys);
+        const launchSpec = this.resolveLaunchCommand(scan.executablePath, ['models'], sanitizedEnv);
+        if (launchSpec.ok) {
+          const raw = this.probeModelsFn(launchSpec.command, launchSpec.args, sanitizedEnv);
+          if (typeof raw === 'string' && raw.trim().length > 0) {
+            const parsed = parseOpenCodeModelsOutput(raw);
+            if (parsed.length > 0) {
+              this.cachedProbedModels = {
+                expiresAt: now + OPENCODE_MODELS_CACHE_TTL_MS,
+                models: parsed,
+              };
+              return parsed.map((m) => ({ ...m }));
+            }
+          }
+        }
+      }
+    }
+    const models = DEFAULT_ACP_MODELS[this.id];
     return models.map((m) => ({ ...m }));
   }
 
@@ -277,13 +412,17 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
       };
     }
 
+    const effectiveCliModel =
+      this.id === 'opencode' && safeModel && OPENCODE_DEFAULT_MODEL_ALIASES.has(safeModel)
+        ? undefined
+        : safeModel;
     const cliArgs =
       this.id === 'opencode'
-        ? safeModel
-          ? ['run', '--model', safeModel]
+        ? effectiveCliModel
+          ? ['run', '--model', effectiveCliModel]
           : ['run']
-        : safeModel
-          ? ['-p', '--model', safeModel]
+        : effectiveCliModel
+          ? ['-p', '--model', effectiveCliModel]
           : ['-p'];
     const sanitizedEnv = sanitizeSubprocessEnv(this.env, this.descriptor.authEnvKeys);
     const launchSpec = this.resolveLaunchCommand(scan.executablePath, cliArgs, sanitizedEnv);
@@ -379,7 +518,8 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
         cleanup();
         let ok = code === 0 && !timedOut && !aborted && !spawnErrorMessage;
         let error: string | undefined;
-        let trimmedOutput = stdoutText.trim();
+        let trimmedOutput = stripAnsiEscapeCodes(stdoutText).trim();
+        const cleanedStderr = stripAnsiEscapeCodes(stderrText).trim();
         if (ok && looksLikeCliHelpBanner(trimmedOutput)) {
           ok = false;
           trimmedOutput = '';
@@ -390,10 +530,14 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
           } else if (aborted) {
             error = `ABORTED: ${this.id} turn cancelled`;
           } else if (spawnErrorMessage) {
-            error = spawnErrorMessage;
+            error = stripAnsiEscapeCodes(spawnErrorMessage).trim();
           } else {
-            error = stderrText.trim() || `CLI execution failed with exit code ${code ?? 1}`;
+            error =
+              cleanedStderr ||
+              trimmedOutput ||
+              `CLI execution failed with exit code ${code ?? 1}`;
           }
+          trimmedOutput = '';
         }
         resolvePromise({
           ok,
@@ -420,7 +564,10 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
           return;
         }
         stdoutText += text;
-        request.onDelta?.(text);
+        const cleanChunk = stripAnsiEscapeCodes(text);
+        if (cleanChunk) {
+          request.onDelta?.(cleanChunk);
+        }
       });
 
       child.stderr?.on('data', (chunk: Buffer | string) => {

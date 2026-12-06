@@ -221,7 +221,8 @@ export function getBackupSchedulerStatus(
 }
 
 export interface DailyBackupSchedulerOptions {
-  db: DatabaseSync;
+  db?: DatabaseSync;
+  getDb?: () => DatabaseSync | null;
   defaultBranchId?: string;
   outputDir?: string;
   passphrase?: string;
@@ -240,7 +241,8 @@ export interface BackupSchedulerTickResult {
  * smart missed-run catch-up, and non-blocking secondary external path support.
  */
 export class DailyBackupScheduler {
-  private readonly db: DatabaseSync;
+  private readonly staticDb?: DatabaseSync;
+  private readonly getDbFn?: () => DatabaseSync | null;
   private readonly defaultBranchId: string;
   private readonly outputDir?: string;
   private readonly passphrase?: string;
@@ -249,68 +251,96 @@ export class DailyBackupScheduler {
   private lastScheduledDayKey: string | null = null;
 
   constructor(options: DailyBackupSchedulerOptions) {
-    this.db = options.db;
+    if (!options.db && !options.getDb) {
+      throw new Error('DailyBackupScheduler requires either db or getDb');
+    }
+    this.staticDb = options.db;
+    this.getDbFn = options.getDb;
     this.defaultBranchId = options.defaultBranchId ?? 'branch_br1';
     this.outputDir = options.outputDir;
     this.passphrase = options.passphrase;
   }
 
-  private resolvePrimaryBranchId(): string {
-    const row = this.db
+  private getActiveDb(): DatabaseSync | null {
+    if (this.getDbFn) {
+      return this.getDbFn();
+    }
+    return this.staticDb ?? null;
+  }
+
+  private resolvePrimaryBranchId(db: DatabaseSync): string {
+    const row = db
       .prepare('SELECT id FROM branches WHERE is_active = 1 ORDER BY is_local_server DESC, created_at ASC LIMIT 1')
       .get() as { id: string } | undefined;
     return row?.id ?? this.defaultBranchId;
   }
 
-  private persistState(state: Record<string, unknown>, nowIso: string): void {
-    this.db
-      .prepare(
+  private persistState(db: DatabaseSync, state: Record<string, unknown>, nowIso: string): void {
+    try {
+      db.prepare(
         `INSERT INTO settings (key, branch_id, value_json, updated_at)
          VALUES (?, 'GLOBAL', ?, ?)
          ON CONFLICT(key, branch_id) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-      )
-      .run(BACKUP_SCHEDULER_STATE_KEY, JSON.stringify(state), nowIso);
+      ).run(BACKUP_SCHEDULER_STATE_KEY, JSON.stringify(state), nowIso);
+    } catch {
+      // Never crash background scheduler if database was closed or swapped mid-tick
+    }
   }
 
   public tick(now = new Date(), force = false): BackupSchedulerTickResult {
     if (this.running) {
       return { ran: false, reason: 'not_due' };
     }
-    const schedule = readBackupScheduleConfig(this.db);
-    if (!schedule.enabled && !force) {
-      return { ran: false, reason: 'disabled' };
+    const db = this.getActiveDb();
+    if (!db) {
+      return { ran: false, reason: 'not_due' };
     }
 
+    let triggerReason: BackupSchedulerTickResult['reason'] | null = force ? 'manual' : null;
+    let schedule: BackupScheduleConfig;
     const nowMs = now.getTime();
-    const latest = getLatestDailyOrAnyBackupAt(this.db);
     const dayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
-    let triggerReason: BackupSchedulerTickResult['reason'] | null = force ? 'manual' : null;
-    if (!triggerReason) {
-      const scheduledTodayMs = new Date(
-        now.getFullYear(),
-        now.getMonth(),
-        now.getDate(),
-        schedule.hour,
-        schedule.minute,
-        0,
-        0,
-      ).getTime();
-
-      const latestMs = latest ? Date.parse(latest.created_at) : 0;
-      const staleOverThreshold =
-        !latest ||
-        (Number.isFinite(latestMs) && nowMs - latestMs >= schedule.catch_up_after_hours * 3_600_000);
-
-      if (staleOverThreshold) {
-        triggerReason = 'catch_up';
-      } else if (
-        nowMs >= scheduledTodayMs &&
-        this.lastScheduledDayKey !== dayKey &&
-        (!Number.isFinite(latestMs) || latestMs < scheduledTodayMs)
-      ) {
-        triggerReason = 'scheduled_time';
+    try {
+      schedule = readBackupScheduleConfig(db);
+      if (!schedule.enabled && !force) {
+        return { ran: false, reason: 'disabled' };
       }
+
+      const latest = getLatestDailyOrAnyBackupAt(db);
+      if (!triggerReason) {
+        const scheduledTodayMs = new Date(
+          now.getFullYear(),
+          now.getMonth(),
+          now.getDate(),
+          schedule.hour,
+          schedule.minute,
+          0,
+          0,
+        ).getTime();
+
+        const latestMs = latest ? Date.parse(latest.created_at) : 0;
+        const staleOverThreshold =
+          !latest ||
+          (Number.isFinite(latestMs) && nowMs - latestMs >= schedule.catch_up_after_hours * 3_600_000);
+
+        if (staleOverThreshold) {
+          triggerReason = 'catch_up';
+        } else if (
+          nowMs >= scheduledTodayMs &&
+          this.lastScheduledDayKey !== dayKey &&
+          (!Number.isFinite(latestMs) || latestMs < scheduledTodayMs)
+        ) {
+          triggerReason = 'scheduled_time';
+        }
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        ran: false,
+        reason: triggerReason ?? 'not_due',
+        error: msg,
+      };
     }
 
     if (!triggerReason) {
@@ -320,9 +350,9 @@ export class DailyBackupScheduler {
     this.running = true;
     const nowIso = now.toISOString();
     try {
-      const branchId = this.resolvePrimaryBranchId();
+      const branchId = this.resolvePrimaryBranchId(db);
       const isMonthlyDay = now.getDate() === 1;
-      const backup = createEncryptedBackup(this.db, {
+      const backup = createEncryptedBackup(db, {
         branchId,
         backupType: isMonthlyDay ? 'monthly_encrypted' : 'daily_encrypted',
         outputDir: this.outputDir,
@@ -332,10 +362,11 @@ export class DailyBackupScheduler {
         now,
       });
 
-      const deepCheck = verifyBackupDeep(this.db, backup.id, this.passphrase);
+      const deepCheck = verifyBackupDeep(db, backup.id, this.passphrase);
       this.lastScheduledDayKey = dayKey;
       const hasWarning = backup.secondaryCopyStatus === 'warning';
       this.persistState(
+        db,
         {
           last_verified_at: deepCheck.verifiedAt,
           last_status: hasWarning ? 'warning' : 'ok',
@@ -355,6 +386,7 @@ export class DailyBackupScheduler {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       this.persistState(
+        db,
         {
           last_status: 'error',
           last_error: msg,
@@ -376,7 +408,11 @@ export class DailyBackupScheduler {
       return;
     }
     this.timer = setInterval(() => {
-      this.tick(new Date(), false);
+      try {
+        this.tick(new Date(), false);
+      } catch {
+        // Never allow background backup interval errors to crash the server process
+      }
     }, intervalMs);
     this.timer.unref();
   }
