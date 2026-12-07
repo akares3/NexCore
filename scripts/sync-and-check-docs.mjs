@@ -31,13 +31,22 @@ function latestSignedPhase() {
   return Math.max(...nums);
 }
 
+function signedCommitForPhase(n) {
+  return execFileSync('git', ['rev-parse', '--short', `phase-${n}-accepted^{commit}`], {
+    cwd: ROOT,
+    encoding: 'utf8',
+  }).trim();
+}
+
 const GRAPH = 'docs/business/understand/knowledge-graph.json';
 
 function sync(n) {
+  const signedCommit = signedCommitForPhase(n);
   let text = read(GRAPH);
   text = text
     .replace(/("signed_phase":\s*)\d+/, `$1${n}`)
     .replace(/("signed_tag":\s*")[^"]*(")/, `$1phase-${n}-accepted$2`)
+    .replace(/("signed_commit":\s*")[^"]*(")/, `$1${signedCommit}$2`)
     .replace(/("next_phase":\s*)\d+/, `$1${n + 1}`)
     .replace(/("accepted_phases":\s*")[^"]*(")/, `$10..${n}$2`);
   text = text.replace(/(\{\s*"id":\s*(\d+),[^}]*?"status":\s*")(\w+)(")/g, (_m, pre, id, _old, post) => {
@@ -46,7 +55,9 @@ function sync(n) {
     return `${pre}${status}${post}`;
   });
   fs.writeFileSync(path.join(ROOT, GRAPH), text, 'utf8');
-  console.log(`docs:sync OK — knowledge-graph.json aligned to phase-${n}-accepted (next: ${n + 1})`);
+  console.log(
+    `docs:sync OK — knowledge-graph.json aligned to phase-${n}-accepted (${signedCommit}, next: ${n + 1})`,
+  );
 }
 
 const REQUIRED_FILES = [
@@ -117,8 +128,14 @@ function check(n) {
 
   if (exists(GRAPH)) {
     const g = JSON.parse(read(GRAPH));
+    const expectedCommit = signedCommitForPhase(n);
     if (g.verified_baseline?.signed_phase !== n) {
       problems.push(`${GRAPH}: signed_phase=${g.verified_baseline?.signed_phase}, expected ${n} (run pnpm docs:sync)`);
+    }
+    if (g.verified_baseline?.signed_commit !== expectedCommit) {
+      problems.push(
+        `${GRAPH}: signed_commit=${g.verified_baseline?.signed_commit}, expected ${expectedCommit} (run pnpm docs:sync)`,
+      );
     }
     if (g.verified_baseline?.next_phase !== n + 1) {
       problems.push(`${GRAPH}: next_phase should be ${n + 1} (run pnpm docs:sync)`);

@@ -120,6 +120,8 @@ const OPENCODE_DEFAULT_MODEL_ALIASES = new Set(['opencode/default', 'default']);
 const VALID_OPENCODE_MODEL_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._:@-]+$/;
 export const DEFAULT_ACP_IDLE_TIMEOUT_MS = 180_000;
 export const DEFAULT_OPENCODE_POST_OUTPUT_IDLE_MS = 12_000;
+export const ACP_TIMEOUT_PARTIAL_NOTE_AR =
+  '> ملاحظة: انتهت مهلة الانتظار؛ تم حفظ الجزء الذي وصل من الرد.';
 
 /**
  * Strips ANSI terminal escape codes (CSI color/cursor sequences, OSC hyperlinks/titles,
@@ -600,14 +602,26 @@ export class AcpCliProviderAdapter implements NexPilotProviderAdapter {
           trimmedOutput = '';
           error = `PROVIDER_CLI_PROTOCOL_ERROR: ${this.id} printed a CLI help banner instead of model output`;
         } else if (
-          (idleSettledAfterOutput || timedOut) &&
+          idleSettledAfterOutput &&
           hasRealOutput &&
           !aborted &&
           !spawnErrorMessage
         ) {
-          // Preserve complete or partial model output instead of erasing it when CLI lingers/times out
+          // OpenCode printed its answer and lingered silently on Windows: preserve cleanly with no warning
           ok = true;
           error = undefined;
+        } else if (
+          timedOut &&
+          hasRealOutput &&
+          !aborted &&
+          !spawnErrorMessage
+        ) {
+          // Full inactivity timeout expired after real output arrived: preserve output + append light note
+          ok = true;
+          error = undefined;
+          const noteSuffix = `\n\n${ACP_TIMEOUT_PARTIAL_NOTE_AR}`;
+          trimmedOutput = `${trimmedOutput}${noteSuffix}`;
+          request.onDelta?.(noteSuffix);
         } else if (!ok) {
           if (timedOut) {
             error = `TIMEOUT: ${this.id} exceeded ${timeoutMs}ms`;

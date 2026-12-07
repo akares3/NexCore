@@ -5,7 +5,7 @@
   "verified_baseline": {
     "signed_phase": 12,
     "signed_tag": "phase-12-accepted",
-    "signed_commit": "d8768ba",
+    "signed_commit": "605bfdf",
     "next_phase": 13
   },
   "core_numbers": {

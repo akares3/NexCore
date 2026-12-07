@@ -12,6 +12,7 @@ import '@nexcore/accounting';
 import '@nexcore/inventory';
 import '@nexcore/pos';
 import {
+  ACP_TIMEOUT_PARTIAL_NOTE_AR,
   AcpCliProviderAdapter,
   DEFAULT_ACP_IDLE_TIMEOUT_MS,
   LocalAgentScanner,
@@ -221,6 +222,49 @@ describe('UI & NexPilot Surgical Hotfix — ACP Timeout Preservation, Auto-Lock 
     expect(silentRes.ok).toBe(false);
     expect(silentRes.outputText).toBe('');
     expect(silentRes.error).toMatch(/^TIMEOUT:/);
+
+    // 4. Full inactivity timeout AFTER partial output (postOutputIdleMs disabled) preserves text + appends light note
+    const fullTimeoutPartialAdapter = new AcpCliProviderAdapter({
+      agentId: 'opencode',
+      scanner,
+      env: fakeEnv,
+      pathExists,
+      defaultTimeoutMs: 120,
+      postOutputIdleMs: 0,
+      spawnFn: () => {
+        const emitter = new EventEmitter();
+        const stdout = new PassThrough();
+        const stderr = new PassThrough();
+        const stdin = new PassThrough();
+        const proc: AcpSpawnProcess = {
+          stdout,
+          stderr,
+          stdin,
+          killed: false,
+          kill: () => {
+            proc.killed = true;
+            setImmediate(() => emitter.emit('close', null, 'SIGTERM'));
+            return true;
+          },
+          on(event, listener) {
+            emitter.on(event, listener);
+            return proc;
+          },
+        };
+        setTimeout(() => {
+          stdout.write(Buffer.from('الجزء الأول من التحليل'));
+        }, 20);
+        return proc;
+      },
+    });
+
+    const partialTimeoutRes = await fullTimeoutPartialAdapter.streamTurn({
+      prompt: 'تحليل طويل',
+      timeoutMs: 120,
+    });
+    expect(partialTimeoutRes.ok).toBe(true);
+    expect(partialTimeoutRes.outputText).toContain('الجزء الأول من التحليل');
+    expect(partialTimeoutRes.outputText).toContain(ACP_TIMEOUT_PARTIAL_NOTE_AR);
   });
 
   it('[HOTFIX-AUTOLOCK-NO-DOUBLE] prevents background 401 from kicking locked screen to LoginScreen and always clears screenLocked on logout/login/unauthorized', async () => {
@@ -331,5 +375,16 @@ describe('UI & NexPilot Surgical Hotfix — ACP Timeout Preservation, Auto-Lock 
     expect(pilotSource).toContain('animate-pulse');
     expect(pilotSource).toContain('streamingElapsedSec');
     expect(pilotSource).toContain('إعادة المحاولة');
+    expect(pilotSource).toContain('${streamingElapsedSec} ث');
+
+    const formatMod = await loadClientModule<{
+      translateError: (raw: string, lang?: 'ar' | 'en') => string;
+    }>('../client/src/lib/format.ts');
+    expect(formatMod.translateError('BRANCH_NOT_FOUND: x', 'ar')).toBe('الفرع غير موجود.');
+    expect(formatMod.translateError('BRANCH_NOT_FOUND: x', 'en')).toBe('Branch not found');
+    expect(formatMod.translateError('DB_RESET_LOCKED: lock', 'en')).toContain('reopened safely');
+    expect(formatMod.translateError('DB_RESTORE_LOCKED: lock', 'ar')).toContain('القاعدة السابقة بأمان');
+    expect(formatMod.translateError('TIMEOUT: opencode exceeded 180000ms', 'ar')).toContain('انتهت مهلة انتظار');
+    expect(formatMod.translateError('TIMEOUT: opencode exceeded 180000ms', 'en')).toContain('timed out');
   });
 });

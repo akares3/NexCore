@@ -223,6 +223,14 @@ export function translateError(raw: string, lang: LanguageCode = 'ar'): string {
     if (raw.includes('LICENSE_MACHINE_MISMATCH')) return 'License key is bound to another machine';
     if (raw.includes('INVALID_LICENSE')) return 'Invalid license key';
     if (raw.includes('PLUGIN_DISABLED')) return 'This module is disabled for the current branch';
+    if (raw.includes('BRANCH_NOT_FOUND')) return 'Branch not found';
+    if (raw.includes('DB_RESET_LOCKED')) {
+      return 'Database reset blocked because the file is temporarily in use. Previous database reopened safely.';
+    }
+    if (raw.includes('DB_RESTORE_LOCKED')) {
+      return 'Database restore blocked because the file is temporarily in use. Previous database reopened safely.';
+    }
+    if (raw.includes('TIMEOUT:')) return 'Assistant response timed out. Please try again.';
     return raw;
   }
   if (!raw) return 'حدث خطأ غير متوقع';
@@ -270,6 +278,18 @@ export function translateError(raw: string, lang: LanguageCode = 'ar'): string {
   }
   if (raw.includes('PLUGIN_DISABLED')) {
     return 'هذه الوحدة معطّلة حالياً في هذا الفرع.';
+  }
+  if (raw.includes('BRANCH_NOT_FOUND')) {
+    return 'الفرع غير موجود.';
+  }
+  if (raw.includes('DB_RESET_LOCKED')) {
+    return 'تعذّر إعادة تهيئة قاعدة البيانات لأن الملف مستخدم مؤقتاً. تم إعادة فتح القاعدة السابقة بأمان.';
+  }
+  if (raw.includes('DB_RESTORE_LOCKED')) {
+    return 'تعذّر استبدال قاعدة البيانات لأن الملف مستخدم مؤقتاً. تم إعادة فتح القاعدة السابقة بأمان.';
+  }
+  if (raw.includes('TIMEOUT:')) {
+    return 'انتهت مهلة انتظار رد المساعد. يمكنك إعادة المحاولة.';
   }
   return raw;
 }

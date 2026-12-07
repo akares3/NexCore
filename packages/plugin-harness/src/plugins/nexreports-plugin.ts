@@ -1678,7 +1678,16 @@ export const reportsPosRegisterAction = defineAction<PosRegisterInput, PosRegist
                 op.amount_piasters,
                 o.discount_piasters,
                 o.service_charge_piasters,
-                o.tax_piasters
+                o.tax_piasters,
+                COALESCE((
+                  SELECT SUM(jl.debit_piasters - jl.credit_piasters)
+                  FROM journal_entries je
+                  JOIN journal_lines jl ON jl.journal_entry_id = je.id
+                  JOIN accounts a ON a.id = jl.account_id
+                  WHERE je.reference_type = 'pos_refund'
+                    AND je.reference_id = o.id
+                    AND a.system_role = 'vat_output_payable'
+                ), 0) AS refunded_vat_piasters
          FROM order_payments op
          JOIN orders o ON o.id = op.order_id
          JOIN users u ON u.id = o.created_by
@@ -1717,6 +1726,7 @@ export const reportsPosRegisterAction = defineAction<PosRegisterInput, PosRegist
       discount_piasters: number;
       service_charge_piasters: number;
       tax_piasters: number;
+      refunded_vat_piasters: number;
     }>;
 
     let grossSales = 0;
@@ -1738,7 +1748,7 @@ export const reportsPosRegisterAction = defineAction<PosRegisterInput, PosRegist
       if (!seenOrders.has(p.order_number)) {
         seenOrders.add(p.order_number);
         if (p.order_status !== 'refunded') {
-          vatTotal += Number(p.tax_piasters);
+          vatTotal += Math.max(0, Number(p.tax_piasters) - Number(p.refunded_vat_piasters ?? 0));
         }
         serviceTotal += Number(p.service_charge_piasters);
       }
@@ -1759,7 +1769,24 @@ export const reportsPosRegisterAction = defineAction<PosRegisterInput, PosRegist
       .prepare(
         `SELECT COALESCE(SUM(o.discount_piasters), 0) AS discount_total,
                 COALESCE(SUM(o.service_charge_piasters), 0) AS service_total,
-                COALESCE(SUM(CASE WHEN o.status != 'refunded' THEN o.tax_piasters ELSE 0 END), 0) AS order_vat_total
+                COALESCE(SUM(
+                  CASE
+                    WHEN o.status != 'refunded' THEN
+                      MAX(
+                        0,
+                        o.tax_piasters - COALESCE((
+                          SELECT SUM(jl.debit_piasters - jl.credit_piasters)
+                          FROM journal_entries je
+                          JOIN journal_lines jl ON jl.journal_entry_id = je.id
+                          JOIN accounts a ON a.id = jl.account_id
+                          WHERE je.reference_type = 'pos_refund'
+                            AND je.reference_id = o.id
+                            AND a.system_role = 'vat_output_payable'
+                        ), 0)
+                      )
+                    ELSE 0
+                  END
+                ), 0) AS order_vat_total
          FROM orders o
          WHERE substr(o.created_at, 1, 10) >= ?
            AND substr(o.created_at, 1, 10) <= ?

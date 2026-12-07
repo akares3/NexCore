@@ -1171,7 +1171,7 @@ export function PilotPage(props: {
                               {tx('جاري التفكير...', 'Thinking...')}
                             </span>
                             <span className="rounded bg-[var(--surface-base)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
-                              {streamingElapsedSec}s
+                              {lang === 'ar' ? `${streamingElapsedSec} ث` : `${streamingElapsedSec}s`}
                             </span>
                           </div>
                         ) : null}

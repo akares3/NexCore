@@ -1,6 +1,6 @@
 # مصفوفة المقارنة والتحليل المعماري مع ERPNext و Twenty و SAP Design System و Odoo
 
-> **الغرض من الوثيقة:** توثيق نتائج الفحص المعماري Clean-Room لمستودع **ERPNext** (`D:\Brave Downloads\Gits\erpnext`) و**Twenty CRM** (`D:\Brave Downloads\Gits\twenty`) و**SAP Design System (Fiori / Horizon)** وموديولات **Odoo**، ومقارنتها بنظام **NexCore** (**61 جدول**، **16 Trigger**، **35 حساب**، **129 Action**، موقّع حتى **`phase-10-accepted`**).
+> **الغرض من الوثيقة:** توثيق نتائج الفحص المعماري Clean-Room لمستودع **ERPNext** (`D:\Brave Downloads\Gits\erpnext`) و**Twenty CRM** (`D:\Brave Downloads\Gits\twenty`) و**SAP Design System (Fiori / Horizon)** وموديولات **Odoo**، ومقارنتها بنظام **NexCore** (**61 جدول**، **16 Trigger**، **35 حساب**، **159 Action**، موقّع حتى **`phase-12-accepted`**).
 > *(كل القرارات Clean-Room TypeScript 100% بدون أي نسخ من رخص GPLv3 أو AGPLv3.)*
 
 ---
@@ -34,9 +34,11 @@
 | **الجرد المستمر الحقيقي (`opening`, `recordWaste`, `reconcile`, `purchases`, `transfers`) + منع الحركات في فترة مغلقة** | `stock_entry.py` + `stock_controller.py` | ✅ **مُنجزة ومختبرة آلياً بـ `0` فرق (`Phase 7` + `Pre-Phase 10`)** |
 | **قفل الفترة + خيار سند إقفال الأرباح والخسائر للأرباح المبقاة (`3030`) دون تصفير تقارير الشهر** | `period_closing_voucher.py` | ✅ **مُنجزة (`accounting.period.close` مع `close_to_retained_earnings: true`)** |
 | **واجهات القدرات الجاهزة في الباك-إند + `Ledger Preview` + تقارير `NexReports Layer A` (`Balance Sheet`, `GL Detail`, `AR/AP Aging`, `Gross Profit`, `Stock-vs-GL Parity`, `POS Register` + منشئ التقارير بالـ `Developer PIN`)** | ERPNext Reports + `ledger_preview.js` | ✅ **مُنجزة وموقّعة (`phase-10-accepted` — `ADR-021`)** |
-| **جاهزية `V1.0` الكاملة: فك ربط الـ 5 مناطق + `UI Slots` + ترخيص `Ed25519 + Machine ID` + شات `NexPilot` المدمج (`ACP` + `Ollama`) + طابعة حرارية `TCP 9100 / USB Spooler` + `Supabase` + `DESIGN.md` وبوابة الجودة** | `OpenMausBot` (Apache-2.0) + `t3code` + ESC/POS | 🔜 **`Phase 11` *(المرحلة النشطة التالية)*** |
-| **تغليف برنامج Windows دبل كليك (`Electron .exe`) واستبدال `apps/desktop` التجريبية** | `t3code` desktop + Electron | 🔜 **`Phase 12` *(آخر مرحلة في V1.0)*** |
-| **دورة `Draft → Submitted → Amend` + `PO/GRN` + `FEFO` + `Sub-Recipes` + `Coupons` + `Cost Centers` + `Light HR` + `ETA` (الأولوية #1 بعد الإطلاق) تليها الإضافات القطاعية (`NexCustody`, `NexContracting`, `NexFurniture`)** | ERPNext Buying / Stock / Accounts | 🔜 **`Phase 13 / V2.1 (v2.6)` — Additive Migrations** |
+| **جاهزية `V1.0` الكاملة: فك ربط الـ 5 مناطق + `UI Slots` + ترخيص `Ed25519 + Machine ID` + شات `NexPilot` المدمج (`ACP` + `Ollama`) + طابعة حرارية `TCP 9100 / USB Spooler` + `Supabase` + `DESIGN.md` وبوابة الجودة** | `OpenMausBot` (Apache-2.0) + `t3code` + ESC/POS | ✅ **مُنجزة وموقّعة (`phase-11-accepted` — `ADR-022`)** |
+| **التثبيت الجراحي لعيوب الفحص الميداني + `Hybrid NexPilot` الآمن لكل مستخدم + الطباعة المزدوجة وجدولة النسخ و`Auto-Lock` (0 تعديل DDL)** | ERPNext + Twenty CRM + Field Audit | ✅ **مُنجزة وموقّعة (`phase-12-accepted` — `ADR-023`)** |
+| **دورة `Draft → Submitted → Amend` + `1220 stock_in_transit` + `PO/GRN/LCV` + `FEFO` + `AR/AP Allocations` + `Cost Centers` + إضافات `Bucket B` + تطويرات `NexCRM`** | ERPNext Buying / Stock / Accounts + Twenty CRM | 🔜 **`Phase 13` *(المرحلة النشطة التالية على 4 موجات `13A..13D` — `v2.6` Additive Migrations)*** |
+| **تغليف برنامج Windows الواحد دبل كليك (`NexCore-Setup.exe`: `Primary Hub` + `Terminal`) + ربط موبايل `/pulse` على `Supabase Auth JWT`** | `t3code` desktop + Electron (`ADR-014`) | 🔜 **`Phase 14` *(التغليف النهائي لمرة واحدة بعد اختبار كل السيستم بـ `pnpm start`)*** |
+| **الفاتورة والإيصال الإلكتروني المصري (`ETA`) + `Auto-Update`، تليها الإضافات القطاعية (`NexCustody`، `NexContracting`، `NexFurniture`)** | Egypt ETA + Vertical Plugins | 🔜 **`V1.1` ثم `V2`** |
 
 ---
 

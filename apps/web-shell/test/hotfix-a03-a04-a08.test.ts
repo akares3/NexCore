@@ -313,6 +313,43 @@ describe('Surgical Hotfix — A-04 Backup Dir, A-08 Refunded VAT Parity, A-03 Br
       };
       expect(shiftReg.order_vat_piasters).toBe(keptAdded.tax_piasters);
       expect(shiftReg.vat_total_piasters).toBe(keptAdded.tax_piasters);
+
+      // 3. Partial refund on the kept order: order stays 'completed' while GL reverses proportional VAT -> MUST still match gl_vat to 0 piasters
+      const partialRefundAmt = Math.floor(keptAdded.total_piasters / 2);
+      executeRegisteredAction(
+        'pos.order.refund',
+        {
+          order_id: orderKeep.order_id,
+          amount_piasters: partialRefundAmt,
+          restock: 0,
+          reason: 'A-08 partial refund VAT parity verification',
+          approved_by_user_id: 'user_owner_default',
+        },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_nasr_1' },
+      );
+
+      const postPartialFull = executeRegisteredAction(
+        'reports.builtin.posRegister',
+        { branch_id: 'branch_nasr', from_date: '2026-01-01', to_date: today },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_nasr_1' },
+      ).data as {
+        order_vat_piasters: number;
+        gl_vat_collected_piasters: number;
+        vat_total_piasters: number;
+      };
+      expect(postPartialFull.order_vat_piasters).toBe(postPartialFull.gl_vat_collected_piasters);
+      expect(postPartialFull.vat_total_piasters).toBe(postPartialFull.gl_vat_collected_piasters);
+
+      const postPartialShift = executeRegisteredAction(
+        'reports.builtin.posRegister',
+        { branch_id: 'branch_nasr', shift_id: shift.shift_id, from_date: today, to_date: today },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_nasr_1' },
+      ).data as {
+        order_vat_piasters: number;
+        vat_total_piasters: number;
+      };
+      expect(postPartialShift.order_vat_piasters).toBeLessThan(keptAdded.tax_piasters);
+      expect(postPartialShift.vat_total_piasters).toBe(postPartialShift.order_vat_piasters);
     } finally {
       db.close();
     }
