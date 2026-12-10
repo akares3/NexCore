@@ -1,0 +1,145 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { expect, test } from '@playwright/test';
+import {
+  loginViaPinPad,
+  startIsolatedNexCoreServer,
+  type LiveServerHandle,
+} from './helpers/live-server.js';
+
+let server: LiveServerHandle | undefined;
+
+function getServer(): LiveServerHandle {
+  if (!server) {
+    throw new Error('Isolated E2E server did not start');
+  }
+  return server;
+}
+
+test.describe('NexCore Core Live Flows (Auth, Auto-Lock, Backups, NexPilot Chat)', () => {
+  test.beforeAll(async () => {
+    server = await startIsolatedNexCoreServer('demo');
+  });
+
+  test.afterAll(async () => {
+    await server?.stop();
+  });
+
+  test('1. PIN login, Auto-Lock, background 401 stays on lock modal (no double-logout), and unlock', async ({
+    page,
+  }) => {
+    const srv = getServer();
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await loginViaPinPad(page, srv.url, '0000');
+
+    // Lock screen via topbar lock button
+    await page.locator('[data-testid="instant-lock-btn"]').click();
+    const lockModal = page.locator('[data-testid="auto-lock-modal"]');
+    await expect(lockModal).toBeVisible();
+
+    // Trigger a background 401 while locked — must NOT bounce user to LoginScreen
+    const bgStatus = await page.evaluate(async () => {
+      const res = await fetch('/api/bootstrap', { credentials: 'include' });
+      return res.status;
+    });
+    expect(bgStatus).toBe(401);
+
+    // Still on Auto-Lock modal, NOT kicked back to the full LoginScreen PIN pad
+    await expect(lockModal).toBeVisible();
+    await expect(page.locator('#auto-lock-pin')).toBeVisible();
+
+    // Unlock cleanly with Owner PIN
+    await page.locator('#auto-lock-pin').fill('0000');
+    await lockModal.locator('button[type="submit"]').click();
+    await expect(lockModal).toBeHidden();
+    await expect(page.locator('[data-testid="instant-lock-btn"]')).toBeVisible();
+
+    // Verify authenticated session is restored
+    const meRes = await page.request.get(`${srv.url}/api/auth/me`);
+    expect(meRes.status()).toBe(200);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('2. Create encrypted backup in adjacent directory and verify integrity via UI', async ({
+    page,
+  }) => {
+    const srv = getServer();
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await loginViaPinPad(page, srv.url, '0000');
+
+    // Navigate to Settings -> Backups tab
+    await page.goto(`${srv.url}/settings/backups`, { waitUntil: 'domcontentloaded' });
+    const createBtn = page.getByRole('button', { name: /أخذ نسخة احتياطية مشفّرة الآن/ });
+    await expect(createBtn).toBeVisible();
+    await createBtn.click();
+
+    // Wait for backup row to appear with AES-256 badge
+    await expect(page.getByText('AES-256 محقق').first()).toBeVisible();
+
+    // Confirm physical .nxcbk file exists in the backups/ folder adjacent to active SQLite DB
+    const expectedBackupDir = path.resolve(path.dirname(srv.dbPath), 'backups');
+    expect(path.resolve(srv.backupDir)).toBe(expectedBackupDir);
+    const files = fs.readdirSync(expectedBackupDir).filter((f) => f.endsWith('.nxcbk'));
+    expect(files.length).toBeGreaterThanOrEqual(1);
+
+    // Trigger deep backup verification from the UI
+    const verifyBtn = page.getByRole('button', { name: /فحص النسخة|Verify/ }).first();
+    await expect(verifyBtn).toBeVisible();
+    await verifyBtn.click();
+
+    // Expect integrity verification success badge
+    await expect(page.getByText(/سليم \(\d+\)|OK \(\d+\)/).first()).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('3. NexPilot chat opens with fixed viewport-bounded height and clean layout', async ({
+    page,
+  }) => {
+    const srv = getServer();
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await loginViaPinPad(page, srv.url, '0000');
+
+    await page.goto(`${srv.url}/pilot`, { waitUntil: 'domcontentloaded' });
+    const chatInput = page.getByPlaceholder(/اكتب رسالتك هنا|Type your message/);
+    await expect(chatInput).toBeVisible();
+    await expect(page.getByRole('button', { name: /المساعد الذكي|Copilot/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /المقترحات|Proposals/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /الإعدادات|Config/ }).last()).toBeVisible();
+
+    // Locate the fixed-height chat card container holding the input & message stream
+    const chatMetrics = await chatInput.evaluate((el) => {
+      let cur: HTMLElement | null = el.parentElement;
+      while (cur) {
+        const cls = cur.className;
+        if (typeof cls === 'string' && cls.includes('overflow-hidden') && cls.includes('flex-col')) {
+          const rect = cur.getBoundingClientRect();
+          const style = getComputedStyle(cur);
+          return {
+            height: rect.height,
+            overflowY: style.overflowY,
+            found: true,
+          };
+        }
+        cur = cur.parentElement;
+      }
+      return { height: 0, overflowY: '', found: false };
+    });
+
+    const viewport = page.viewportSize();
+    expect(viewport).not.toBeNull();
+    expect(chatMetrics.found).toBe(true);
+    if (viewport) {
+      // h-[calc(100vh-220px)] min-h-[460px] on 820px viewport => ~600px
+      expect(chatMetrics.height).toBeGreaterThanOrEqual(450);
+      expect(chatMetrics.height).toBeLessThanOrEqual(viewport.height - 100);
+    }
+    expect(chatMetrics.overflowY).toBe('hidden');
+    expect(pageErrors).toEqual([]);
+  });
+});

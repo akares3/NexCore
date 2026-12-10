@@ -14,5 +14,7 @@ coverage/
 license.key
 .nexcore-demo/
 .obsidian/
+playwright-report/
+test-results/
 .DS_Store
 Thumbs.db

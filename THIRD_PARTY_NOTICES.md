@@ -17,6 +17,7 @@ NexCore includes clean-room TypeScript adaptations inspired by or derived from p
 ## 2. Active Phase 12 Permissive Attributions (`Hybrid NexPilot`)
 - **`humanizer` (`blader/humanizer`) — MIT License:** Clean-room writing-style inspiration for natural, concise Arabic/English business phrasing with zero robotic boilerplate in `packages/nexpilot/src/persona-prompt.ts` (`buildNexPilotPersonaPrompt`).
 - **`i-have-adhd` (`ayghri/i-have-adhd`) — MIT License:** Clean-room formatting inspiration for concise top-takeaway + short bullet summaries + clear next-action prompts in `packages/nexpilot/src/persona-prompt.ts`.
+- **`Playwright` (`@playwright/test`) — Apache-2.0 License** (Copyright Microsoft Corporation): Deterministic browser and Electron E2E verification harness (`playwright.config.ts`, `e2e/*.spec.ts`) powering `pnpm test:e2e` and `pnpm gate:full`.
 - Future `Phase 13–14` clean-room references (hardware USB bridge, installer packaging, Egyptian e-invoicing ETA) will continue to be logged here strictly under license separation.
 
 ## 3. Strict Non-Copied Clean-Room References Only (Copyleft Isolation)

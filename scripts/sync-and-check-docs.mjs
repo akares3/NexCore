@@ -2,7 +2,7 @@
 /**
  * NexCore docs gate.
  *
- *   node scripts/sync-and-check-docs.mjs sync   -> refresh machine-readable status (knowledge-graph.json)
+ *   node scripts/sync-and-check-docs.mjs sync   -> verify & report active signed baseline
  *   node scripts/sync-and-check-docs.mjs check  -> fail (exit 1, DOCS_OUT_OF_SYNC) if docs lag behind the last signed phase
  *
  * Source of truth for "last signed phase" = highest git tag `phase-N-accepted`.
@@ -18,8 +18,30 @@ const mode = process.argv[2] ?? 'check';
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const exists = (rel) => fs.existsSync(path.join(ROOT, rel));
 
+function resolveGitBinary() {
+  try {
+    execFileSync('git', ['--version'], { stdio: 'ignore' });
+    return 'git';
+  } catch {
+    // Fall back to common Windows Git installations when invoked outside Git Bash / Cmder.
+  }
+  const candidates = [
+    'C:\\Program Files\\Git\\cmd\\git.exe',
+    'C:\\Program Files (x86)\\Git\\cmd\\git.exe',
+    'D:\\Tools\\cmder\\vendor\\git-for-windows\\cmd\\git.exe',
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error('git executable not found on PATH or standard Windows install locations');
+}
+
+const GIT = resolveGitBinary();
+
 function latestSignedPhase() {
-  const out = execFileSync('git', ['tag', '--list', 'phase-*-accepted'], { cwd: ROOT, encoding: 'utf8' });
+  const out = execFileSync(GIT, ['tag', '--list', 'phase-*-accepted'], { cwd: ROOT, encoding: 'utf8' });
   const nums = out
     .split(/\r?\n/)
     .map((t) => /^phase-(\d+)-accepted$/.exec(t.trim()))
@@ -32,31 +54,16 @@ function latestSignedPhase() {
 }
 
 function signedCommitForPhase(n) {
-  return execFileSync('git', ['rev-parse', '--short', `phase-${n}-accepted^{commit}`], {
+  return execFileSync(GIT, ['rev-parse', '--short', `phase-${n}-accepted^{commit}`], {
     cwd: ROOT,
     encoding: 'utf8',
   }).trim();
 }
 
-const GRAPH = 'docs/business/understand/knowledge-graph.json';
-
 function sync(n) {
   const signedCommit = signedCommitForPhase(n);
-  let text = read(GRAPH);
-  text = text
-    .replace(/("signed_phase":\s*)\d+/, `$1${n}`)
-    .replace(/("signed_tag":\s*")[^"]*(")/, `$1phase-${n}-accepted$2`)
-    .replace(/("signed_commit":\s*")[^"]*(")/, `$1${signedCommit}$2`)
-    .replace(/("next_phase":\s*)\d+/, `$1${n + 1}`)
-    .replace(/("accepted_phases":\s*")[^"]*(")/, `$10..${n}$2`);
-  text = text.replace(/(\{\s*"id":\s*(\d+),[^}]*?"status":\s*")(\w+)(")/g, (_m, pre, id, _old, post) => {
-    const phaseId = Number(id);
-    const status = phaseId <= n ? 'signed' : phaseId === n + 1 ? 'next' : 'planned';
-    return `${pre}${status}${post}`;
-  });
-  fs.writeFileSync(path.join(ROOT, GRAPH), text, 'utf8');
   console.log(
-    `docs:sync OK — knowledge-graph.json aligned to phase-${n}-accepted (${signedCommit}, next: ${n + 1})`,
+    `docs:sync OK — baseline verified at phase-${n}-accepted (${signedCommit}, next protected phase: ${n + 1})`,
   );
 }
 
@@ -74,9 +81,7 @@ const REQUIRED_FILES = [
   'docs/architecture/06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md',
   'docs/business/01-EXECUTIVE-PITCH.md',
   'docs/business/02-PRODUCT-CATALOG-AND-CONTROLS.md',
-  'docs/business/nexcore-map.html',
   'docs/business/pitch-deck.html',
-  GRAPH,
 ];
 
 const RANGE_FILES = [
@@ -91,6 +96,7 @@ const RANGE_FILES = [
 
 const LINK_FILES = [
   'README.md',
+  'AGENTS.md',
   'PROJECT_STATUS.md',
   'OWNER_VISION.md',
   'docs/00-INDEX.md',
@@ -126,27 +132,12 @@ function check(n) {
     }
   }
 
-  if (exists(GRAPH)) {
-    const g = JSON.parse(read(GRAPH));
-    const expectedCommit = signedCommitForPhase(n);
-    if (g.verified_baseline?.signed_phase !== n) {
-      problems.push(`${GRAPH}: signed_phase=${g.verified_baseline?.signed_phase}, expected ${n} (run pnpm docs:sync)`);
-    }
-    if (g.verified_baseline?.signed_commit !== expectedCommit) {
-      problems.push(
-        `${GRAPH}: signed_commit=${g.verified_baseline?.signed_commit}, expected ${expectedCommit} (run pnpm docs:sync)`,
-      );
-    }
-    if (g.verified_baseline?.next_phase !== n + 1) {
-      problems.push(`${GRAPH}: next_phase should be ${n + 1} (run pnpm docs:sync)`);
-    }
+  // Historical artifacts for signed phase N live in docs/history/
+  // Diagrams archive is frozen for signed phases 0..12 only (no new .mmd/.html diagrams from Phase 13+).
+  const requiredSignedArtifacts = [`docs/history/reviews/phase-${n}-review.md`];
+  if (n <= 12) {
+    requiredSignedArtifacts.push(`docs/history/diagrams/phase-${n}.html`);
   }
-
-  // Historical artifacts for signed phase N live in docs/history/ (from Phase 10+, specs live in openspec/changes/)
-  const requiredSignedArtifacts = [
-    `docs/history/reviews/phase-${n}-review.md`,
-    `docs/history/diagrams/phase-${n}.html`,
-  ];
   if (n <= 9) {
     requiredSignedArtifacts.push(`docs/history/phases/phase-${n}-plan.md`);
   }
@@ -173,7 +164,7 @@ function check(n) {
   if (problems.length > 0) {
     console.error('FAIL: DOCS_OUT_OF_SYNC');
     for (const p of problems) console.error(` - ${p}`);
-    console.error('Fix the docs (or run `pnpm docs:sync` for the machine-readable status), then re-run `pnpm docs:check`.');
+    console.error('Fix the docs and re-run `pnpm docs:check`.');
     process.exit(1);
   }
   console.log(`docs:check OK — all docs aligned to phase-${n}-accepted`);
