@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
+import { isV26SchemaApplied } from '@nexcore/database';
 import {
   assertActionPluginEntitlement,
   executeRegisteredAction,
@@ -428,6 +429,61 @@ function assertBranchScope(
       assertEntityBranchMatch(auth, inv?.branch_id, 'purchase_invoice_id');
     }
 
+    const expenseId = readStr('expense_id');
+    if (expenseId) {
+      const exp = db
+        .prepare('SELECT branch_id FROM expenses WHERE id = ?')
+        .get(expenseId) as { branch_id: string } | undefined;
+      assertEntityBranchMatch(auth, exp?.branch_id, 'expense_id');
+    }
+
+    const stockCountId = readStr('stock_count_id');
+    if (stockCountId) {
+      const sc = db
+        .prepare(
+          `SELECT w.branch_id
+           FROM stock_counts sc
+           JOIN warehouses w ON w.id = sc.warehouse_id
+           WHERE sc.id = ?`,
+        )
+        .get(stockCountId) as { branch_id: string } | undefined;
+      assertEntityBranchMatch(auth, sc?.branch_id, 'stock_count_id');
+    }
+
+    const periodId = readStr('period_id');
+    if (periodId) {
+      const per = db
+        .prepare('SELECT branch_id FROM accounting_periods WHERE id = ?')
+        .get(periodId) as { branch_id: string } | undefined;
+      assertEntityBranchMatch(auth, per?.branch_id, 'period_id');
+    }
+
+    if (isV26SchemaApplied(db)) {
+      const journalVoucherId = readStr('journal_voucher_id');
+      if (journalVoucherId) {
+        const jv = db
+          .prepare('SELECT branch_id FROM journal_vouchers WHERE id = ?')
+          .get(journalVoucherId) as { branch_id: string } | undefined;
+        assertEntityBranchMatch(auth, jv?.branch_id, 'journal_voucher_id');
+      }
+
+      const paymentEntryId = readStr('payment_entry_id');
+      if (paymentEntryId) {
+        const pe = db
+          .prepare('SELECT branch_id FROM payment_entries WHERE id = ?')
+          .get(paymentEntryId) as { branch_id: string } | undefined;
+        assertEntityBranchMatch(auth, pe?.branch_id, 'payment_entry_id');
+      }
+
+      const pcvId = readStr('period_closing_voucher_id');
+      if (pcvId) {
+        const pcv = db
+          .prepare('SELECT branch_id FROM period_closing_vouchers WHERE id = ?')
+          .get(pcvId) as { branch_id: string } | undefined;
+        assertEntityBranchMatch(auth, pcv?.branch_id, 'period_closing_voucher_id');
+      }
+    }
+
     const ticketId = readStr('ticket_id');
     if (ticketId) {
       const kt = db
@@ -470,25 +526,40 @@ function assertBranchScope(
 
     const transferId = readStr('transfer_id');
     if (transferId) {
-      const row = db
-        .prepare('SELECT branch_id, value_json FROM settings WHERE key = ?')
-        .get(`stock_transfer:${transferId}`) as
-        | { branch_id: string; value_json: string }
-        | undefined;
-      if (row) {
-        let destBranchId: string | null = null;
-        try {
-          const parsed = JSON.parse(row.value_json) as { to_branch_id?: string };
-          if (typeof parsed.to_branch_id === 'string') {
-            destBranchId = parsed.to_branch_id;
-          }
-        } catch {
-          // ignore invalid JSON
+      let srcBranchId: string | null = null;
+      let destBranchId: string | null = null;
+      if (isV26SchemaApplied(db)) {
+        const sqlTrf = db
+          .prepare('SELECT from_branch_id, to_branch_id FROM stock_transfers WHERE id = ?')
+          .get(transferId) as { from_branch_id: string; to_branch_id: string } | undefined;
+        if (sqlTrf) {
+          srcBranchId = sqlTrf.from_branch_id;
+          destBranchId = sqlTrf.to_branch_id;
         }
-        const srcMatches = row.branch_id === auth.branchId;
+      }
+      if (!srcBranchId) {
+        const row = db
+          .prepare('SELECT branch_id, value_json FROM settings WHERE key = ?')
+          .get(`stock_transfer:${transferId}`) as
+          | { branch_id: string; value_json: string }
+          | undefined;
+        if (row) {
+          srcBranchId = row.branch_id;
+          try {
+            const parsed = JSON.parse(row.value_json) as { to_branch_id?: string };
+            if (typeof parsed.to_branch_id === 'string') {
+              destBranchId = parsed.to_branch_id;
+            }
+          } catch {
+            // ignore invalid JSON
+          }
+        }
+      }
+      if (srcBranchId) {
+        const srcMatches = srcBranchId === auth.branchId;
         const dstMatches = destBranchId === auth.branchId;
         if (!srcMatches && !dstMatches) {
-          assertEntityBranchMatch(auth, row.branch_id, 'transfer_id');
+          assertEntityBranchMatch(auth, srcBranchId, 'transfer_id');
         }
       }
     }

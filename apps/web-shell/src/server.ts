@@ -29,7 +29,7 @@ import {
   type PrintJobRow,
   type PrinterTestPrintOutput,
 } from '@nexcore/core';
-import { applyV26CoreMigrations, openDatabase } from '@nexcore/database';
+import { applyV26CoreMigrations, isV26SchemaApplied, openDatabase } from '@nexcore/database';
 import {
   AcpCliProviderAdapter,
   AgentAutoConnector,
@@ -370,6 +370,61 @@ function collectTargetBranchesFromPayload(
     recordBranch(inv?.branch_id);
   }
 
+  const expenseId = readStr('expense_id');
+  if (expenseId) {
+    const exp = db
+      .prepare('SELECT branch_id FROM expenses WHERE id = ?')
+      .get(expenseId) as { branch_id: string } | undefined;
+    recordBranch(exp?.branch_id);
+  }
+
+  const stockCountId = readStr('stock_count_id');
+  if (stockCountId) {
+    const sc = db
+      .prepare(
+        `SELECT w.branch_id
+         FROM stock_counts sc
+         JOIN warehouses w ON w.id = sc.warehouse_id
+         WHERE sc.id = ?`,
+      )
+      .get(stockCountId) as { branch_id: string } | undefined;
+    recordBranch(sc?.branch_id);
+  }
+
+  const periodId = readStr('period_id');
+  if (periodId) {
+    const per = db
+      .prepare('SELECT branch_id FROM accounting_periods WHERE id = ?')
+      .get(periodId) as { branch_id: string } | undefined;
+    recordBranch(per?.branch_id);
+  }
+
+  if (isV26SchemaApplied(db)) {
+    const journalVoucherId = readStr('journal_voucher_id');
+    if (journalVoucherId) {
+      const jv = db
+        .prepare('SELECT branch_id FROM journal_vouchers WHERE id = ?')
+        .get(journalVoucherId) as { branch_id: string } | undefined;
+      recordBranch(jv?.branch_id);
+    }
+
+    const paymentEntryId = readStr('payment_entry_id');
+    if (paymentEntryId) {
+      const pe = db
+        .prepare('SELECT branch_id FROM payment_entries WHERE id = ?')
+        .get(paymentEntryId) as { branch_id: string } | undefined;
+      recordBranch(pe?.branch_id);
+    }
+
+    const pcvId = readStr('period_closing_voucher_id');
+    if (pcvId) {
+      const pcv = db
+        .prepare('SELECT branch_id FROM period_closing_vouchers WHERE id = ?')
+        .get(pcvId) as { branch_id: string } | undefined;
+      recordBranch(pcv?.branch_id);
+    }
+  }
+
   const backupId = readStr('backup_id');
   if (backupId) {
     const bkp = db.prepare('SELECT branch_id FROM backups_log WHERE id = ?').get(backupId) as
@@ -395,21 +450,36 @@ function collectTargetBranchesFromPayload(
 
   const transferId = readStr('transfer_id');
   if (transferId) {
-    const row = db
-      .prepare('SELECT branch_id, value_json FROM settings WHERE key = ?')
-      .get(`stock_transfer:${transferId}`) as
-      | { branch_id: string; value_json: string }
-      | undefined;
-    if (row) {
-      let destBranchId: string | null = null;
-      try {
-        const parsed = JSON.parse(row.value_json) as { to_branch_id?: string };
-        if (typeof parsed.to_branch_id === 'string') destBranchId = parsed.to_branch_id;
-      } catch {
-        // ignore invalid json
+    let resolvedFromBranch: string | null = null;
+    let resolvedToBranch: string | null = null;
+    if (isV26SchemaApplied(db)) {
+      const sqlTrf = db
+        .prepare('SELECT from_branch_id, to_branch_id FROM stock_transfers WHERE id = ?')
+        .get(transferId) as { from_branch_id: string; to_branch_id: string } | undefined;
+      if (sqlTrf) {
+        resolvedFromBranch = sqlTrf.from_branch_id;
+        resolvedToBranch = sqlTrf.to_branch_id;
       }
-      allowedBranches = [row.branch_id, ...(destBranchId ? [destBranchId] : [])];
-      if (!primaryBranchId) primaryBranchId = row.branch_id;
+    }
+    if (!resolvedFromBranch) {
+      const row = db
+        .prepare('SELECT branch_id, value_json FROM settings WHERE key = ?')
+        .get(`stock_transfer:${transferId}`) as
+        | { branch_id: string; value_json: string }
+        | undefined;
+      if (row) {
+        resolvedFromBranch = row.branch_id;
+        try {
+          const parsed = JSON.parse(row.value_json) as { to_branch_id?: string };
+          if (typeof parsed.to_branch_id === 'string') resolvedToBranch = parsed.to_branch_id;
+        } catch {
+          // ignore invalid json
+        }
+      }
+    }
+    if (resolvedFromBranch) {
+      allowedBranches = [resolvedFromBranch, ...(resolvedToBranch ? [resolvedToBranch] : [])];
+      if (!primaryBranchId) primaryBranchId = resolvedFromBranch;
     }
   }
 
@@ -453,6 +523,8 @@ function mapErrorToHttpStatus(message: string): number {
     message.includes('INVALID_LICENSE_SIGNATURE') ||
     message.includes('LICENSE_MACHINE_MISMATCH') ||
     message.includes('RBAC_DENIED') ||
+    message.includes('OWNER_OR_DELEGATION_REQUIRED') ||
+    message.includes('OWNER_ONLY') ||
     message.includes('DEVELOPER_PIN_REQUIRED') ||
     message.includes('DEVELOPER_PIN_LOCKED_OUT') ||
     message.includes('DEVELOPER_GATE_CORRUPTED') ||
@@ -1921,7 +1993,8 @@ export async function startWebShellServer(
             ? { ...(body['payload'] as Record<string, unknown>) }
             : {};
         if (
-          actionName === 'accounting.period.reopen' &&
+          (actionName === 'accounting.period.reopen' ||
+            actionName === 'accounting.periodClosing.cancel') &&
           typeof body['owner_pin'] === 'string' &&
           body['owner_pin'].trim().length > 0 &&
           typeof rawPayload['owner_pin'] !== 'string'

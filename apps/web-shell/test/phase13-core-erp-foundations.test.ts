@@ -1900,6 +1900,97 @@ describe('Phase 13-Core — ERPNext-Aligned Accounting & Inventory Foundations (
         .get(reopenJan.period_id) as { action_name: string; actor_id: string; entity_id: string } | undefined;
       expect(auditRow?.action_name).toBe('accounting.period.reopen');
       expect(auditRow?.actor_id).toBe('user_owner_default');
+
+      // 6. ERPNext sequential gap check: cannot close March while January has open period / unclosed P&L
+      expect(() =>
+        executeRegisteredAction(
+          'accounting.periodClosing.create',
+          {
+            branch_id: 'branch_br1',
+            fiscal_year_id: nextFy.fiscal_year_id,
+            period_start_date: `${String(targetYear)}-03-01`,
+            period_end_date: `${String(targetYear)}-03-31`,
+            remarks: 'محاولة تخطي يناير المفتوح',
+          },
+          { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+        ),
+      ).toThrow(/PREVIOUS_PERIOD_NOT_CLOSED/);
+
+      // 7. accounting.periodClosing.cancel requires BOTH domain perm + Owner PIN (cannot be bypassed by cashier with erp.document.cancel)
+      const pcvJanReclose = executeRegisteredAction(
+        'accounting.periodClosing.create',
+        {
+          branch_id: 'branch_br1',
+          fiscal_year_id: nextFy.fiscal_year_id,
+          period_start_date: `${String(targetYear)}-01-01`,
+          period_end_date: `${String(targetYear)}-01-31`,
+          remarks: 'إعادة إقفال يناير لاختبار حماية الإلغاء',
+        },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+      ).data as PeriodClosingOutput;
+      expect(pcvJanReclose.docstatus).toBe(1);
+
+      const cashierId = createUser(db, {
+        id: 'u_p13_t07_cashier',
+        name: 'كاشير اختبار',
+        roleId: 'role_cashier',
+        pin: '1212',
+      });
+      executeRegisteredAction(
+        'core.permission.grant',
+        { user_id: cashierId, permission_code: 'erp.document.cancel' },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+      );
+
+      // Cashier with ONLY erp.document.cancel MUST be denied on periodClosing.cancel AND journalVoucher.cancel
+      expect(() =>
+        executeRegisteredAction(
+          'accounting.periodClosing.cancel',
+          {
+            period_closing_voucher_id: pcvJanReclose.period_closing_voucher_id,
+            cancel_reason: 'محاولة كاشير غير مصرح',
+            owner_pin: '0000',
+          },
+          { db, actorType: 'user', actorId: cashierId, deviceId: 'device_srv_br1' },
+        ),
+      ).toThrow(/RBAC_DENIED/);
+
+      expect(() =>
+        executeRegisteredAction(
+          'accounting.journalVoucher.cancel',
+          {
+            journal_voucher_id: postAfterReopen.journal_voucher_id,
+            cancel_reason: 'محاولة كاشير إلغاء قيد محاسبي',
+          },
+          { db, actorType: 'user', actorId: cashierId, deviceId: 'device_srv_br1' },
+        ),
+      ).toThrow(/RBAC_DENIED/);
+
+      // Owner calling periodClosing.cancel with wrong PIN MUST fail
+      expect(() =>
+        executeRegisteredAction(
+          'accounting.periodClosing.cancel',
+          {
+            period_closing_voucher_id: pcvJanReclose.period_closing_voucher_id,
+            cancel_reason: 'إلغاء بـ PIN خاطئ',
+            owner_pin: '9999',
+          },
+          { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+        ),
+      ).toThrow(/INVALID_PIN|PIN_LOCKED/);
+
+      // Owner calling periodClosing.cancel with valid Owner PIN succeeds and reopens period cleanly
+      const cancelledPcv = executeRegisteredAction(
+        'accounting.periodClosing.cancel',
+        {
+          period_closing_voucher_id: pcvJanReclose.period_closing_voucher_id,
+          cancel_reason: 'إلغاء رسمي برقم PIN المالك',
+          owner_pin: '0000',
+        },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+      ).data as { docstatus: number; reopened_period_ids: string[] };
+      expect(cancelledPcv.docstatus).toBe(2);
+      expect(cancelledPcv.reopened_period_ids.length).toBeGreaterThanOrEqual(1);
     } finally {
       db.close();
     }
@@ -1987,6 +2078,98 @@ describe('Phase 13-Core — ERPNext-Aligned Accounting & Inventory Foundations (
       expect(reopenRes.status).toBe(200);
       expect(reopenJson.ok).toBe(true);
       expect(reopenJson.result?.data?.status).toBe('open');
+
+      // 2b. Cross-branch isolation & HTTP 403 error mapping on Phase 13 documents (omitting branch_id in payload)
+      const branch2Setup = executeRegisteredAction(
+        'inventory.branch.setup',
+        { name: 'فرع المعادي', code: 'BR-MAADI' },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+      ).data as BranchSetupOutput;
+
+      const br2ManagerId = createUser(db, {
+        id: 'u_p13_t08_br2_mgr',
+        name: 'مدير فرع المعادي',
+        roleId: 'role_manager',
+        pin: '4444',
+        branchId: branch2Setup.branch_id,
+      });
+      const br1AccountantId = createUser(db, {
+        id: 'u_p13_t08_br1_acc',
+        name: 'محاسب فرع 1',
+        roleId: 'role_accountant',
+        pin: '5555',
+        branchId: 'branch_br1',
+      });
+
+      // Create draft journal voucher in branch_br1
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const br1DraftJv = executeRegisteredAction(
+        'accounting.journalVoucher.create',
+        {
+          branch_id: 'branch_br1',
+          entry_date: todayIso,
+          description: 'مسودة فرع 1 لعزل الفروع',
+          save_as_draft: true,
+          lines: [
+            { account_id: 'acc_6030', debit_piasters: 5_000, credit_piasters: 0 },
+            { account_id: 'acc_1020', debit_piasters: 0, credit_piasters: 5_000 },
+          ],
+        },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+      ).data as JournalVoucherCreateOutput;
+
+      // Branch-2 manager MUST receive HTTP 403 CROSS_BRANCH when submitting branch_br1 draft (branch_id omitted!)
+      const mgrLogin = await loginCookie(server.url, '4444', br2ManagerId);
+      expect(mgrLogin.status).toBe(200);
+      const crossBranchRes = await fetch(`${server.url}/api/action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: mgrLogin.cookie },
+        body: JSON.stringify({
+          action: 'accounting.journalVoucher.submit',
+          payload: { journal_voucher_id: br1DraftJv.journal_voucher_id },
+        }),
+      });
+      expect(crossBranchRes.status).toBe(403);
+      const crossBranchBody = (await crossBranchRes.json()) as { ok: boolean; error?: string };
+      expect(crossBranchBody.error ?? '').toMatch(/CROSS_BRANCH/);
+
+      // Un-delegated accountant calling Owner-only accounting.account.create MUST receive HTTP 403 (not 400)
+      const accLogin = await loginCookie(server.url, '5555', br1AccountantId);
+      expect(accLogin.status).toBe(200);
+      const ownerOnlyRes = await fetch(`${server.url}/api/action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: accLogin.cookie },
+        body: JSON.stringify({
+          action: 'accounting.account.create',
+          payload: {
+            code: '6099',
+            name: 'حساب غير مصرح',
+            account_type: 'expense',
+            parent_account_id: 'acc_grp_6000',
+            is_group: 0,
+          },
+        }),
+      });
+      expect(ownerOnlyRes.status).toBe(403);
+      const ownerOnlyBody = (await ownerOnlyRes.json()) as { ok: boolean; error?: string };
+      expect(ownerOnlyBody.error ?? '').toMatch(/OWNER_OR_DELEGATION_REQUIRED/);
+
+      // Accountant delegated ONLY erp.credit.sale MUST NOT bypass pos.order.pay
+      executeRegisteredAction(
+        'core.permission.grant',
+        { user_id: br1AccountantId, permission_code: 'erp.credit.sale' },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+      );
+      expect(() =>
+        executeRegisteredAction(
+          'pos.order.payAndComplete',
+          {
+            order_id: 'ord_nonexistent',
+            payments: [{ payment_method: 'cash', amount_piasters: 1000 }],
+          },
+          { db, actorType: 'user', actorId: br1AccountantId, deviceId: 'device_srv_br1' },
+        ),
+      ).toThrow(/RBAC_DENIED/);
 
       // 3. Disabling nexcore.plugin.nexbooks (after its dependent plugins) returns 403 PLUGIN_DISABLED for Phase 13 accounting actions
       const harness = new NexCorePluginHarness();

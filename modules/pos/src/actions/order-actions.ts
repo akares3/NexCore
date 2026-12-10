@@ -1998,7 +1998,6 @@ export const posOrderPayAndCompleteAction = defineAction<
   name: 'pos.order.payAndComplete',
   module: 'pos',
   permissionCode: 'pos.order.pay',
-  additionalPermissionCodes: ['erp.credit.sale'],
   description:
     'Settle order payments with exact piaster parity, apply invoice rounding, deduct recipe stock, and post sale + COGS journals (supports credit sales on 1140 with erp.credit.sale)',
   supportsIdempotency: true,

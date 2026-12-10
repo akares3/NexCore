@@ -616,7 +616,6 @@ export const accountingAccountCreateAction = defineAction<AccountCreateInput, Ac
   name: 'accounting.account.create',
   module: 'accounting',
   permissionCode: 'accounting.period.manage',
-  additionalPermissionCodes: ['erp.coa.manage'],
   description:
     'Create a new leaf or group account under an existing parent group account with matching account_type',
   supportsIdempotency: true,
@@ -841,7 +840,6 @@ export const accountingCostCenterCreateAction = defineAction<
   name: 'accounting.costCenter.create',
   module: 'accounting',
   permissionCode: 'accounting.period.manage',
-  additionalPermissionCodes: ['erp.coa.manage'],
   description: 'Create a group or leaf cost center optionally linked to a branch as default',
   supportsIdempotency: true,
   supportsDryRun: true,
@@ -1186,7 +1184,6 @@ export const accountingExpenseCancelAction = defineAction<ExpenseCancelInput, Ex
   name: 'accounting.expense.cancel',
   module: 'accounting',
   permissionCode: 'accounting.expense.manage',
-  additionalPermissionCodes: ['erp.document.cancel'],
   description:
     'Cancel a submitted expense (docstatus = 1 -> 2) by appending an immutable GL reversal entry',
   supportsIdempotency: true,
@@ -1300,7 +1297,6 @@ export const accountingExpenseAmendAction = defineAction<ExpenseAmendInput, Expe
   name: 'accounting.expense.amend',
   module: 'accounting',
   permissionCode: 'accounting.expense.record',
-  additionalPermissionCodes: ['erp.document.amend'],
   description: 'Amend a cancelled expense (docstatus = 2) into a new editable Draft (docstatus = 0)',
   supportsIdempotency: true,
   supportsDryRun: true,
@@ -1715,7 +1711,6 @@ export const accountingJournalVoucherCancelAction = defineAction<
   name: 'accounting.journalVoucher.cancel',
   module: 'accounting',
   permissionCode: 'accounting.journal.post',
-  additionalPermissionCodes: ['erp.document.cancel'],
   description:
     'Cancel a submitted Journal Voucher (docstatus = 1 -> 2) by appending a balanced GL reversal entry',
   supportsIdempotency: true,
@@ -1818,7 +1813,6 @@ export const accountingJournalVoucherAmendAction = defineAction<
   name: 'accounting.journalVoucher.amend',
   module: 'accounting',
   permissionCode: 'accounting.journal.post',
-  additionalPermissionCodes: ['erp.document.amend'],
   description:
     'Amend a cancelled Journal Voucher (docstatus = 2) into a new Draft (docstatus = 0) with revision suffix',
   supportsIdempotency: true,
@@ -2320,7 +2314,6 @@ export const accountingPaymentEntryCreateAction = defineAction<
   name: 'accounting.paymentEntry.create',
   module: 'accounting',
   permissionCode: 'accounting.journal.post',
-  additionalPermissionCodes: ['erp.payment.entry'],
   description:
     'Create an AR/AP Payment Entry with multi-invoice allocations and optional unallocated advance (instant submit by default)',
   supportsIdempotency: true,
@@ -2506,7 +2499,6 @@ export const accountingPaymentEntrySubmitAction = defineAction<
   name: 'accounting.paymentEntry.submit',
   module: 'accounting',
   permissionCode: 'accounting.journal.post',
-  additionalPermissionCodes: ['erp.payment.entry'],
   description:
     'Submit a Draft Payment Entry (docstatus = 0 -> 1), updating allocated invoices and posting balanced GL',
   supportsIdempotency: true,
@@ -2597,7 +2589,6 @@ export const accountingPaymentEntryCancelAction = defineAction<
   name: 'accounting.paymentEntry.cancel',
   module: 'accounting',
   permissionCode: 'accounting.journal.post',
-  additionalPermissionCodes: ['erp.document.cancel'],
   description:
     'Cancel a submitted Payment Entry (docstatus = 1 -> 2), posting reversal GL and restoring invoice/order balances',
   supportsIdempotency: true,
@@ -2737,7 +2728,6 @@ export const accountingPaymentEntryAmendAction = defineAction<
   name: 'accounting.paymentEntry.amend',
   module: 'accounting',
   permissionCode: 'accounting.journal.post',
-  additionalPermissionCodes: ['erp.document.amend'],
   description:
     'Amend a cancelled Payment Entry (docstatus = 2) into a new Draft (docstatus = 0) copying header and references',
   supportsIdempotency: true,
@@ -3531,7 +3521,6 @@ export const accountingFiscalYearCreateAction = defineAction<
   name: 'accounting.fiscalYear.create',
   module: 'accounting',
   permissionCode: 'accounting.period.manage',
-  additionalPermissionCodes: ['erp.fiscal.manage'],
   description:
     'Create a non-overlapping fiscal year (standard ~1-year or explicit short year)',
   supportsIdempotency: true,
@@ -3809,6 +3798,68 @@ function submitPeriodClosingVoucherInternal(
     );
   }
 
+  // 3b. ERPNext sequential order guard: reject if an earlier month in this fiscal year is still open
+  // or if unclosed P&L GL entries exist before period_start_date within this fiscal year.
+  const fyStartYm = parseIsoYearMonth(fy.year_start_date);
+  const pcvStartYm = parseIsoYearMonth(pcv.period_start_date);
+  const fyStartKey = fyStartYm.year * 100 + fyStartYm.month;
+  const pcvStartKey = pcvStartYm.year * 100 + pcvStartYm.month;
+
+  if (pcvStartKey > fyStartKey) {
+    const earlierOpenPeriod = ctx.db
+      .prepare(
+        `SELECT id, year, month
+         FROM accounting_periods
+         WHERE branch_id = ?
+           AND status = 'open'
+           AND (year * 100 + month) >= ?
+           AND (year * 100 + month) < ?
+         ORDER BY year ASC, month ASC
+         LIMIT 1`,
+      )
+      .get(pcv.branch_id, fyStartKey, pcvStartKey) as
+      | { id: string; year: number; month: number }
+      | undefined;
+    if (earlierOpenPeriod) {
+      throw new Error(
+        `PREVIOUS_PERIOD_NOT_CLOSED: earlier period ${String(earlierOpenPeriod.year)}-${String(earlierOpenPeriod.month).padStart(2, '0')} (${earlierOpenPeriod.id}) in fiscal year '${fy.name}' is still open; close periods sequentially`,
+      );
+    }
+  }
+
+  if (pcv.period_start_date > fy.year_start_date) {
+    const earlierUnclosedGl = ctx.db
+      .prepare(
+        `SELECT je.entry_date
+         FROM journal_entries je
+         JOIN journal_lines jl ON jl.journal_entry_id = je.id
+         JOIN accounts a ON a.id = jl.account_id
+         WHERE je.branch_id = ?
+           AND a.account_type IN ('revenue', 'expense')
+           AND je.reference_type NOT IN ('period_close', 'period_closing_voucher', 'period_close_reversal', 'period_closing_voucher_reversal')
+           AND je.entry_date >= ?
+           AND je.entry_date < ?
+           AND NOT EXISTS (
+             SELECT 1
+             FROM period_closing_vouchers prev
+             WHERE prev.branch_id = je.branch_id
+               AND prev.docstatus = 1
+               AND prev.period_start_date <= je.entry_date
+               AND prev.period_end_date >= je.entry_date
+           )
+         ORDER BY je.entry_date ASC
+         LIMIT 1`,
+      )
+      .get(pcv.branch_id, fy.year_start_date, pcv.period_start_date) as
+      | { entry_date: string }
+      | undefined;
+    if (earlierUnclosedGl) {
+      throw new Error(
+        `PREVIOUS_PERIOD_NOT_CLOSED: unclosed P&L entries exist starting ${earlierUnclosedGl.entry_date} before ${pcv.period_start_date}; close earlier periods first`,
+      );
+    }
+  }
+
   // 4. Verify Stock-vs-GL parity === 0 as of period_end_date
   assertStockVsGlParityZeroForBranch(ctx.db, pcv.branch_id, pcv.period_end_date);
 
@@ -4015,7 +4066,6 @@ export const accountingPeriodClosingCreateAction = defineAction<
   name: 'accounting.periodClosing.create',
   module: 'accounting',
   permissionCode: 'accounting.period.close',
-  additionalPermissionCodes: ['erp.fiscal.manage'],
   description:
     'Create a Period Closing Voucher closing P&L dimension-wise into Retained Earnings (3030) with Stock-vs-GL=0 pre-check',
   supportsIdempotency: true,
@@ -4161,7 +4211,6 @@ export const accountingPeriodClosingSubmitAction = defineAction<
   name: 'accounting.periodClosing.submit',
   module: 'accounting',
   permissionCode: 'accounting.period.close',
-  additionalPermissionCodes: ['erp.fiscal.manage'],
   description: 'Submit a Draft Period Closing Voucher (docstatus = 0 -> 1)',
   supportsIdempotency: true,
   supportsDryRun: true,
@@ -4218,6 +4267,8 @@ export const accountingPeriodClosingSubmitAction = defineAction<
 export interface PeriodClosingCancelInput {
   period_closing_voucher_id: string;
   cancel_reason: string;
+  owner_pin: string;
+  owner_user_id?: string;
 }
 
 export interface PeriodClosingCancelOutput {
@@ -4232,6 +4283,62 @@ export interface PeriodClosingCancelOutput {
   cancelled_at: string;
 }
 
+function verifyActiveOwnerPinForPeriodAction(
+  ctx: ActionTransactionContext,
+  ownerPin: string,
+  ownerUserId?: string,
+): string {
+  let ownerToVerify: string | null = null;
+  if (ownerUserId) {
+    const explicitOwner = ctx.db
+      .prepare(
+        `SELECT u.id
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         WHERE u.id = ? AND u.is_active = 1 AND r.code = 'owner'`,
+      )
+      .get(ownerUserId) as { id: string } | undefined;
+    if (!explicitOwner) {
+      throw new Error(
+        `OWNER_PIN_REQUIRED: owner_user_id '${ownerUserId}' must be an active owner`,
+      );
+    }
+    ownerToVerify = explicitOwner.id;
+  } else if (ctx.actorType === 'user' && ctx.actorId) {
+    const actorOwner = ctx.db
+      .prepare(
+        `SELECT u.id
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         WHERE u.id = ? AND u.is_active = 1 AND r.code = 'owner'`,
+      )
+      .get(ctx.actorId) as { id: string } | undefined;
+    ownerToVerify = actorOwner?.id ?? null;
+  }
+  if (!ownerToVerify) {
+    const defaultOwner = ctx.db
+      .prepare(
+        `SELECT u.id
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         WHERE u.is_active = 1 AND r.code = 'owner'
+         ORDER BY CASE WHEN u.id = 'user_owner_default' THEN 0 ELSE 1 END, u.created_at ASC
+         LIMIT 1`,
+      )
+      .get() as { id: string } | undefined;
+    if (!defaultOwner) {
+      throw new Error('OWNER_PIN_REQUIRED: no active owner account available to verify Owner PIN');
+    }
+    ownerToVerify = defaultOwner.id;
+  }
+
+  verifyDbUserPinWithLockout(ctx.db, {
+    userId: ownerToVerify,
+    rawPin: ownerPin,
+  });
+  return ownerToVerify;
+}
+
 export const accountingPeriodClosingCancelAction = defineAction<
   PeriodClosingCancelInput,
   PeriodClosingCancelOutput
@@ -4239,9 +4346,8 @@ export const accountingPeriodClosingCancelAction = defineAction<
   name: 'accounting.periodClosing.cancel',
   module: 'accounting',
   permissionCode: 'accounting.period.close',
-  additionalPermissionCodes: ['erp.document.cancel'],
   description:
-    'Cancel a submitted Period Closing Voucher (blocked if a later submitted PCV exists), posting reversal GL and reopening locked periods',
+    'Cancel a submitted Period Closing Voucher (requires Owner PIN, erp.period.reopen, and erp.document.cancel), posting reversal GL and reopening locked periods',
   supportsIdempotency: true,
   supportsDryRun: true,
   isWrite: true,
@@ -4255,6 +4361,8 @@ export const accountingPeriodClosingCancelAction = defineAction<
         'accounting.periodClosing.cancel',
       ),
       cancel_reason: requireString(obj, 'cancel_reason', 'accounting.periodClosing.cancel'),
+      owner_pin: requireString(obj, 'owner_pin', 'accounting.periodClosing.cancel'),
+      owner_user_id: optionalString(obj, 'owner_user_id'),
     };
   },
   getEntityId(input) {
@@ -4263,6 +4371,8 @@ export const accountingPeriodClosingCancelAction = defineAction<
   handler(ctx, input) {
     ensureV26Schema(ctx.db);
     assertOwnerOrDelegatedCapability(ctx, 'erp.document.cancel', 'accounting.periodClosing.cancel');
+    assertOwnerOrDelegatedCapability(ctx, 'erp.period.reopen', 'accounting.periodClosing.cancel');
+    verifyActiveOwnerPinForPeriodAction(ctx, input.owner_pin, input.owner_user_id);
 
     const pcv = ctx.db
       .prepare('SELECT * FROM period_closing_vouchers WHERE id = ?')
@@ -4462,7 +4572,6 @@ export const accountingPeriodReopenAction = defineAction<PeriodReopenInput, Peri
   name: 'accounting.period.reopen',
   module: 'accounting',
   permissionCode: 'accounting.period.close',
-  additionalPermissionCodes: ['erp.period.reopen'],
   description:
     'Safely reopen the latest closed accounting period with mandatory Owner PIN re-verification, reason, and clean reversal of any closing entry',
   supportsIdempotency: true,
