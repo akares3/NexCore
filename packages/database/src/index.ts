@@ -14,6 +14,15 @@ export {
   rollbackSchema,
   verifyBootGuard,
 } from './ddl.js';
+export {
+  V26_SCHEMA_VERSION,
+  V26_TABLES_DDL_SQL,
+  V26_TABLE_NAMES_DROP_ORDER,
+  applyV26CoreMigrations,
+  ensureV26Schema,
+  isV26SchemaApplied,
+} from './migrations-v26.js';
+export type { V26MigrationResult } from './migrations-v26.js';
 export { runMigration } from './migrate.js';
 export type { MigrationRunResult } from './migrate.js';
 export { runRollback } from './rollback.js';

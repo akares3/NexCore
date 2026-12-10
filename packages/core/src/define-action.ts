@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { isV26SchemaApplied } from '@nexcore/database';
 import { assertBranchExists } from './branch-resolver.js';
 import {
   enqueueOutboxEvent,
@@ -270,7 +271,21 @@ function enforceRbacPolicy(
       )
       .get(userRow.role_id, ...acceptedPermissions) as { allowed: number } | undefined;
 
-    if (!directPerm) {
+    let delegatedPerm: { allowed: number } | undefined;
+    if (!directPerm && isV26SchemaApplied(db)) {
+      delegatedPerm = db
+        .prepare(
+          `SELECT 1 AS allowed
+           FROM user_delegated_permissions
+           WHERE user_id = ?
+             AND permission_code IN (${placeholders})
+             AND revoked_at IS NULL
+           LIMIT 1`,
+        )
+        .get(userRow.id, ...acceptedPermissions) as { allowed: number } | undefined;
+    }
+
+    if (!directPerm && !delegatedPerm) {
       if (overrideByUserId) {
         const overrideRow = db
           .prepare(
@@ -287,6 +302,72 @@ function enforceRbacPolicy(
       throw new Error(`RBAC_DENIED: role ${userRow.role_code} lacks permission ${permissionCode}`);
     }
   }
+}
+
+export const PHASE13_DELEGATABLE_CAPABILITIES = [
+  'erp.document.cancel',
+  'erp.document.amend',
+  'erp.credit.sale',
+  'erp.payment.entry',
+  'erp.coa.manage',
+  'erp.fiscal.manage',
+  'erp.period.reopen',
+] as const;
+
+export type Phase13DelegatableCapability = (typeof PHASE13_DELEGATABLE_CAPABILITIES)[number];
+
+/**
+ * Enforces Founder's Owner-First Delegation policy:
+ * - `system` and active `owner` users are always allowed.
+ * - `ai_agent` is always denied for sensitive write capabilities.
+ * - Any other active user is denied by default unless the Owner explicitly granted `capabilityCode`
+ *   in `user_delegated_permissions` (with `revoked_at IS NULL`).
+ */
+export function assertOwnerOrDelegatedCapability(
+  ctx: ActionTransactionContext,
+  capabilityCode: Phase13DelegatableCapability,
+  actionName: string,
+): void {
+  if (ctx.actorType === 'system') {
+    return;
+  }
+  if (ctx.actorType === 'ai_agent') {
+    throw new Error(`RBAC_DENIED: ai_agent is not permitted to execute ${actionName} (${capabilityCode})`);
+  }
+  if (!ctx.actorId) {
+    throw new Error(`RBAC_DENIED: authenticated user required for ${actionName} (${capabilityCode})`);
+  }
+  const userRow = ctx.db
+    .prepare(
+      `SELECT u.id, u.is_active, r.code AS role_code
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE u.id = ?`,
+    )
+    .get(ctx.actorId) as { id: string; is_active: number; role_code: string } | undefined;
+
+  if (!userRow || userRow.is_active !== 1) {
+    throw new Error(`RBAC_DENIED: user '${ctx.actorId}' not found or inactive`);
+  }
+  if (userRow.role_code === 'owner') {
+    return;
+  }
+  if (isV26SchemaApplied(ctx.db)) {
+    const delegated = ctx.db
+      .prepare(
+        `SELECT 1 AS allowed
+         FROM user_delegated_permissions
+         WHERE user_id = ? AND permission_code = ? AND revoked_at IS NULL
+         LIMIT 1`,
+      )
+      .get(userRow.id, capabilityCode) as { allowed: number } | undefined;
+    if (delegated) {
+      return;
+    }
+  }
+  throw new Error(
+    `OWNER_OR_DELEGATION_REQUIRED: capability '${capabilityCode}' for ${actionName} requires owner role or explicit owner delegation`,
+  );
 }
 
 interface ExistingAuditRow {

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { isV26SchemaApplied } from '@nexcore/database';
 
 export interface LowStockWarehouseAlert {
   item_id: string;
@@ -170,21 +171,54 @@ export function computeStockVsGlParity(
     .get(branchId, branchId, asOfDate, asOfDate) as { total_piasters: number } | undefined;
   const stockValuationPiasters = Number(valRow?.total_piasters ?? 0);
 
-  const avgRow = db
-    .prepare(
-      `SELECT COALESCE(SUM(ROUND(b.qty * i.avg_cost_milli_piasters / 1000.0)), 0) AS projected_piasters
-       FROM (
-         SELECT sm.item_id, SUM(sm.quantity_delta_base_units) AS qty
-         FROM stock_movements sm
-         JOIN warehouses w ON w.id = sm.warehouse_id
-         WHERE (? IS NULL OR w.branch_id = ?)
-           AND (? IS NULL OR substr(sm.created_at, 1, 10) <= ?)
-         GROUP BY sm.item_id
-       ) b
-       JOIN items i ON i.id = b.item_id`,
-    )
-    .get(branchId, branchId, asOfDate, asOfDate) as { projected_piasters: number } | undefined;
-  const projectedAvgValuationPiasters = Number(avgRow?.projected_piasters ?? 0);
+  const v26Applied = isV26SchemaApplied(db);
+  let projectedAvgValuationPiasters = 0;
+
+  if (v26Applied && asOfDate === null) {
+    const avgRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(ROUND(wic.qty_base_units * wic.avg_cost_milli_piasters / 1000.0)), 0) AS projected_piasters
+         FROM warehouse_item_costs wic
+         JOIN warehouses w ON w.id = wic.warehouse_id
+         WHERE (? IS NULL OR w.branch_id = ?)`,
+      )
+      .get(branchId, branchId) as { projected_piasters: number } | undefined;
+    projectedAvgValuationPiasters = Number(avgRow?.projected_piasters ?? 0);
+  } else if (v26Applied && asOfDate !== null) {
+    const avgRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(ROUND(b.qty * COALESCE(wic.avg_cost_milli_piasters, i.avg_cost_milli_piasters) / 1000.0)), 0) AS projected_piasters
+         FROM (
+           SELECT sm.warehouse_id, sm.item_id, SUM(sm.quantity_delta_base_units) AS qty
+           FROM stock_movements sm
+           JOIN warehouses w ON w.id = sm.warehouse_id
+           WHERE (? IS NULL OR w.branch_id = ?)
+             AND substr(sm.created_at, 1, 10) <= ?
+           GROUP BY sm.warehouse_id, sm.item_id
+         ) b
+         JOIN items i ON i.id = b.item_id
+         LEFT JOIN warehouse_item_costs wic
+           ON wic.warehouse_id = b.warehouse_id AND wic.item_id = b.item_id`,
+      )
+      .get(branchId, branchId, asOfDate) as { projected_piasters: number } | undefined;
+    projectedAvgValuationPiasters = Number(avgRow?.projected_piasters ?? 0);
+  } else {
+    const avgRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(ROUND(b.qty * i.avg_cost_milli_piasters / 1000.0)), 0) AS projected_piasters
+         FROM (
+           SELECT sm.item_id, SUM(sm.quantity_delta_base_units) AS qty
+           FROM stock_movements sm
+           JOIN warehouses w ON w.id = sm.warehouse_id
+           WHERE (? IS NULL OR w.branch_id = ?)
+             AND (? IS NULL OR substr(sm.created_at, 1, 10) <= ?)
+           GROUP BY sm.item_id
+         ) b
+         JOIN items i ON i.id = b.item_id`,
+      )
+      .get(branchId, branchId, asOfDate, asOfDate) as { projected_piasters: number } | undefined;
+    projectedAvgValuationPiasters = Number(avgRow?.projected_piasters ?? 0);
+  }
 
   const glRow = db
     .prepare(
@@ -206,6 +240,93 @@ export function computeStockVsGlParity(
     stock_valuation_piasters: stockValuationPiasters,
     projected_avg_valuation_piasters: projectedAvgValuationPiasters,
     gl_inventory_asset_piasters: glInventoryAssetPiasters,
+    variance_piasters: variancePiasters,
+    ok: variancePiasters === 0,
+  };
+}
+
+export interface TransitParityResult {
+  branch_id: string | null;
+  as_of_date: string | null;
+  open_transfers_count: number;
+  in_transit_valuation_piasters: number;
+  gl_stock_in_transit_piasters: number;
+  variance_piasters: number;
+  ok: boolean;
+}
+
+/**
+ * Verifies parity between open `stock_transfers` (`status = 'in_transit'`, `docstatus = 1`)
+ * dispatched cost in `stock_transfer_lines` and GL `1220 stock_in_transit` net debit balance.
+ */
+export function computeTransitParity(
+  db: DatabaseSync,
+  options?: { branchId?: string | null; asOfDate?: string | null },
+): TransitParityResult {
+  const branchId =
+    options?.branchId && options.branchId.trim() !== '' && options.branchId.trim() !== 'all'
+      ? options.branchId.trim()
+      : null;
+  const asOfDate =
+    options?.asOfDate && options.asOfDate.trim() !== '' ? options.asOfDate.trim() : null;
+
+  if (!isV26SchemaApplied(db)) {
+    return {
+      branch_id: branchId,
+      as_of_date: asOfDate,
+      open_transfers_count: 0,
+      in_transit_valuation_piasters: 0,
+      gl_stock_in_transit_piasters: 0,
+      variance_piasters: 0,
+      ok: true,
+    };
+  }
+
+  const openCountRow = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM stock_transfers t
+       WHERE t.status = 'in_transit'
+         AND t.docstatus = 1
+         AND (? IS NULL OR t.from_branch_id = ?)
+         AND (? IS NULL OR substr(COALESCE(t.dispatched_at, t.created_at), 1, 10) <= ?)`,
+    )
+    .get(branchId, branchId, asOfDate, asOfDate) as { cnt: number } | undefined;
+
+  const transitValRow = db
+    .prepare(
+      `SELECT COALESCE(SUM(l.dispatched_cost_piasters), 0) AS total_piasters
+       FROM stock_transfer_lines l
+       JOIN stock_transfers t ON t.id = l.transfer_id
+       WHERE t.status = 'in_transit'
+         AND t.docstatus = 1
+         AND (? IS NULL OR t.from_branch_id = ?)
+         AND (? IS NULL OR substr(COALESCE(t.dispatched_at, t.created_at), 1, 10) <= ?)`,
+    )
+    .get(branchId, branchId, asOfDate, asOfDate) as { total_piasters: number } | undefined;
+
+  const glTransitRow = db
+    .prepare(
+      `SELECT COALESCE(SUM(jl.debit_piasters - jl.credit_piasters), 0) AS net_piasters
+       FROM journal_lines jl
+       JOIN journal_entries je ON je.id = jl.journal_entry_id
+       JOIN accounts a ON a.id = jl.account_id
+       WHERE a.system_role = 'stock_in_transit'
+         AND (? IS NULL OR je.branch_id = ?)
+         AND (? IS NULL OR je.entry_date <= ?)`,
+    )
+    .get(branchId, branchId, asOfDate, asOfDate) as { net_piasters: number } | undefined;
+
+  const inTransitValuationPiasters = Number(transitValRow?.total_piasters ?? 0);
+  const glStockInTransitPiasters = Number(glTransitRow?.net_piasters ?? 0);
+  const variancePiasters = inTransitValuationPiasters - glStockInTransitPiasters;
+
+  return {
+    branch_id: branchId,
+    as_of_date: asOfDate,
+    open_transfers_count: Number(openCountRow?.cnt ?? 0),
+    in_transit_valuation_piasters: inTransitValuationPiasters,
+    gl_stock_in_transit_piasters: glStockInTransitPiasters,
     variance_piasters: variancePiasters,
     ok: variancePiasters === 0,
   };

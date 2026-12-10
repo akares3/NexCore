@@ -158,11 +158,15 @@ export interface TransferLine {
 
 export interface StockTransferRecord {
   transfer_id: string;
+  transfer_number?: string;
   from_warehouse_id: string;
   from_branch_id: string;
   to_warehouse_id: string;
   to_branch_id: string;
-  status: 'in_transit' | 'received' | 'received_with_variance';
+  status: 'draft' | 'in_transit' | 'received' | 'received_with_variance' | 'cancelled';
+  docstatus?: 0 | 1 | 2;
+  amended_from?: string | null;
+  cancel_reason?: string | null;
   items: TransferLine[];
   notes: string | null;
   receive_notes: string | null;
@@ -170,6 +174,8 @@ export interface StockTransferRecord {
   dispatched_at: string;
   received_by: string | null;
   received_at: string | null;
+  cancelled_by?: string | null;
+  cancelled_at?: string | null;
 }
 
 export interface PluginRuntimeStatus {
@@ -253,6 +259,134 @@ export interface AccountRecord {
   name: string;
   account_type: string;
   system_role: string | null;
+  parent_account_id?: string | null;
+  is_group?: number;
+}
+
+export interface CostCenterRecord {
+  id: string;
+  branch_id: string | null;
+  code: string;
+  name: string;
+  parent_cost_center_id: string | null;
+  is_group: 0 | 1;
+  is_default: 0 | 1;
+  is_active: 0 | 1;
+  created_at?: string;
+}
+
+export interface FiscalYearRecord {
+  id: string;
+  name: string;
+  year_start_date: string;
+  year_end_date: string;
+  is_short_year: 0 | 1;
+  status: 'open' | 'closed';
+  is_default: 0 | 1;
+  created_at?: string;
+}
+
+export interface AccountTreeNode {
+  id: string;
+  code: string;
+  name: string;
+  account_type: string;
+  system_role: string | null;
+  parent_account_id: string | null;
+  is_group: 0 | 1;
+  is_active: 0 | 1;
+  debit_piasters: number;
+  credit_piasters: number;
+  net_balance_piasters: number;
+  children: AccountTreeNode[];
+}
+
+export interface PaymentEntryReferenceDto {
+  reference_type: 'purchase_invoice' | 'sales_order';
+  reference_id: string;
+  allocated_piasters: number;
+}
+
+export interface PaymentEntryRecordDto {
+  payment_entry_id: string;
+  voucher_number: string;
+  branch_id: string;
+  payment_type: 'receive' | 'pay';
+  party_type: 'customer' | 'supplier';
+  party_id: string;
+  payment_account_role:
+    | 'cash_drawer'
+    | 'main_safe'
+    | 'instapay'
+    | 'mobile_wallet'
+    | 'bank_card_pos';
+  cost_center_id: string | null;
+  posting_date: string;
+  paid_amount_piasters: number;
+  allocated_amount_piasters: number;
+  unallocated_amount_piasters: number;
+  docstatus: 0 | 1 | 2;
+  amended_from: string | null;
+  journal_entry_id: string | null;
+  reversal_journal_entry_id: string | null;
+  references: PaymentEntryReferenceDto[];
+}
+
+export interface PartyOpenDocumentDto {
+  document_type: 'purchase_invoice' | 'sales_order';
+  document_id: string;
+  document_number: string;
+  document_date: string;
+  total_piasters: number;
+  allocated_piasters: number;
+  remaining_piasters: number;
+  status: string;
+}
+
+export interface PeriodClosingVoucherDto {
+  id: string;
+  voucher_number: string;
+  branch_id: string;
+  fiscal_year_id: string;
+  period_start_date: string;
+  period_end_date: string;
+  closing_account_id: string;
+  docstatus: 0 | 1 | 2;
+  amended_from: string | null;
+  net_income_piasters: number;
+  journal_entry_id: string | null;
+  reversal_journal_entry_id: string | null;
+  remarks: string | null;
+  created_at: string;
+  submitted_at: string | null;
+}
+
+export interface WarehouseCostEntryDto {
+  warehouse_id: string;
+  warehouse_name: string;
+  branch_id: string;
+  item_id: string;
+  sku: string;
+  item_name: string;
+  base_unit: string;
+  qty_base_units: number;
+  avg_cost_milli_piasters: number | null;
+  cost_remainder_milli_piasters: number;
+  total_valuation_piasters: number | null;
+  updated_at: string;
+}
+
+export interface DelegatedPermissionRecordDto {
+  id: string;
+  user_id: string;
+  user_name: string;
+  role_code: string;
+  permission_code: string;
+  granted_by_user_id: string;
+  granted_at: string;
+  revoked_at: string | null;
+  notes: string | null;
+  active: boolean;
 }
 
 export interface SupplierSummaryRecord {
@@ -490,6 +624,8 @@ export interface BootstrapData {
   suppliers: SupplierSummaryRecord[];
   expense_categories: ExpenseCategoryRecord[];
   accounts: AccountRecord[];
+  cost_centers?: CostCenterRecord[];
+  fiscal_years?: FiscalYearRecord[];
   plugins: PluginRuntimeStatus[];
   ui_slots: Array<{
     slot_id: string;
@@ -626,7 +762,12 @@ export interface PurchaseInvoiceRecord {
   vat_piasters: number;
   total_piasters: number;
   paid_amount_piasters: number;
-  status: 'posted' | 'partially_paid' | 'paid' | 'reversed';
+  status: 'draft' | 'posted' | 'partially_paid' | 'paid' | 'reversed';
+  docstatus?: 0 | 1 | 2;
+  amended_from?: string | null;
+  cost_center_id?: string | null;
+  cancel_reason?: string | null;
+  reversal_journal_entry_id?: string | null;
   journal_entry_id: string | null;
   created_at: string;
   lines: PurchaseInvoiceLine[];
@@ -749,6 +890,11 @@ export interface AccountingOverviewData {
     created_at: string;
     created_by_name: string | null;
     approved_by_name: string | null;
+    docstatus?: 0 | 1 | 2;
+    amended_from?: string | null;
+    reversal_journal_entry_id?: string | null;
+    cancel_reason?: string | null;
+    cost_center_id?: string | null;
   }>;
   periods: Array<{
     id: string;

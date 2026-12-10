@@ -65,3 +65,37 @@ export function I18nProvider(props: { children: ReactNode }): JSX.Element {
 export function useI18n(): I18nContextValue {
   return useContext(I18nContext);
 }
+
+export interface BilingualLabel {
+  ar: string;
+  en: string;
+}
+
+export const DOCSTATUS_LABELS: Record<0 | 1 | 2, BilingualLabel> = {
+  0: { ar: 'مسودة', en: 'Draft' },
+  1: { ar: 'معتمد', en: 'Submitted' },
+  2: { ar: 'ملغى', en: 'Cancelled' },
+};
+
+export interface Phase13CapabilityMeta {
+  code:
+    | 'erp.document.cancel'
+    | 'erp.document.amend'
+    | 'erp.credit.sale'
+    | 'erp.payment.entry'
+    | 'erp.coa.manage'
+    | 'erp.fiscal.manage'
+    | 'erp.period.reopen';
+  ar: string;
+  en: string;
+}
+
+export const PHASE13_CAPABILITY_ITEMS: readonly Phase13CapabilityMeta[] = [
+  { code: 'erp.document.cancel', ar: 'إلغاء المستندات', en: 'Cancel Documents' },
+  { code: 'erp.document.amend', ar: 'تعديل المستندات', en: 'Amend Documents' },
+  { code: 'erp.credit.sale', ar: 'البيع الآجل', en: 'Credit Sales' },
+  { code: 'erp.payment.entry', ar: 'سندات الدفع', en: 'Payment Entries' },
+  { code: 'erp.coa.manage', ar: 'الشجرة والتكلفة', en: 'COA & Cost Centers' },
+  { code: 'erp.fiscal.manage', ar: 'السنوات والإقفال', en: 'Fiscal & Closing' },
+  { code: 'erp.period.reopen', ar: 'إعادة فتح فترة', en: 'Reopen Period' },
+] as const;

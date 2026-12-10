@@ -3,7 +3,7 @@ import '@nexcore/accounting';
 import '@nexcore/inventory';
 import '@nexcore/pos';
 import { executeRegisteredAction, hashPinOrPassword } from '@nexcore/core';
-import { applySchemaAndSeeds } from '@nexcore/database';
+import { applySchemaAndSeeds, applyV26CoreMigrations } from '@nexcore/database';
 import { NexCorePluginHarness, createDryRunProposal } from '@nexcore/plugin-harness';
 
 export interface CairoDemoSeedResult {
@@ -59,6 +59,7 @@ export function seedFreshCompanyDatabase(
   if ((versionRow?.user_version ?? 0) < 2) {
     applySchemaAndSeeds(db);
   }
+  applyV26CoreMigrations(db);
 
   const orgName = options?.organizationName?.trim() || 'شركتي الجديدة — NexCore';
   const branchName = options?.branchName?.trim() || 'الفرع الرئيسي';
@@ -112,6 +113,7 @@ export function seedCairoDemoDatabase(db: DatabaseSync): CairoDemoSeedResult {
   if ((versionRow?.user_version ?? 0) < 2) {
     applySchemaAndSeeds(db);
   }
+  applyV26CoreMigrations(db);
 
   const modeRow = db
     .prepare("SELECT value_json FROM settings WHERE key = 'app:data_mode'")

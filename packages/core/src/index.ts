@@ -5,7 +5,9 @@ export {
 export type { PreparedProposalPayload } from './proposal-utils.js';
 export {
   CrashInjectionError,
+  PHASE13_DELEGATABLE_CAPABILITIES,
   assertActionPluginEntitlement,
+  assertOwnerOrDelegatedCapability,
   defineAction,
   executeRegisteredAction,
   isActionVisibleForBranch,
@@ -24,6 +26,7 @@ export type {
   ActionVisibilityFilterFn,
   CrashPoint,
   DefinedAction,
+  Phase13DelegatableCapability,
   RegisteredActionMetadata,
 } from './define-action.js';
 export {
@@ -126,6 +129,20 @@ export {
   revokeMcpTokensForSessionOrUser,
 } from './actions/core-actions.js';
 export { coreDocumentContextAction } from './actions/document-context.js';
+export {
+  corePermissionGrantAction,
+  corePermissionListDelegatedAction,
+  corePermissionRevokeAction,
+} from './actions/delegation-actions.js';
+export type {
+  DelegatedPermissionEntry,
+  PermissionGrantInput,
+  PermissionGrantOutput,
+  PermissionListDelegatedInput,
+  PermissionListDelegatedOutput,
+  PermissionRevokeInput,
+  PermissionRevokeOutput,
+} from './actions/delegation-actions.js';
 export type {
   DocumentConnection,
   DocumentContextInput,

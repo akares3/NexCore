@@ -1,5 +1,15 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { isV26SchemaApplied } from '@nexcore/database';
+
+export interface WarehouseItemCostState {
+  warehouseId: string;
+  itemId: string;
+  qtyBaseUnits: number;
+  avgCostMilliPiasters: number;
+  costRemainderMilliPiasters: number;
+  totalValuationPiasters: number;
+}
 
 export interface RecipeLineCostBreakdown {
   ingredientItemId: string;
@@ -92,11 +102,90 @@ interface ModifierRow {
   linked_quantity_base_units: number;
 }
 
+/**
+ * Returns the moving-average valuation state for `(warehouseId, itemId)`.
+ * When v2.6 schema is applied, reads directly from `warehouse_item_costs`
+ * and falls back to `items.avg_cost_milli_piasters` (with qty=0) if no warehouse cost row exists yet.
+ */
+export function getWarehouseItemCost(
+  db: DatabaseSync,
+  warehouseId: string,
+  itemId: string,
+): WarehouseItemCostState {
+  const v26Applied = isV26SchemaApplied(db);
+  if (v26Applied) {
+    const whRow = db
+      .prepare(
+        `SELECT qty_base_units, avg_cost_milli_piasters,
+                cost_remainder_milli_piasters, total_valuation_piasters
+         FROM warehouse_item_costs
+         WHERE warehouse_id = ? AND item_id = ?`,
+      )
+      .get(warehouseId, itemId) as
+      | {
+          qty_base_units: number;
+          avg_cost_milli_piasters: number;
+          cost_remainder_milli_piasters: number;
+          total_valuation_piasters: number;
+        }
+      | undefined;
+    if (whRow) {
+      return {
+        warehouseId,
+        itemId,
+        qtyBaseUnits: Number(whRow.qty_base_units),
+        avgCostMilliPiasters: Number(whRow.avg_cost_milli_piasters),
+        costRemainderMilliPiasters: Number(whRow.cost_remainder_milli_piasters),
+        totalValuationPiasters: Number(whRow.total_valuation_piasters),
+      };
+    }
+
+    const itemFallback = db
+      .prepare('SELECT avg_cost_milli_piasters, cost_remainder_milli_piasters FROM items WHERE id = ?')
+      .get(itemId) as
+      | { avg_cost_milli_piasters: number; cost_remainder_milli_piasters: number }
+      | undefined;
+
+    return {
+      warehouseId,
+      itemId,
+      qtyBaseUnits: 0,
+      avgCostMilliPiasters: Number(itemFallback?.avg_cost_milli_piasters ?? 0),
+      costRemainderMilliPiasters: 0,
+      totalValuationPiasters: 0,
+    };
+  }
+
+  const itemRow = db
+    .prepare('SELECT avg_cost_milli_piasters, cost_remainder_milli_piasters FROM items WHERE id = ?')
+    .get(itemId) as
+    | { avg_cost_milli_piasters: number; cost_remainder_milli_piasters: number }
+    | undefined;
+  const movRow = db
+    .prepare(
+      `SELECT COALESCE(SUM(quantity_delta_base_units), 0) AS qty,
+              COALESCE(SUM(CASE WHEN quantity_delta_base_units >= 0 THEN cost_piasters_total ELSE -cost_piasters_total END), 0) AS val
+       FROM stock_movements
+       WHERE warehouse_id = ? AND item_id = ?`,
+    )
+    .get(warehouseId, itemId) as { qty: number; val: number } | undefined;
+
+  return {
+    warehouseId,
+    itemId,
+    qtyBaseUnits: Number(movRow?.qty ?? 0),
+    avgCostMilliPiasters: Number(itemRow?.avg_cost_milli_piasters ?? 0),
+    costRemainderMilliPiasters: Number(itemRow?.cost_remainder_milli_piasters ?? 0),
+    totalValuationPiasters: Number(movRow?.val ?? 0),
+  };
+}
+
 function getEffectiveIngredientLines(
   db: DatabaseSync,
   parentItemId: string,
   variantKey: string,
   modifierIds: string[] = [],
+  warehouseId?: string,
 ): { recipeId: string; lines: RecipeLineRow[] } {
   const recipe = db
     .prepare('SELECT id FROM recipes WHERE parent_item_id = ? AND variant_key = ?')
@@ -106,19 +195,37 @@ function getEffectiveIngredientLines(
     throw new Error(`Recipe not found for item ${parentItemId} (variant_key=${variantKey})`);
   }
 
-  const baseLines = db
-    .prepare(
-      `SELECT rl.ingredient_item_id,
-              i.name AS ingredient_name,
-              rl.quantity_base_units,
-              rl.yield_factor_bps,
-              i.avg_cost_milli_piasters
-       FROM recipe_lines rl
-       JOIN items i ON i.id = rl.ingredient_item_id
-       WHERE rl.recipe_id = ? AND rl.modifier_id IS NULL
-       ORDER BY rl.rowid ASC`,
-    )
-    .all(recipe.id) as unknown as RecipeLineRow[];
+  const useWarehouseCost = Boolean(warehouseId && isV26SchemaApplied(db));
+
+  const baseLines = useWarehouseCost
+    ? (db
+        .prepare(
+          `SELECT rl.ingredient_item_id,
+                  i.name AS ingredient_name,
+                  rl.quantity_base_units,
+                  rl.yield_factor_bps,
+                  COALESCE(wic.avg_cost_milli_piasters, i.avg_cost_milli_piasters) AS avg_cost_milli_piasters
+           FROM recipe_lines rl
+           JOIN items i ON i.id = rl.ingredient_item_id
+           LEFT JOIN warehouse_item_costs wic
+             ON wic.warehouse_id = ? AND wic.item_id = rl.ingredient_item_id
+           WHERE rl.recipe_id = ? AND rl.modifier_id IS NULL
+           ORDER BY rl.rowid ASC`,
+        )
+        .all(warehouseId ?? '', recipe.id) as unknown as RecipeLineRow[])
+    : (db
+        .prepare(
+          `SELECT rl.ingredient_item_id,
+                  i.name AS ingredient_name,
+                  rl.quantity_base_units,
+                  rl.yield_factor_bps,
+                  i.avg_cost_milli_piasters
+           FROM recipe_lines rl
+           JOIN items i ON i.id = rl.ingredient_item_id
+           WHERE rl.recipe_id = ? AND rl.modifier_id IS NULL
+           ORDER BY rl.rowid ASC`,
+        )
+        .all(recipe.id) as unknown as RecipeLineRow[]);
 
   if (modifierIds.length === 0) {
     return { recipeId: recipe.id, lines: baseLines };
@@ -148,12 +255,17 @@ function getEffectiveIngredientLines(
         | { name: string; avg_cost_milli_piasters: number }
         | undefined;
       if (ing) {
+        const avgCost =
+          useWarehouseCost && warehouseId
+            ? getWarehouseItemCost(db, warehouseId, mod.linked_ingredient_item_id)
+                .avgCostMilliPiasters
+            : ing.avg_cost_milli_piasters;
         addedLines.push({
           ingredient_item_id: mod.linked_ingredient_item_id,
           ingredient_name: ing.name,
           quantity_base_units: mod.linked_quantity_base_units,
           yield_factor_bps: 10000,
-          avg_cost_milli_piasters: ing.avg_cost_milli_piasters,
+          avg_cost_milli_piasters: avgCost,
         });
       }
     }
@@ -173,12 +285,19 @@ export function calculateRecipeCostAndRequirements(
   orderQty = 1,
   variantKey = 'BASE',
   modifierIds: string[] = [],
+  warehouseId?: string,
 ): RecipeCostCalculation {
   if (!Number.isInteger(orderQty) || orderQty <= 0) {
     throw new Error('orderQty must be a positive integer');
   }
 
-  const { recipeId, lines } = getEffectiveIngredientLines(db, parentItemId, variantKey, modifierIds);
+  const { recipeId, lines } = getEffectiveIngredientLines(
+    db,
+    parentItemId,
+    variantKey,
+    modifierIds,
+    warehouseId,
+  );
 
   let totalExactCostMilliPiasters = 0;
   const breakdown: RecipeLineCostBreakdown[] = [];
@@ -212,19 +331,21 @@ export function calculateRecipeCostAndRequirements(
 
 /**
  * Deducts recipe ingredient stock in stock_movements while carrying sub-piaster remainders
- * in items.cost_remainder_milli_piasters so cumulative rounding error remains <= 1000 milli-piasters.
+ * in warehouse_item_costs & items.cost_remainder_milli_piasters so cumulative rounding error remains <= 1000 milli-piasters.
  */
 export function deductOrderRecipeStock(
   db: DatabaseSync,
   options: DeductOrderRecipeOptions,
 ): DeductOrderRecipeResult {
   const variantKey = options.variantKey ?? 'BASE';
+  const v26Applied = isV26SchemaApplied(db);
   const calc = calculateRecipeCostAndRequirements(
     db,
     options.parentItemId,
     options.orderQty,
     variantKey,
     options.modifierIds ?? [],
+    options.warehouseId,
   );
 
   const actorType = options.actorType ?? 'system';
@@ -250,8 +371,18 @@ export function deductOrderRecipeStock(
       auto_86_on_zero_stock: number;
     };
 
+    const whCostState = v26Applied
+      ? getWarehouseItemCost(db, options.warehouseId, line.ingredientItemId)
+      : null;
+    const unitCostMilli = whCostState
+      ? whCostState.avgCostMilliPiasters
+      : itemRow.avg_cost_milli_piasters;
+    const currentRemainderMilli = whCostState
+      ? whCostState.costRemainderMilliPiasters
+      : itemRow.cost_remainder_milli_piasters;
+
     const exactMilliRounded = Math.round(line.exactCostMilliPiasters);
-    const accumulatedMilli = exactMilliRounded + itemRow.cost_remainder_milli_piasters;
+    const accumulatedMilli = exactMilliRounded + currentRemainderMilli;
     const bookedCostPiasters = Math.max(0, Math.round(accumulatedMilli / 1000));
     const newRemainderMilli = accumulatedMilli - bookedCostPiasters * 1000;
 
@@ -271,7 +402,7 @@ export function deductOrderRecipeStock(
       options.warehouseId,
       line.ingredientItemId,
       -qtyToDeduct,
-      itemRow.avg_cost_milli_piasters,
+      unitCostMilli,
       bookedCostPiasters,
       newRemainderMilli,
       options.referenceType,
@@ -289,11 +420,35 @@ export function deductOrderRecipeStock(
 
     const balanceRow = db
       .prepare(
-        `SELECT COALESCE(SUM(quantity_delta_base_units), 0) AS qty
+        `SELECT COALESCE(SUM(quantity_delta_base_units), 0) AS qty,
+                COALESCE(SUM(CASE WHEN quantity_delta_base_units >= 0 THEN cost_piasters_total ELSE -cost_piasters_total END), 0) AS val
          FROM stock_movements
          WHERE warehouse_id = ? AND item_id = ?`,
       )
-      .get(options.warehouseId, line.ingredientItemId) as { qty: number };
+      .get(options.warehouseId, line.ingredientItemId) as { qty: number; val: number };
+
+    if (v26Applied) {
+      db.prepare(
+        `INSERT INTO warehouse_item_costs (
+          warehouse_id, item_id, qty_base_units, avg_cost_milli_piasters,
+          cost_remainder_milli_piasters, total_valuation_piasters, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(warehouse_id, item_id) DO UPDATE SET
+          qty_base_units = excluded.qty_base_units,
+          avg_cost_milli_piasters = excluded.avg_cost_milli_piasters,
+          cost_remainder_milli_piasters = excluded.cost_remainder_milli_piasters,
+          total_valuation_piasters = excluded.total_valuation_piasters,
+          updated_at = excluded.updated_at`,
+      ).run(
+        options.warehouseId,
+        line.ingredientItemId,
+        Number(balanceRow.qty),
+        Math.max(0, unitCostMilli),
+        newRemainderMilli,
+        Number(balanceRow.val),
+        nowIso,
+      );
+    }
 
     if (balanceRow.qty < 0) {
       db.prepare(
@@ -356,7 +511,7 @@ export function deductOrderRecipeStock(
       movementId,
       ingredientItemId: line.ingredientItemId,
       quantityDeltaBaseUnits: -qtyToDeduct,
-      unitCostMilliPiasters: itemRow.avg_cost_milli_piasters,
+      unitCostMilliPiasters: unitCostMilli,
       exactCostMilliPiasters: line.exactCostMilliPiasters,
       bookedCostPiasters,
       remainderAfterMilliPiasters: newRemainderMilli,
@@ -376,8 +531,10 @@ export function deductOrderRecipeStock(
 }
 
 /**
- * Rebuilds an item's weighted average cost projection (avg_cost_milli_piasters)
- * strictly from the append-only stock_movements ledger.
+ * Rebuilds an item's moving-average valuation strictly per `(warehouse_id, item_id)`
+ * following ERPNext `stock_ledger.py:get_moving_average_values`.
+ * Upserts `warehouse_item_costs` when v2.6 is applied and keeps `items.avg_cost_milli_piasters`
+ * synchronized as the positive-qty weighted average across warehouses.
  */
 export function rebuildItemCostProjection(
   db: DatabaseSync,
@@ -386,68 +543,161 @@ export function rebuildItemCostProjection(
 ): ItemProjectionResult {
   const movements = db
     .prepare(
-      `SELECT movement_type, quantity_delta_base_units, unit_cost_milli_piasters
+      `SELECT warehouse_id, movement_type, quantity_delta_base_units,
+              unit_cost_milli_piasters, cost_piasters_total, cost_remainder_milli_piasters
        FROM stock_movements
        WHERE item_id = ?
        ORDER BY created_at ASC, rowid ASC`,
     )
     .all(itemId) as Array<{
+    warehouse_id: string;
     movement_type: string;
     quantity_delta_base_units: number;
     unit_cost_milli_piasters: number;
+    cost_piasters_total: number;
+    cost_remainder_milli_piasters: number;
   }>;
 
-  let runningQty = 0;
-  let runningAvgCostMilli = 0;
+  interface WarehouseReplayState {
+    warehouseId: string;
+    qty: number;
+    avgCostMilli: number;
+    exactValMilli: number;
+    remainderMilli: number;
+    valuationPiasters: number;
+  }
+
+  const perWarehouse = new Map<string, WarehouseReplayState>();
+  let latestNonZeroRate = 0;
 
   for (const mv of movements) {
-    const isInboundCosting =
-      mv.quantity_delta_base_units > 0 &&
-      (mv.movement_type === 'opening' ||
-        mv.movement_type === 'purchase' ||
-        mv.movement_type === 'transfer_in' ||
-        mv.movement_type === 'reconciliation_adjustment');
+    const cur = perWarehouse.get(mv.warehouse_id) ?? {
+      warehouseId: mv.warehouse_id,
+      qty: 0,
+      avgCostMilli: 0,
+      exactValMilli: 0,
+      remainderMilli: 0,
+      valuationPiasters: 0,
+    };
 
-    if (isInboundCosting) {
-      if (runningQty > 0) {
-        const currentValMilli = runningQty * runningAvgCostMilli;
-        const incomingValMilli = mv.quantity_delta_base_units * mv.unit_cost_milli_piasters;
-        const nextQty = runningQty + mv.quantity_delta_base_units;
-        runningAvgCostMilli =
-          nextQty > 0 ? Math.round((currentValMilli + incomingValMilli) / nextQty) : mv.unit_cost_milli_piasters;
-        runningQty = nextQty;
+    const delta = Number(mv.quantity_delta_base_units);
+    const rate = Number(mv.unit_cost_milli_piasters);
+    const costTotal = Number(mv.cost_piasters_total);
+    const prevQty = cur.qty;
+    const nextQty = prevQty + delta;
+
+    if (delta > 0) {
+      if (prevQty <= 0) {
+        cur.avgCostMilli = rate;
+        cur.exactValMilli = nextQty > 0 ? nextQty * rate : 0;
       } else {
-        runningQty += mv.quantity_delta_base_units;
-        runningAvgCostMilli = mv.unit_cost_milli_piasters;
+        cur.exactValMilli += delta * rate;
+        cur.avgCostMilli = nextQty > 0 ? Math.max(0, Math.round(cur.exactValMilli / nextQty)) : rate;
       }
+      cur.valuationPiasters += costTotal;
     } else {
-      runningQty += mv.quantity_delta_base_units;
+      if (mv.movement_type === 'purchase' && nextQty > 0) {
+        cur.exactValMilli = Math.max(0, cur.exactValMilli + delta * rate);
+        cur.avgCostMilli = Math.max(0, Math.round(cur.exactValMilli / nextQty));
+      } else {
+        if (cur.avgCostMilli === 0 && rate > 0) {
+          cur.avgCostMilli = rate;
+        }
+        cur.exactValMilli =
+          nextQty > 0 ? Math.max(0, cur.exactValMilli + delta * cur.avgCostMilli) : 0;
+      }
+      cur.valuationPiasters -= costTotal;
+    }
+
+    cur.qty = nextQty;
+    cur.remainderMilli = Number(mv.cost_remainder_milli_piasters);
+    if (cur.avgCostMilli > 0) {
+      latestNonZeroRate = cur.avgCostMilli;
+    }
+    perWarehouse.set(mv.warehouse_id, cur);
+  }
+
+  const v26Applied = isV26SchemaApplied(db);
+  const nowIso = new Date().toISOString();
+
+  if (v26Applied && perWarehouse.size > 0) {
+    const upsertStmt = db.prepare(
+      `INSERT INTO warehouse_item_costs (
+        warehouse_id, item_id, qty_base_units, avg_cost_milli_piasters,
+        cost_remainder_milli_piasters, total_valuation_piasters, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(warehouse_id, item_id) DO UPDATE SET
+        qty_base_units = excluded.qty_base_units,
+        avg_cost_milli_piasters = excluded.avg_cost_milli_piasters,
+        cost_remainder_milli_piasters = excluded.cost_remainder_milli_piasters,
+        total_valuation_piasters = excluded.total_valuation_piasters,
+        updated_at = excluded.updated_at`,
+    );
+
+    for (const entry of perWarehouse.values()) {
+      upsertStmt.run(
+        entry.warehouseId,
+        itemId,
+        entry.qty,
+        Math.max(0, entry.avgCostMilli),
+        entry.remainderMilli,
+        entry.valuationPiasters,
+        nowIso,
+      );
     }
   }
 
-  const normalizedAvgCostMilli = Math.max(0, runningAvgCostMilli);
+  let totalQtyAll = 0;
+  let positiveQtySum = 0;
+  let positiveWeightedMilliSum = 0;
+
+  for (const entry of perWarehouse.values()) {
+    totalQtyAll += entry.qty;
+    if (entry.qty > 0) {
+      positiveQtySum += entry.qty;
+      positiveWeightedMilliSum += entry.qty * Math.max(0, entry.avgCostMilli);
+    }
+  }
+
+  let companyAvgCostMilli = 0;
+  if (positiveQtySum > 0) {
+    companyAvgCostMilli = Math.max(0, Math.round(positiveWeightedMilliSum / positiveQtySum));
+  } else if (latestNonZeroRate > 0) {
+    companyAvgCostMilli = Math.max(0, latestNonZeroRate);
+  } else if (movements.length === 0) {
+    const existingItem = db
+      .prepare('SELECT avg_cost_milli_piasters FROM items WHERE id = ?')
+      .get(itemId) as { avg_cost_milli_piasters: number } | undefined;
+    companyAvgCostMilli = Math.max(0, Number(existingItem?.avg_cost_milli_piasters ?? 0));
+  }
+
   db.prepare('UPDATE items SET avg_cost_milli_piasters = ? WHERE id = ?').run(
-    normalizedAvgCostMilli,
+    companyAvgCostMilli,
     itemId,
   );
 
-  const scopedQty = warehouseId
-    ? ((
-        db
-          .prepare(
-            `SELECT COALESCE(SUM(quantity_delta_base_units), 0) AS qty
-             FROM stock_movements
-             WHERE item_id = ? AND warehouse_id = ?`,
-          )
-          .get(itemId, warehouseId) as { qty: number }
-      ).qty)
-    : runningQty;
+  if (warehouseId) {
+    const whEntry = perWarehouse.get(warehouseId);
+    const scopedQty = whEntry ? whEntry.qty : 0;
+    const scopedAvgMilli = whEntry ? Math.max(0, whEntry.avgCostMilli) : companyAvgCostMilli;
+    return {
+      itemId,
+      qtyBaseUnits: scopedQty,
+      avgCostMilliPiasters: scopedAvgMilli,
+      totalValuationPiasters: Math.round((scopedQty * scopedAvgMilli) / 1000),
+    };
+  }
+
+  let totalProjectedValuation = 0;
+  for (const entry of perWarehouse.values()) {
+    totalProjectedValuation += Math.round((entry.qty * Math.max(0, entry.avgCostMilli)) / 1000);
+  }
 
   return {
     itemId,
-    qtyBaseUnits: scopedQty,
-    avgCostMilliPiasters: normalizedAvgCostMilli,
-    totalValuationPiasters: Math.round((scopedQty * normalizedAvgCostMilli) / 1000),
+    qtyBaseUnits: totalQtyAll,
+    avgCostMilliPiasters: companyAvgCostMilli,
+    totalValuationPiasters: totalProjectedValuation,
   };
 }
 
@@ -460,36 +710,72 @@ export function computeAvailableToSell(
   warehouseId: string,
   branchId: string,
 ): ItemBalanceEntry[] {
-  const items = db
-    .prepare(
-      `SELECT i.id, i.sku, i.name, i.item_type, i.base_unit,
-              i.avg_cost_milli_piasters, i.cost_remainder_milli_piasters,
-              COALESCE(SUM(sm.quantity_delta_base_units), 0) AS on_hand_base_units,
-              ia.is_available AS avail_flag,
-              ia.reason AS avail_reason
-       FROM items i
-       LEFT JOIN stock_movements sm
-         ON sm.item_id = i.id AND sm.warehouse_id = ?
-       LEFT JOIN item_availability ia
-         ON ia.item_id = i.id AND ia.branch_id = ?
-       WHERE i.is_active = 1
-       GROUP BY i.id, i.sku, i.name, i.item_type, i.base_unit,
-                i.avg_cost_milli_piasters, i.cost_remainder_milli_piasters,
-                ia.is_available, ia.reason
-       ORDER BY i.sku ASC`,
-    )
-    .all(warehouseId, branchId) as Array<{
-    id: string;
-    sku: string;
-    name: string;
-    item_type: string;
-    base_unit: string;
-    avg_cost_milli_piasters: number;
-    cost_remainder_milli_piasters: number;
-    on_hand_base_units: number;
-    avail_flag: number | null;
-    avail_reason: string | null;
-  }>;
+  const v26Applied = isV26SchemaApplied(db);
+  const items = v26Applied
+    ? (db
+        .prepare(
+          `SELECT i.id, i.sku, i.name, i.item_type, i.base_unit,
+                  COALESCE(wic.avg_cost_milli_piasters, i.avg_cost_milli_piasters) AS avg_cost_milli_piasters,
+                  COALESCE(wic.cost_remainder_milli_piasters, i.cost_remainder_milli_piasters) AS cost_remainder_milli_piasters,
+                  COALESCE(SUM(sm.quantity_delta_base_units), 0) AS on_hand_base_units,
+                  ia.is_available AS avail_flag,
+                  ia.reason AS avail_reason
+           FROM items i
+           LEFT JOIN warehouse_item_costs wic
+             ON wic.warehouse_id = ? AND wic.item_id = i.id
+           LEFT JOIN stock_movements sm
+             ON sm.item_id = i.id AND sm.warehouse_id = ?
+           LEFT JOIN item_availability ia
+             ON ia.item_id = i.id AND ia.branch_id = ?
+           WHERE i.is_active = 1
+           GROUP BY i.id, i.sku, i.name, i.item_type, i.base_unit,
+                    wic.avg_cost_milli_piasters, wic.cost_remainder_milli_piasters,
+                    i.avg_cost_milli_piasters, i.cost_remainder_milli_piasters,
+                    ia.is_available, ia.reason
+           ORDER BY i.sku ASC`,
+        )
+        .all(warehouseId, warehouseId, branchId) as Array<{
+        id: string;
+        sku: string;
+        name: string;
+        item_type: string;
+        base_unit: string;
+        avg_cost_milli_piasters: number;
+        cost_remainder_milli_piasters: number;
+        on_hand_base_units: number;
+        avail_flag: number | null;
+        avail_reason: string | null;
+      }>)
+    : (db
+        .prepare(
+          `SELECT i.id, i.sku, i.name, i.item_type, i.base_unit,
+                  i.avg_cost_milli_piasters, i.cost_remainder_milli_piasters,
+                  COALESCE(SUM(sm.quantity_delta_base_units), 0) AS on_hand_base_units,
+                  ia.is_available AS avail_flag,
+                  ia.reason AS avail_reason
+           FROM items i
+           LEFT JOIN stock_movements sm
+             ON sm.item_id = i.id AND sm.warehouse_id = ?
+           LEFT JOIN item_availability ia
+             ON ia.item_id = i.id AND ia.branch_id = ?
+           WHERE i.is_active = 1
+           GROUP BY i.id, i.sku, i.name, i.item_type, i.base_unit,
+                    i.avg_cost_milli_piasters, i.cost_remainder_milli_piasters,
+                    ia.is_available, ia.reason
+           ORDER BY i.sku ASC`,
+        )
+        .all(warehouseId, branchId) as Array<{
+        id: string;
+        sku: string;
+        name: string;
+        item_type: string;
+        base_unit: string;
+        avg_cost_milli_piasters: number;
+        cost_remainder_milli_piasters: number;
+        on_hand_base_units: number;
+        avail_flag: number | null;
+        avail_reason: string | null;
+      }>);
 
   const reservedRows = db
     .prepare(

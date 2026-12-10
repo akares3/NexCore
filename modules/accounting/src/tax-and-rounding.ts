@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { REQUIRED_ACCOUNT_SYSTEM_ROLES, verifyBootGuard } from '@nexcore/database';
+import {
+  REQUIRED_ACCOUNT_SYSTEM_ROLES,
+  isV26SchemaApplied,
+  verifyBootGuard,
+} from '@nexcore/database';
 
 export type OrderChannelType = 'dine_in' | 'takeaway' | 'delivery' | 'aggregator';
 export type AccountType = 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
@@ -19,6 +23,8 @@ export interface AccountRow {
   account_type: AccountType;
   system_role: string | null;
   is_active: number;
+  parent_account_id?: string | null;
+  is_group?: number;
 }
 
 export interface TaxPolicyRecord {
@@ -82,6 +88,7 @@ export interface JournalLineInput {
   account_id?: string;
   account_code?: string;
   system_role?: string;
+  cost_center_id?: string | null;
   subledger_entity_type?: SubledgerEntityType | null;
   subledger_entity_id?: string | null;
   debit_piasters: number;
@@ -145,14 +152,100 @@ export function verifyAccountingChartIntegrity(db: DatabaseSync): {
 }
 
 /**
+ * Resolves the active default non-group cost center for a branch when v2.6 schema is applied.
+ */
+export function resolveDefaultCostCenterId(db: DatabaseSync, branchId: string): string | null {
+  if (!isV26SchemaApplied(db)) {
+    return null;
+  }
+  const byDefault = db
+    .prepare(
+      `SELECT id
+       FROM cost_centers
+       WHERE branch_id = ?
+         AND is_default = 1
+         AND is_active = 1
+         AND is_group = 0
+       ORDER BY created_at ASC
+       LIMIT 1`,
+    )
+    .get(branchId) as { id: string } | undefined;
+  if (byDefault) {
+    return byDefault.id;
+  }
+  const fallbackId = `cc_${branchId}`;
+  const byFallback = db
+    .prepare(
+      `SELECT id
+       FROM cost_centers
+       WHERE id = ?
+         AND is_active = 1
+         AND is_group = 0`,
+    )
+    .get(fallbackId) as { id: string } | undefined;
+  return byFallback?.id ?? null;
+}
+
+/**
+ * Ensures a fiscal_years row covers the given ISO date on v2.6 databases,
+ * auto-creating the standard calendar year (YYYY-01-01..YYYY-12-31) when no overlap exists.
+ */
+export function ensureFiscalYearForDate(db: DatabaseSync, isoDate: string): string | null {
+  if (!isV26SchemaApplied(db)) {
+    return null;
+  }
+  const { year, datePart } = parseIsoYearMonth(isoDate);
+  const covering = db
+    .prepare(
+      `SELECT id
+       FROM fiscal_years
+       WHERE year_start_date <= ? AND year_end_date >= ?
+       ORDER BY is_default DESC, year_start_date ASC
+       LIMIT 1`,
+    )
+    .get(datePart, datePart) as { id: string } | undefined;
+  if (covering) {
+    return covering.id;
+  }
+
+  const calStart = `${String(year)}-01-01`;
+  const calEnd = `${String(year)}-12-31`;
+  const overlapping = db
+    .prepare(
+      `SELECT id
+       FROM fiscal_years
+       WHERE year_start_date <= ? AND year_end_date >= ?
+       LIMIT 1`,
+    )
+    .get(calEnd, calStart) as { id: string } | undefined;
+  if (overlapping) {
+    return null;
+  }
+
+  const fyId = `fy_${String(year)}`;
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT OR IGNORE INTO fiscal_years (
+      id, name, year_start_date, year_end_date, is_short_year, status, is_default, created_at
+    ) VALUES (?, ?, ?, ?, 0, 'open', 0, ?)`,
+  ).run(fyId, String(year), calStart, calEnd, nowIso);
+  return fyId;
+}
+
+/**
  * Resolves an active account row by its unique system_role.
  */
 export function getAccountBySystemRole(db: DatabaseSync, systemRole: string): AccountRow {
+  const v26 = isV26SchemaApplied(db);
   const row = db
     .prepare(
-      `SELECT id, code, name, account_type, system_role, is_active
-       FROM accounts
-       WHERE system_role = ?`,
+      v26
+        ? `SELECT id, code, name, account_type, system_role, is_active, parent_account_id, is_group
+           FROM accounts
+           WHERE system_role = ?`
+        : `SELECT id, code, name, account_type, system_role, is_active
+           FROM accounts
+           WHERE system_role = ?`,
     )
     .get(systemRole) as AccountRow | undefined;
 
@@ -166,11 +259,16 @@ export function getAccountBySystemRole(db: DatabaseSync, systemRole: string): Ac
  * Resolves an active account row by ID or falls back cleanly with an explicit error.
  */
 export function getAccountById(db: DatabaseSync, accountId: string): AccountRow {
+  const v26 = isV26SchemaApplied(db);
   const row = db
     .prepare(
-      `SELECT id, code, name, account_type, system_role, is_active
-       FROM accounts
-       WHERE id = ?`,
+      v26
+        ? `SELECT id, code, name, account_type, system_role, is_active, parent_account_id, is_group
+           FROM accounts
+           WHERE id = ?`
+        : `SELECT id, code, name, account_type, system_role, is_active
+           FROM accounts
+           WHERE id = ?`,
     )
     .get(accountId) as AccountRow | undefined;
 
@@ -184,11 +282,16 @@ export function getAccountById(db: DatabaseSync, accountId: string): AccountRow 
  * Resolves an active account row by code or falls back cleanly with an explicit error.
  */
 export function getAccountByCode(db: DatabaseSync, code: string): AccountRow {
+  const v26 = isV26SchemaApplied(db);
   const row = db
     .prepare(
-      `SELECT id, code, name, account_type, system_role, is_active
-       FROM accounts
-       WHERE code = ?`,
+      v26
+        ? `SELECT id, code, name, account_type, system_role, is_active, parent_account_id, is_group
+           FROM accounts
+           WHERE code = ?`
+        : `SELECT id, code, name, account_type, system_role, is_active
+           FROM accounts
+           WHERE code = ?`,
     )
     .get(code) as AccountRow | undefined;
 
@@ -283,7 +386,7 @@ export function resolvePeriodIdForEntry(
     return existingById.id;
   }
 
-  const { year, month } = parseIsoYearMonth(entryDate);
+  const { year, month, datePart } = parseIsoYearMonth(entryDate);
   const existing = db
     .prepare(
       `SELECT id
@@ -293,14 +396,32 @@ export function resolvePeriodIdForEntry(
     .get(branchId, year, month) as { id: string } | undefined;
 
   if (existing) {
+    if (isV26SchemaApplied(db)) {
+      const fyId = ensureFiscalYearForDate(db, datePart);
+      if (fyId) {
+        db.prepare(
+          `UPDATE accounting_periods
+           SET fiscal_year_id = COALESCE(fiscal_year_id, ?)
+           WHERE id = ?`,
+        ).run(fyId, existing.id);
+      }
+    }
     return existing.id;
   }
 
   const periodId = `period_${branchId}_${String(year)}_${String(month).padStart(2, '0')}`;
-  db.prepare(
-    `INSERT INTO accounting_periods (id, branch_id, year, month, status, closed_at, closed_by)
-     VALUES (?, ?, ?, ?, 'open', NULL, NULL)`,
-  ).run(periodId, branchId, year, month);
+  if (isV26SchemaApplied(db)) {
+    const fyId = ensureFiscalYearForDate(db, datePart);
+    db.prepare(
+      `INSERT INTO accounting_periods (id, branch_id, year, month, status, closed_at, closed_by, fiscal_year_id)
+       VALUES (?, ?, ?, ?, 'open', NULL, NULL, ?)`,
+    ).run(periodId, branchId, year, month, fyId);
+  } else {
+    db.prepare(
+      `INSERT INTO accounting_periods (id, branch_id, year, month, status, closed_at, closed_by)
+       VALUES (?, ?, ?, ?, 'open', NULL, NULL)`,
+    ).run(periodId, branchId, year, month);
+  }
 
   return periodId;
 }
@@ -620,6 +741,8 @@ export function postBalancedJournalEntry(
     throw new Error('JOURNAL_REQUIRES_AT_LEAST_TWO_LINES');
   }
 
+  const v26 = isV26SchemaApplied(db);
+  const defaultBranchCostCenterId = v26 ? resolveDefaultCostCenterId(db, params.branchId) : null;
   let totalDebit = 0;
   let totalCredit = 0;
 
@@ -649,11 +772,38 @@ export function postBalancedJournalEntry(
       throw new Error(`line[${idx}] must specify account_id, account_code, or system_role`);
     }
 
+    let resolvedCostCenterId: string | null = null;
+    if (v26) {
+      if (Number(account.is_group ?? 0) === 1) {
+        throw new Error(
+          `GROUP_ACCOUNT_POSTING_FORBIDDEN: cannot post GL line to group account '${account.code}'`,
+        );
+      }
+      const explicitCc =
+        typeof line.cost_center_id === 'string' && line.cost_center_id.trim() !== ''
+          ? line.cost_center_id.trim()
+          : null;
+      if (explicitCc) {
+        const ccRow = db
+          .prepare('SELECT id, is_active, is_group FROM cost_centers WHERE id = ?')
+          .get(explicitCc) as { id: string; is_active: number; is_group: number } | undefined;
+        if (!ccRow || ccRow.is_active !== 1 || ccRow.is_group !== 0) {
+          throw new Error(
+            `INVALID_COST_CENTER: '${explicitCc}' not found, inactive, or is a group cost center`,
+          );
+        }
+        resolvedCostCenterId = ccRow.id;
+      } else {
+        resolvedCostCenterId = defaultBranchCostCenterId;
+      }
+    }
+
     totalDebit += line.debit_piasters;
     totalCredit += line.credit_piasters;
 
     return {
       accountId: account.id,
+      costCenterId: resolvedCostCenterId,
       subledgerEntityType: line.subledger_entity_type ?? null,
       subledgerEntityId: line.subledger_entity_id ?? null,
       debitPiasters: line.debit_piasters,
@@ -694,24 +844,47 @@ export function postBalancedJournalEntry(
     createdAt,
   );
 
-  const insertLineStmt = db.prepare(
-    `INSERT INTO journal_lines (
-      id, journal_entry_id, account_id, subledger_entity_type, subledger_entity_id,
-      debit_piasters, credit_piasters, memo
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-
-  for (const resolved of resolvedLines) {
-    insertLineStmt.run(
-      `jl_${crypto.randomUUID()}`,
-      journalEntryId,
-      resolved.accountId,
-      resolved.subledgerEntityType,
-      resolved.subledgerEntityId,
-      resolved.debitPiasters,
-      resolved.creditPiasters,
-      resolved.memo,
+  if (v26) {
+    const insertLineStmt = db.prepare(
+      `INSERT INTO journal_lines (
+        id, journal_entry_id, account_id, cost_center_id, subledger_entity_type, subledger_entity_id,
+        debit_piasters, credit_piasters, memo
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
+
+    for (const resolved of resolvedLines) {
+      insertLineStmt.run(
+        `jl_${crypto.randomUUID()}`,
+        journalEntryId,
+        resolved.accountId,
+        resolved.costCenterId,
+        resolved.subledgerEntityType,
+        resolved.subledgerEntityId,
+        resolved.debitPiasters,
+        resolved.creditPiasters,
+        resolved.memo,
+      );
+    }
+  } else {
+    const insertLineStmt = db.prepare(
+      `INSERT INTO journal_lines (
+        id, journal_entry_id, account_id, subledger_entity_type, subledger_entity_id,
+        debit_piasters, credit_piasters, memo
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+
+    for (const resolved of resolvedLines) {
+      insertLineStmt.run(
+        `jl_${crypto.randomUUID()}`,
+        journalEntryId,
+        resolved.accountId,
+        resolved.subledgerEntityType,
+        resolved.subledgerEntityId,
+        resolved.debitPiasters,
+        resolved.creditPiasters,
+        resolved.memo,
+      );
+    }
   }
 
   return {

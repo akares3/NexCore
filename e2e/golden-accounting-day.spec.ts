@@ -84,6 +84,15 @@ interface AgingReport {
     direction: string;
     total_piasters: number;
   }>;
+  gl_reconciliation?: {
+    ap_subledger_piasters: number;
+    ap_gl_piasters: number;
+    ap_variance_piasters: number;
+    ar_subledger_piasters: number;
+    ar_gl_piasters: number;
+    ar_variance_piasters: number;
+    ok: boolean;
+  };
 }
 
 async function postAction<T>(
@@ -573,5 +582,397 @@ test.describe('Golden Accounting Day E2E (Zero-Piaster Parity Across 6 Live Repo
     await page.goto(`${baseUrl}/reports`, { waitUntil: 'domcontentloaded' });
     await expect(page.getByText(/الميزانية العمومية|Balance Sheet/).first()).toBeVisible();
     expect(pageErrors).toEqual([]);
+  });
+
+  test('Phase 13-Core extended live day: Draft->Submit->Cancel->Amend, multi-invoice Payment Entry, 2-warehouse 1220 transfer & moving avg, and PCV 3030 + Owner-PIN reopen', async ({
+    page,
+  }) => {
+    const p13Server = await startIsolatedNexCoreServer('fresh');
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    try {
+      const baseUrl = p13Server.url;
+      const branchId = 'branch_br1';
+      const whA = 'wh_br1_main';
+      const today = new Date().toISOString().slice(0, 10);
+      const currentYear = Number.parseInt(today.slice(0, 4), 10);
+      const currentMonth = Number.parseInt(today.slice(5, 7), 10);
+
+      // Log in via live PIN pad on isolated fresh server
+      await loginViaPinPad(page, baseUrl, '0000');
+
+      // 1. Verify /api/bootstrap exposes Phase 13-Core COA hierarchy (1220), Cost Centers, Fiscal Years
+      const bootRes = await page.request.get(`${baseUrl}/api/bootstrap?branch_id=${branchId}`);
+      expect(bootRes.status()).toBe(200);
+      const bootJson = (await bootRes.json()) as {
+        ok: boolean;
+        data: {
+          cost_centers: Array<{ id: string; is_default: number }>;
+          fiscal_years: Array<{ id: string; name: string }>;
+          accounts: Array<{ id: string; code: string; is_group: number }>;
+        };
+      };
+      expect(bootJson.ok).toBe(true);
+      expect(bootJson.data.cost_centers.some((c) => c.id === 'cc_branch_br1' && c.is_default === 1)).toBe(true);
+      expect(bootJson.data.accounts.some((a) => a.code === '1220')).toBe(true);
+      const defaultFy = bootJson.data.fiscal_years.find((f) => f.name === String(currentYear));
+      expect(defaultFy).toBeDefined();
+
+      // Seed opening safe cash (20,000.00 EGP) + custom Cost Center + second Warehouse B + Supplier + Customer + Item
+      await postAction(
+        page.request,
+        baseUrl,
+        'accounting.openingBalance.set',
+        {
+          branch_id: branchId,
+          account_id: 'acc_1020',
+          amount_piasters: 2_000_000,
+          as_of_date: today,
+          description: 'رصيد افتتاحي — المرحلة 13',
+        },
+        { owner_pin: '0000' },
+      );
+
+      const customCc = await postAction<{ cost_center_id: string }>(
+        page.request,
+        baseUrl,
+        'accounting.costCenter.create',
+        {
+          code: 'CC-E2E-OPS',
+          name: 'مركز عمليات E2E',
+          branch_id: branchId,
+          is_group: 0,
+          is_default: 0,
+        },
+      );
+
+      const whB = await postAction<{ warehouse_id: string }>(
+        page.request,
+        baseUrl,
+        'inventory.warehouse.create',
+        { branch_id: branchId, name: 'المخزن B (E2E)' },
+      );
+
+      const coffee = await postAction<{ id: string }>(
+        page.request,
+        baseUrl,
+        'inventory.item.create',
+        {
+          sku: 'P13-E2E-COFFEE',
+          name: 'بن مختص E2E',
+          category_id: 'cat_default',
+          item_type: 'ready_item',
+          base_unit: 'piece',
+          purchase_unit_name: 'kg',
+          conversion_to_base: 100,
+          avg_cost_milli_piasters: 400_000,
+          sale_price_piasters: 11_400,
+          vat_applicable: 1,
+        },
+      );
+
+      const supplier = await postAction<{ id: string }>(
+        page.request,
+        baseUrl,
+        'inventory.supplier.create',
+        { name: 'مورد المرحلة 13', phone: '01012345678' },
+      );
+
+      const customer = await postAction<{ customer_id: string }>(
+        page.request,
+        baseUrl,
+        'crm.customer.upsert',
+        { branch_id: branchId, name: 'عميل آجل المرحلة 13', phone: '01087654321' },
+      );
+
+      // 2. Document Lifecycle (Draft -> Submit -> Cancel -> Amend -> Submit) on Manual Journal Voucher
+      const jvDraft = await postAction<{ journal_voucher_id: string; docstatus: number }>(
+        page.request,
+        baseUrl,
+        'accounting.journalVoucher.create',
+        {
+          branch_id: branchId,
+          entry_date: today,
+          description: 'مسودة قيد يومي E2E',
+          cost_center_id: customCc.cost_center_id,
+          save_as_draft: true,
+          lines: [
+            { account_id: 'acc_1020', debit_piasters: 50_000, credit_piasters: 0 },
+            { account_id: 'acc_4010', debit_piasters: 0, credit_piasters: 50_000 },
+          ],
+        },
+      );
+      expect(jvDraft.docstatus).toBe(0);
+
+      const jvSub = await postAction<{ docstatus: number }>(
+        page.request,
+        baseUrl,
+        'accounting.journalVoucher.submit',
+        { journal_voucher_id: jvDraft.journal_voucher_id },
+      );
+      expect(jvSub.docstatus).toBe(1);
+
+      const jvCancel = await postAction<{ docstatus: number; reversal_journal_entry_id: string }>(
+        page.request,
+        baseUrl,
+        'accounting.journalVoucher.cancel',
+        { journal_voucher_id: jvDraft.journal_voucher_id, cancel_reason: 'تعديل إيراد E2E' },
+      );
+      expect(jvCancel.docstatus).toBe(2);
+
+      const jvAmend = await postAction<{ journal_voucher_id: string; amended_from: string; docstatus: number }>(
+        page.request,
+        baseUrl,
+        'accounting.journalVoucher.amend',
+        {
+          journal_voucher_id: jvDraft.journal_voucher_id,
+          lines: [
+            { account_id: 'acc_1020', debit_piasters: 80_000, credit_piasters: 0 },
+            { account_id: 'acc_4010', debit_piasters: 0, credit_piasters: 80_000 },
+          ],
+        },
+      );
+      expect(jvAmend.amended_from).toBe(jvDraft.journal_voucher_id);
+
+      await postAction(page.request, baseUrl, 'accounting.journalVoucher.submit', {
+        journal_voucher_id: jvAmend.journal_voucher_id,
+      });
+
+      // 3. 2-Warehouse Moving Average + 1220 Stock-in-Transit Transfer with Shortage
+      // Warehouse A buys 10 kg @ 400 EGP/kg (400,000 piasters); Warehouse B buys 10 kg @ 600 EGP/kg (600,000 piasters)
+      const purA = await postAction<{ purchase_invoice_id: string }>(
+        page.request,
+        baseUrl,
+        'inventory.purchase.recordWithGl',
+        {
+          branch_id: branchId,
+          warehouse_id: whA,
+          supplier_id: supplier.id,
+          invoice_number: 'P13-E2E-A',
+          invoice_date: today,
+          lines: [
+            {
+              item_id: coffee.id,
+              purchase_qty: 10,
+              quantity_base_units: 1_000,
+              unit_cost_milli_piasters: 400_000,
+              line_net_piasters: 400_000,
+              line_vat_piasters: 0,
+            },
+          ],
+        },
+      );
+
+      const purB = await postAction<{ purchase_invoice_id: string }>(
+        page.request,
+        baseUrl,
+        'inventory.purchase.recordWithGl',
+        {
+          branch_id: branchId,
+          warehouse_id: whB.warehouse_id,
+          supplier_id: supplier.id,
+          invoice_number: 'P13-E2E-B',
+          invoice_date: today,
+          lines: [
+            {
+              item_id: coffee.id,
+              purchase_qty: 10,
+              quantity_base_units: 1_000,
+              unit_cost_milli_piasters: 600_000,
+              line_net_piasters: 600_000,
+              line_vat_piasters: 0,
+            },
+          ],
+        },
+      );
+
+      // Dispatch 4 kg (400 units) from A -> B, then confirm receive of 3 kg (300 units) => 1 kg shortage (40,000 piasters)
+      const trf = await postAction<{ transfer_id: string; status: string }>(
+        page.request,
+        baseUrl,
+        'inventory.transfer.dispatch',
+        {
+          from_warehouse_id: whA,
+          to_warehouse_id: whB.warehouse_id,
+          items: [{ item_id: coffee.id, quantity_base_units: 400 }],
+          shortage_cost_center_id: customCc.cost_center_id,
+          notes: 'تحويل 4 كجم عبر 1220',
+        },
+      );
+      expect(trf.status).toBe('in_transit');
+
+      const trfRecv = await postAction<{ status: string; shortage_cost_piasters?: number }>(
+        page.request,
+        baseUrl,
+        'inventory.transfer.confirmReceive',
+        {
+          transfer_id: trf.transfer_id,
+          received_items: [{ item_id: coffee.id, received_quantity_base_units: 300 }],
+          shortage_cost_center_id: customCc.cost_center_id,
+        },
+      );
+      expect(trfRecv.status).toBe('received_with_variance');
+      expect(trfRecv.shortage_cost_piasters).toBe(40_000);
+
+      // Verify Warehouse B recalculated moving average = 553,846 milli-piasters/unit
+      const whCosts = await postAction<{
+        costs: Array<{ warehouse_id: string; avg_cost_milli_piasters: number | null }>;
+      }>(page.request, baseUrl, 'inventory.warehouseCost.list', { item_id: coffee.id });
+      expect(whCosts.costs.find((c) => c.warehouse_id === whB.warehouse_id)?.avg_cost_milli_piasters).toBe(553_846);
+
+      // 4. Multi-Invoice Supplier Payment Entry + Credit Customer Sale & Customer Receipt
+      const supPe = await postAction<{ docstatus: number; allocated_amount_piasters: number; unallocated_amount_piasters: number }>(
+        page.request,
+        baseUrl,
+        'accounting.paymentEntry.create',
+        {
+          branch_id: branchId,
+          payment_type: 'pay',
+          party_type: 'supplier',
+          party_id: supplier.id,
+          payment_account_role: 'main_safe',
+          paid_amount_piasters: 550_000,
+          posting_date: today,
+          references: [
+            { reference_type: 'purchase_invoice', reference_id: purA.purchase_invoice_id, allocated_piasters: 400_000 },
+            { reference_type: 'purchase_invoice', reference_id: purB.purchase_invoice_id, allocated_piasters: 150_000 },
+          ],
+        },
+      );
+      expect(supPe.docstatus).toBe(1);
+      expect(supPe.allocated_amount_piasters).toBe(550_000);
+      expect(supPe.unallocated_amount_piasters).toBe(0);
+
+      // Credit customer sale on 1140 + partial receipt
+      const shift = await postAction<{ shift_id: string }>(
+        page.request,
+        baseUrl,
+        'pos.shift.open',
+        {
+          branch_id: branchId,
+          device_id: 'device_srv_br1',
+          cashier_user_id: 'user_owner_default',
+          tax_policy_id: 'tax_policy_br1_v1',
+          opening_float_piasters: 50_000,
+        },
+      );
+      const arOrder = await postAction<{ order_id: string }>(
+        page.request,
+        baseUrl,
+        'pos.order.create',
+        {
+          branch_id: branchId,
+          shift_id: shift.shift_id,
+          order_type: 'takeaway',
+          customer_id: customer.customer_id,
+        },
+      );
+      await postAction(page.request, baseUrl, 'pos.order.addItems', {
+        order_id: arOrder.order_id,
+        items: [{ item_id: coffee.id, quantity: 2 }],
+      });
+      await postAction(page.request, baseUrl, 'pos.order.payAndComplete', {
+        order_id: arOrder.order_id,
+        allow_credit_sale: true,
+        payments: [],
+      });
+      await postAction(page.request, baseUrl, 'accounting.paymentEntry.create', {
+        branch_id: branchId,
+        payment_type: 'receive',
+        party_type: 'customer',
+        party_id: customer.customer_id,
+        payment_account_role: 'main_safe',
+        paid_amount_piasters: 10_000,
+        posting_date: today,
+        references: [
+          { reference_type: 'sales_order', reference_id: arOrder.order_id, allocated_piasters: 10_000 },
+        ],
+      });
+
+      // 5. Verify 0-Piaster Variance across Trial Balance, Balance Sheet, Stock-vs-GL (1210), Transit (1220=0), and AP/AR Aging
+      const overviewRes = await page.request.get(
+        `${baseUrl}/api/accounting/overview?branch_id=${branchId}&from_date=${today}&to_date=${today}&year=${String(currentYear)}&month=${String(currentMonth)}`,
+      );
+      expect(overviewRes.status()).toBe(200);
+      const overview = (await overviewRes.json()) as AccountingOverviewResponse;
+      expect(overview.balances.is_balanced).toBe(true);
+      expect(overview.balances.total_debits_piasters - overview.balances.total_credits_piasters).toBe(0);
+      const transitAcc = overview.balances.accounts.find((a) => a.code === '1220');
+      expect(transitAcc?.net_balance_piasters ?? 0).toBe(0);
+
+      const balanceSheet = await runReport<BalanceSheetReport>(
+        page.request,
+        baseUrl,
+        'balance_sheet',
+        { branch_id: branchId, as_of_date: today },
+      );
+      expect(balanceSheet.parity.ok).toBe(true);
+      expect(balanceSheet.variance_piasters).toBe(0);
+
+      const stockLedger = await runReport<StockLedgerReport>(
+        page.request,
+        baseUrl,
+        'stock_ledger',
+        { branch_id: branchId, from_date: today, to_date: today },
+      );
+      expect(stockLedger.parity.ok).toBe(true);
+      expect(stockLedger.variance_piasters).toBe(0);
+
+      const aging = await runReport<AgingReport>(
+        page.request,
+        baseUrl,
+        'ar_ap_aging',
+        { branch_id: branchId, as_of_date: today, party_type: 'all', only_outstanding: true },
+      );
+      expect(aging.gl_reconciliation?.ok).toBe(true);
+      expect(aging.gl_reconciliation?.ap_variance_piasters).toBe(0);
+      expect(aging.gl_reconciliation?.ar_variance_piasters).toBe(0);
+
+      // 6. Period Closing Voucher (3030) + Safe Owner-PIN Reopen over live HTTP
+      const monthStart = `${String(currentYear)}-${String(currentMonth).padStart(2, '0')}-01`;
+      const monthLastDay = new Date(Date.UTC(currentYear, currentMonth, 0)).getUTCDate();
+      const monthEnd = `${String(currentYear)}-${String(currentMonth).padStart(2, '0')}-${String(monthLastDay).padStart(2, '0')}`;
+
+      const pcv = await postAction<{ docstatus: number; journal_entry_id: string | null }>(
+        page.request,
+        baseUrl,
+        'accounting.periodClosing.create',
+        {
+          branch_id: branchId,
+          fiscal_year_id: defaultFy!.id,
+          period_start_date: monthStart,
+          period_end_date: monthEnd,
+          remarks: 'إقفال الفترة التجريبي E2E إلى 3030',
+        },
+      );
+      expect(pcv.docstatus).toBe(1);
+      expect(pcv.journal_entry_id).toBeTruthy();
+
+      const reopen = await postAction<{ status: string; reversal_journal_entry_ids: string[] }>(
+        page.request,
+        baseUrl,
+        'accounting.period.reopen',
+        {
+          branch_id: branchId,
+          year: currentYear,
+          month: currentMonth,
+          reason: 'إعادة فتح آمن E2E برقم PIN المالك',
+        },
+        { owner_pin: '0000' },
+      );
+      expect(reopen.status).toBe('open');
+      expect(reopen.reversal_journal_entry_ids.length).toBe(1);
+
+      // 7. Navigate live UI views (Accounting, Purchases, Stock, Reports) with zero browser page errors
+      await page.goto(`${baseUrl}/accounting`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${baseUrl}/purchases`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${baseUrl}/stock`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${baseUrl}/reports`, { waitUntil: 'domcontentloaded' });
+      await expect(page.getByText(/الميزانية العمومية|Balance Sheet/).first()).toBeVisible();
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await p13Server.stop();
+    }
   });
 });

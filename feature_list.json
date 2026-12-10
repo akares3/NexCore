@@ -369,6 +369,43 @@
           "description": "Shared-screen Auto-Lock & client UX parity: configurable idle Auto-Lock + instant lock button preserving open POS cart underneath while revoking MCP tokens, forced 0000 default PIN replacement in fresh/prod mode only, full AR/EN controls across Settings/Customers/Pilot/Shifts/Printing with fixed 52px left icon rail, zero CDN, and zero innerHTML"
         }
       ]
+    },
+    "13": {
+      "name": "Phase 13-Core — ERPNext-Aligned Accounting & Inventory Foundations (v2.6 Additive Schema)",
+      "tests": [
+        {
+          "test_id": "P13-T01",
+          "description": "v2.6 forward-only additive migrations (user_version = 3, idempotent re-run, 16 baseline triggers untouched, 35 system roles preserved, legacy settings stock_transfer:* migrated to SQL) & Owner-First Delegatable Permissions (core.permission.grant/revoke/listDelegated, OWNER_OR_DELEGATION_REQUIRED default, ai_agent rejected)"
+        },
+        {
+          "test_id": "P13-T02",
+          "description": "Chart of Accounts hierarchy (parent_account_id, is_group, 1220 stock_in_transit): accounting.account.create validates group parent & account_type, GL posting helpers block posting to is_group=1 accounts (GROUP_ACCOUNT_POSTING_FORBIDDEN), and accounting.account.tree rolls up leaf balances into group totals with 0 variance"
+        },
+        {
+          "test_id": "P13-T03",
+          "description": "Optional Cost Centers (cost_centers, automatic branch default cc_<branch>, auto-provisioning in inventory.branch.setup, automatic journal_lines.cost_center_id fill when omitted, explicit cost center override, and accounting.reports.pnl filtered by cost_center_id)"
+        },
+        {
+          "test_id": "P13-T04",
+          "description": "Full ERPNext document lifecycle (docstatus 0/1/2 + amended_from) with immutable GL & stock reversals across Purchase Invoices (including paid-invoice cancel guard), Expenses, Stock Counts, Manual Journal Vouchers (keeping journal_entries append-only), and Stock Transfers, with 0 Stock-vs-GL & Trial Balance variance and closed-period cancellation rejection"
+        },
+        {
+          "test_id": "P13-T05",
+          "description": "Credit Sales/Purchases & AR/AP Payment Allocations (payment_entries, payment_entry_references): credit sales on registered customers (1140) guarded by erp.credit.sale, multi-invoice supplier & customer allocations + unallocated advance, over-allocation rejection, cancellation reversal restoring balances, and 0-piaster Party Statement & AR/AP Aging GL reconciliation"
+        },
+        {
+          "test_id": "P13-T06",
+          "description": "Official SQL stock_transfers + 1220 stock_in_transit + Per-Warehouse Moving Average (warehouse_item_costs): independent per-warehouse averages, dispatch DR 1220/CR 1210 at source warehouse cost, receive with transit shortage (DR 1210 + DR 5030 / CR 1220) recalculating destination moving average per ERPNext formula with 0 Stock-vs-GL & Transit variance, and cashier cost masking"
+        },
+        {
+          "test_id": "P13-T07",
+          "description": "Fiscal Years (auto calendar + custom non-overlapping with FISCAL_YEAR_OVERLAP guard), Period Closing Voucher closing P&L dimension-wise to 3030 retained_earnings with Stock-vs-GL=0 pre-check, and Safe Owner-PIN accounting.period.reopen enforcing PIN, delegation, sequential order, clean 3030 closing reversal, and immutable audit_logs"
+        },
+        {
+          "test_id": "P13-T08",
+          "description": "Live HTTP Web Shell & CLI/MCP parity + Plugin Entitlements (403 PLUGIN_DISABLED): /api/bootstrap exposes cost_centers, fiscal_years, and hierarchical accounts (1220), accounting.period.reopen works via HTTP /api/action with owner_pin, disabling nexcore.plugin.nexbooks returns 403 PLUGIN_DISABLED, ADR-024 exists, and packages/nexpilot remains untouched"
+        }
+      ]
     }
   }
 }

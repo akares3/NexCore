@@ -21,13 +21,13 @@ import {
   Drawer,
   EmptyState,
   FilterBar,
+  Modal,
   PageHeader,
   StatCard,
   type DataTableColumn,
 } from '../components/UiPrimitives';
 import {
   apiGet,
-  apiPost,
   callKernelAction,
   checkDuplicateStockGuardApi,
   fetchDocumentContext,
@@ -117,6 +117,12 @@ export function PurchasesPage(props: {
   const [previewOpen, setPreviewOpen] = useState<boolean>(false);
   const [previewResult, setPreviewResult] = useState<LedgerPreviewResultDto | null>(null);
   const [previewBusy, setPreviewBusy] = useState<boolean>(false);
+
+  // Phase 13: Purchase Document Lifecycle (Submit / Cancel / Amend)
+  const [lifecycleBusyId, setLifecycleBusyId] = useState<string | null>(null);
+  const [cancelTargetInvoice, setCancelTargetInvoice] = useState<PurchaseInvoiceRecord | null>(null);
+  const [cancelReason, setCancelReason] = useState<string>('');
+  const [cancelBusy, setCancelBusy] = useState<boolean>(false);
 
   const activeBranchId = props.bootstrap.active_branch_id;
   const activeDeviceId =
@@ -280,46 +286,111 @@ export function PurchasesPage(props: {
     return { net, vat, total: net + vat };
   };
 
-  const handleRecordPurchase = async (e: FormEvent): Promise<void> => {
-    e.preventDefault();
+  const recordPurchaseInvoice = async (saveAsDraft: boolean): Promise<void> => {
     if (!invSupplierId || !invWarehouseId || invLines.length === 0) return;
     setInvBusy(true);
     try {
-      const apiLines = invLines.map((line) => {
-        const qty = Math.max(1, Number.parseInt(line.qty || '1', 10) || 1);
-        const unitPiasters = parseEgpToPiasters(line.unitCostEgp);
-        const lineNet = qty * unitPiasters;
-        const lineVat = line.applyVat14 ? Math.round(lineNet * 0.14) : 0;
-        return {
-          item_id: line.itemId,
-          purchase_qty: qty,
-          quantity_base_units: qty,
-          unit_cost_milli_piasters: unitPiasters * 1000,
-          line_net_piasters: lineNet,
-          line_vat_piasters: lineVat,
-        };
-      });
+      const apiLines = buildDraftApiLines();
+      const targetBranchId =
+        props.bootstrap.warehouses.find((w) => w.id === invWarehouseId)?.branch_id ?? activeBranchId;
 
-      await apiPost('/api/purchases/record', {
-        warehouse_id: invWarehouseId,
-        supplier_id: invSupplierId,
-        invoice_number: invNumber.trim(),
-        invoice_date: invDate,
-        lines: apiLines,
-        actor_id: props.user.id,
-        device_id: activeDeviceId,
+      await callKernelAction({
+        action: 'inventory.purchase.recordWithGl',
+        payload: {
+          branch_id: targetBranchId,
+          warehouse_id: invWarehouseId,
+          supplier_id: invSupplierId,
+          invoice_number: invNumber.trim(),
+          invoice_date: invDate,
+          created_by: props.user.id,
+          save_as_draft: saveAsDraft,
+          lines: apiLines,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
       });
 
       setInvDrawerOpen(false);
       props.notify(
         'success',
-        'تم تسجيل فاتورة الشراء، إضافة الكميات للمخزن، وترحيل قيد ضريبة المدخلات 14% وذمم المورد.',
+        saveAsDraft
+          ? tx('تم حفظ فاتورة الشراء كمسودة للمراجعة قبل الاعتماد.', 'Purchase invoice saved as draft.')
+          : tx(
+              'تم تسجيل فاتورة الشراء، إضافة الكميات للمخزن، وترحيل قيد ضريبة المدخلات 14% وذمم المورد.',
+              'Purchase invoice posted to stock and general ledger.',
+            ),
       );
       await Promise.all([loadPurchases(), props.onRefresh()]);
     } catch (err: unknown) {
       props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
     } finally {
       setInvBusy(false);
+    }
+  };
+
+  const handleRecordPurchase = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    await recordPurchaseInvoice(false);
+  };
+
+  const handleSubmitDraftInvoice = async (invoiceId: string): Promise<void> => {
+    setLifecycleBusyId(invoiceId);
+    try {
+      await callKernelAction({
+        action: 'inventory.purchase.submit',
+        payload: { purchase_invoice_id: invoiceId },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      props.notify('success', tx('تم اعتماد الفاتورة وإدخال الكميات للمخزن.', 'Purchase invoice submitted.'));
+      await Promise.all([loadPurchases(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setLifecycleBusyId(null);
+    }
+  };
+
+  const handleConfirmCancelInvoice = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!cancelTargetInvoice || !cancelReason.trim()) return;
+    setCancelBusy(true);
+    try {
+      await callKernelAction({
+        action: 'inventory.purchase.cancel',
+        payload: {
+          purchase_invoice_id: cancelTargetInvoice.id,
+          cancel_reason: cancelReason.trim(),
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setCancelTargetInvoice(null);
+      setCancelReason('');
+      props.notify('success', tx('تم إلغاء الفاتورة وعكس المخزون والقيد.', 'Purchase invoice cancelled with reversals.'));
+      await Promise.all([loadPurchases(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setCancelBusy(false);
+    }
+  };
+
+  const handleAmendInvoice = async (invoiceId: string): Promise<void> => {
+    setLifecycleBusyId(invoiceId);
+    try {
+      await callKernelAction({
+        action: 'inventory.purchase.amend',
+        payload: { purchase_invoice_id: invoiceId },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      props.notify('success', tx('تم إنشاء مسودة معدلة للفاتورة.', 'Amended draft purchase invoice created.'));
+      await Promise.all([loadPurchases(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setLifecycleBusyId(null);
     }
   };
 
@@ -330,15 +401,18 @@ export function PurchasesPage(props: {
     try {
       const amtPiasters = parseEgpToPiasters(settleAmountEgp);
       if (amtPiasters <= 0) throw new Error('أدخل مبلغ سداد صحيح');
-      await apiPost('/api/purchases/settle', {
-        purchase_invoice_id: settleInvoice.id,
-        amount_piasters: amtPiasters,
-        paid_from_account_role: settleAccountRole,
-        actor_id: props.user.id,
-        device_id: activeDeviceId,
+      await callKernelAction({
+        action: 'inventory.purchase.settleWithGl',
+        payload: {
+          purchase_invoice_id: settleInvoice.id,
+          amount_piasters: amtPiasters,
+          paid_from_account_role: settleAccountRole,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
       });
       setSettleInvoice(null);
-      props.notify('success', 'تم تسجيل سداد المورد وتحديث القيد المحاسبي بنجاح.');
+      props.notify('success', tx('تم تسجيل سداد المورد وتحديث القيد المحاسبي بنجاح.', 'Supplier payment recorded.'));
       await Promise.all([loadPurchases(), props.onRefresh()]);
     } catch (err: unknown) {
       props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
@@ -347,11 +421,16 @@ export function PurchasesPage(props: {
     }
   };
 
+  const isDraftInvoice = (inv: PurchaseInvoiceRecord): boolean =>
+    inv.docstatus === 0 || inv.status === 'draft';
+  const isCancelledInvoice = (inv: PurchaseInvoiceRecord): boolean =>
+    inv.docstatus === 2 || inv.status === 'reversed';
+
   const totalPayables = invoices
-    .filter((i) => i.status !== 'reversed')
+    .filter((i) => !isDraftInvoice(i) && !isCancelledInvoice(i))
     .reduce((sum, i) => sum + Math.max(0, i.total_piasters - i.paid_amount_piasters), 0);
   const totalPurchases = invoices
-    .filter((i) => i.status !== 'reversed')
+    .filter((i) => !isDraftInvoice(i) && !isCancelledInvoice(i))
     .reduce((sum, i) => sum + i.total_piasters, 0);
   const totals = computeDraftTotals();
 
@@ -422,7 +501,16 @@ export function PurchasesPage(props: {
 
   const filteredInvoices = useMemo(() => {
     return invoices.filter((inv) => {
-      if (statusFilter !== 'all' && inv.status !== statusFilter) return false;
+      if (statusFilter === 'draft' && !isDraftInvoice(inv)) return false;
+      if (statusFilter === 'reversed' && !isCancelledInvoice(inv)) return false;
+      if (
+        statusFilter !== 'all' &&
+        statusFilter !== 'draft' &&
+        statusFilter !== 'reversed' &&
+        (inv.status !== statusFilter || isDraftInvoice(inv) || isCancelledInvoice(inv))
+      ) {
+        return false;
+      }
       const q = search.trim().toLowerCase();
       if (!q) return true;
       return (
@@ -510,23 +598,44 @@ export function PurchasesPage(props: {
     },
     {
       key: 'status',
-      header: 'الحالة / سداد',
+      header: tx('الحالة / إجراءات', 'Status / Actions'),
       render: (inv) => {
+        const draft = isDraftInvoice(inv);
+        const cancelled = isCancelledInvoice(inv);
         const remaining = Math.max(0, inv.total_piasters - inv.paid_amount_piasters);
+        const busy = lifecycleBusyId === inv.id;
         return (
-          <div className="flex flex-wrap items-center gap-2" onClick={(e) => e.stopPropagation()}>
+          <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
             <Badge
               tone={
-                inv.status === 'paid'
-                  ? 'success'
-                  : inv.status === 'reversed'
+                draft
+                  ? 'info'
+                  : cancelled
                     ? 'danger'
-                    : 'warning'
+                    : inv.status === 'paid'
+                      ? 'success'
+                      : 'warning'
               }
             >
-              {PURCHASE_STATUS_AR[inv.status] ?? inv.status}
+              {draft
+                ? tx('مسودة', 'Draft')
+                : cancelled
+                  ? tx('ملغاة', 'Cancelled')
+                  : (PURCHASE_STATUS_AR[inv.status] ?? inv.status)}
             </Badge>
-            {remaining > 0 && inv.status !== 'reversed' ? (
+            {draft ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={busy}
+                loading={busy}
+                onClick={() => void handleSubmitDraftInvoice(inv.id)}
+              >
+                {tx('اعتماد', 'Submit')}
+              </Button>
+            ) : null}
+            {!draft && !cancelled && remaining > 0 ? (
               <button
                 type="button"
                 onClick={() => {
@@ -536,8 +645,34 @@ export function PurchasesPage(props: {
                 className="inline-flex min-h-[28px] items-center gap-1 rounded-[var(--radius-control)] border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--tone-success-ink)] hover:opacity-90"
               >
                 <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                <span>سداد</span>
+                <span>{tx('سداد', 'Pay')}</span>
               </button>
+            ) : null}
+            {!draft && !cancelled && inv.paid_amount_piasters === 0 ? (
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setCancelReason('');
+                  setCancelTargetInvoice(inv);
+                }}
+              >
+                {tx('إلغاء', 'Cancel')}
+              </Button>
+            ) : null}
+            {cancelled ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                loading={busy}
+                onClick={() => void handleAmendInvoice(inv.id)}
+              >
+                {tx('تعديل', 'Amend')}
+              </Button>
             ) : null}
           </div>
         );
@@ -717,18 +852,30 @@ export function PurchasesPage(props: {
         chips={
           tab === 'invoices'
             ? [
-                { id: 'all', label: 'الكل', count: invoices.length },
+                { id: 'all', label: tx('الكل', 'All'), count: invoices.length },
+                {
+                  id: 'draft',
+                  label: tx('مسودة', 'Draft'),
+                  count: invoices.filter((i) => isDraftInvoice(i)).length,
+                  tone: 'info',
+                },
                 {
                   id: 'posted',
-                  label: 'مستحقة',
-                  count: invoices.filter((i) => i.status === 'posted').length,
+                  label: tx('مستحقة', 'Unpaid'),
+                  count: invoices.filter((i) => i.status === 'posted' && !isDraftInvoice(i)).length,
                   tone: 'warning',
                 },
                 {
                   id: 'paid',
-                  label: 'مدفوعة',
+                  label: tx('مدفوعة', 'Paid'),
                   count: invoices.filter((i) => i.status === 'paid').length,
                   tone: 'success',
+                },
+                {
+                  id: 'reversed',
+                  label: tx('ملغاة', 'Cancelled'),
+                  count: invoices.filter((i) => isCancelledInvoice(i)).length,
+                  tone: 'danger',
                 },
               ]
             : undefined
@@ -792,6 +939,74 @@ export function PurchasesPage(props: {
       >
         {selectedInvoice ? (
           <div className="space-y-5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] p-3">
+              <div className="flex items-center gap-2">
+                <Badge
+                  tone={
+                    isDraftInvoice(selectedInvoice)
+                      ? 'info'
+                      : isCancelledInvoice(selectedInvoice)
+                        ? 'danger'
+                        : selectedInvoice.status === 'paid'
+                          ? 'success'
+                          : 'warning'
+                  }
+                >
+                  {isDraftInvoice(selectedInvoice)
+                    ? tx('مسودة', 'Draft')
+                    : isCancelledInvoice(selectedInvoice)
+                      ? tx('ملغاة', 'Cancelled')
+                      : (PURCHASE_STATUS_AR[selectedInvoice.status] ?? selectedInvoice.status)}
+                </Badge>
+                {selectedInvoice.amended_from ? (
+                  <span className="text-[11px] text-[var(--ink-muted)]">
+                    {tx('معدلة من مستند ملغى', 'Amended document')}
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {isDraftInvoice(selectedInvoice) ? (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    disabled={lifecycleBusyId === selectedInvoice.id}
+                    loading={lifecycleBusyId === selectedInvoice.id}
+                    onClick={() => void handleSubmitDraftInvoice(selectedInvoice.id)}
+                  >
+                    {tx('اعتماد', 'Submit')}
+                  </Button>
+                ) : null}
+                {!isDraftInvoice(selectedInvoice) &&
+                !isCancelledInvoice(selectedInvoice) &&
+                selectedInvoice.paid_amount_piasters === 0 ? (
+                  <Button
+                    type="button"
+                    variant="danger"
+                    size="sm"
+                    onClick={() => {
+                      setCancelReason('');
+                      setCancelTargetInvoice(selectedInvoice);
+                    }}
+                  >
+                    {tx('إلغاء', 'Cancel')}
+                  </Button>
+                ) : null}
+                {isCancelledInvoice(selectedInvoice) ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={lifecycleBusyId === selectedInvoice.id}
+                    loading={lifecycleBusyId === selectedInvoice.id}
+                    onClick={() => void handleAmendInvoice(selectedInvoice.id)}
+                  >
+                    {tx('تعديل', 'Amend')}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+
             <div className="grid gap-3 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3.5 sm:grid-cols-3 tabular-nums">
               <div>
                 <span className="text-[var(--ink-muted)]">الإجمالي:</span>
@@ -1182,6 +1397,15 @@ export function PurchasesPage(props: {
               {tx('معاينة القيد', 'Preview Ledger')}
             </Button>
             <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={invBusy || !invSupplierId || !invWarehouseId || totals.total <= 0}
+              onClick={() => void recordPurchaseInvoice(true)}
+            >
+              {tx('حفظ كمسودة', 'Save Draft')}
+            </Button>
+            <Button
               type="submit"
               variant="primary"
               size="sm"
@@ -1314,6 +1538,54 @@ export function PurchasesPage(props: {
         preview={previewResult}
         onClose={() => setPreviewOpen(false)}
       />
+
+      {/* Phase 13: Cancel Purchase Invoice Reason Modal */}
+      <Modal
+        open={cancelTargetInvoice !== null}
+        title={tx('إلغاء فاتورة الشراء', 'Cancel Purchase Invoice')}
+        onClose={() => setCancelTargetInvoice(null)}
+      >
+        <form
+          onSubmit={(e) => {
+            void handleConfirmCancelInvoice(e);
+          }}
+          className="space-y-3 text-xs"
+        >
+          <p className="text-[var(--ink-secondary)]">
+            {tx(
+              `سيتم عكس حركات المخزون والقيد المحاسبي للفاتورة ${cancelTargetInvoice?.invoice_number ?? ''}.`,
+              `Stock movements and GL entries will be reversed for ${cancelTargetInvoice?.invoice_number ?? ''}.`,
+            )}
+          </p>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('سبب الإلغاء', 'Cancel Reason')}
+            </label>
+            <input
+              type="text"
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+              placeholder={tx('مثال: خطأ في الأسعار أو الكمية', 'Reason for cancellation')}
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setCancelTargetInvoice(null)}>
+              {tx('رجوع', 'Back')}
+            </Button>
+            <Button
+              type="submit"
+              variant="danger"
+              size="sm"
+              disabled={cancelBusy || !cancelReason.trim()}
+              loading={cancelBusy}
+            >
+              {tx('إلغاء', 'Cancel')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

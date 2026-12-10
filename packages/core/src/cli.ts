@@ -2,11 +2,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { applySchemaAndSeeds, openDatabase, verifyBootGuard } from '@nexcore/database';
+import { applySchemaAndSeeds, applyV26CoreMigrations, openDatabase, verifyBootGuard } from '@nexcore/database';
 import { executeRegisteredAction, listRegisteredActions } from './define-action.js';
 import { startMcpHttpBridge, startMcpServer, startMcpStdioServer } from './mcp-server.js';
 import './actions/system-ping.js';
 import './actions/core-actions.js';
+import './actions/delegation-actions.js';
 import './actions/print-actions.js';
 
 interface ParsedCliArgs {
@@ -81,6 +82,9 @@ function ensureInitializedDatabase() {
   const userVersion = versionRow ? versionRow.user_version : 0;
   if (userVersion < 2) {
     applySchemaAndSeeds(db);
+  }
+  if (userVersion < 3) {
+    applyV26CoreMigrations(db);
   } else {
     verifyBootGuard(db);
   }

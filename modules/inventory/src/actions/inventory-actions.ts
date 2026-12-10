@@ -1,7 +1,10 @@
 import crypto from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import { defineAction } from '@nexcore/core';
+import { ensureV26Schema, isV26SchemaApplied } from '@nexcore/database';
 import {
   computeAvailableToSell,
+  getWarehouseItemCost,
   rebuildItemCostProjection,
   type ItemBalanceEntry,
 } from '../costing-engine.js';
@@ -9,6 +12,8 @@ import { assertWarehouseBelongsToBranch, canActorViewItemCost } from '../stock-p
 import {
   assertInventoryPeriodOpen,
   postBalancedInventoryJournalEntry,
+  resolveDefaultInventoryCostCenterId,
+  validateInventoryCostCenterId,
   type InventoryJournalLineInput,
 } from './gl-helper.js';
 
@@ -936,32 +941,64 @@ export const inventoryPurchaseReverseAction = defineAction<
       throw new Error('RBAC_DENIED: purchase reversal requires active manager or owner approval');
     }
 
-    const inv = ctx.db
-      .prepare(
-        `SELECT id, branch_id, warehouse_id, supplier_id, invoice_number, invoice_date,
-                subtotal_piasters, vat_piasters, total_piasters, paid_amount_piasters, status
-         FROM purchase_invoices
-         WHERE id = ?`,
-      )
-      .get(input.purchase_invoice_id) as
-      | {
-          id: string;
-          branch_id: string;
-          warehouse_id: string;
-          supplier_id: string;
-          invoice_number: string;
-          invoice_date: string;
-          subtotal_piasters: number;
-          vat_piasters: number;
-          total_piasters: number;
-          paid_amount_piasters: number;
-          status: string;
-        }
-      | undefined;
+    const v26Applied = isV26SchemaApplied(ctx.db);
+    const inv = v26Applied
+      ? (ctx.db
+          .prepare(
+            `SELECT id, branch_id, warehouse_id, supplier_id, invoice_number, invoice_date,
+                    subtotal_piasters, vat_piasters, total_piasters, paid_amount_piasters,
+                    status, docstatus, journal_entry_id
+             FROM purchase_invoices
+             WHERE id = ?`,
+          )
+          .get(input.purchase_invoice_id) as
+          | {
+              id: string;
+              branch_id: string;
+              warehouse_id: string;
+              supplier_id: string;
+              invoice_number: string;
+              invoice_date: string;
+              subtotal_piasters: number;
+              vat_piasters: number;
+              total_piasters: number;
+              paid_amount_piasters: number;
+              status: string;
+              docstatus: number;
+              journal_entry_id: string | null;
+            }
+          | undefined)
+      : (ctx.db
+          .prepare(
+            `SELECT id, branch_id, warehouse_id, supplier_id, invoice_number, invoice_date,
+                    subtotal_piasters, vat_piasters, total_piasters, paid_amount_piasters, status
+             FROM purchase_invoices
+             WHERE id = ?`,
+          )
+          .get(input.purchase_invoice_id) as
+          | {
+              id: string;
+              branch_id: string;
+              warehouse_id: string;
+              supplier_id: string;
+              invoice_number: string;
+              invoice_date: string;
+              subtotal_piasters: number;
+              vat_piasters: number;
+              total_piasters: number;
+              paid_amount_piasters: number;
+              status: string;
+              docstatus?: number;
+              journal_entry_id?: string | null;
+            }
+          | undefined);
     if (!inv) {
       throw new Error(`Purchase invoice not found: ${input.purchase_invoice_id}`);
     }
-    if (inv.status === 'reversed') {
+    if (v26Applied && inv.docstatus === 0) {
+      throw new Error(`PURCHASE_INVOICE_NOT_SUBMITTED: cannot reverse draft invoice '${input.purchase_invoice_id}'`);
+    }
+    if (inv.status === 'reversed' || (v26Applied && inv.docstatus === 2)) {
       throw new Error(`Purchase invoice already reversed: ${input.purchase_invoice_id}`);
     }
     if (inv.paid_amount_piasters > 0) {
@@ -1058,6 +1095,7 @@ export const inventoryPurchaseReverseAction = defineAction<
         description: `عكس فاتورة مشتريات ${inv.invoice_number} (${input.reason})`,
         referenceType: 'purchase_reversal',
         referenceId: inv.id,
+        reversalOfEntryId: inv.journal_entry_id ?? null,
         idempotencyKey: ctx.dryRun
           ? `dry_pinv_rev_gl_${ctx.idempotencyKey}`
           : `pinv_rev_gl:${inv.id}`,
@@ -1065,6 +1103,20 @@ export const inventoryPurchaseReverseAction = defineAction<
         lines: revJeLines,
       });
       journalEntryId = revJe.journal_entry_id;
+    }
+
+    if (v26Applied) {
+      ctx.db
+        .prepare(
+          `UPDATE purchase_invoices
+           SET docstatus = 2,
+               reversal_journal_entry_id = ?,
+               cancel_reason = ?,
+               cancelled_by = ?,
+               cancelled_at = ?
+           WHERE id = ?`,
+        )
+        .run(journalEntryId, input.reason, input.approved_by_user_id, nowIso, inv.id);
     }
 
     return {
@@ -1075,6 +1127,23 @@ export const inventoryPurchaseReverseAction = defineAction<
     };
   },
 });
+
+function generateNextSettlePaymentVoucherNumber(db: DatabaseSync, datePart: string): string {
+  const ym = datePart.slice(0, 7).replace('-', '');
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM payment_entries')
+    .get() as unknown as { cnt: number } | undefined;
+  let seq = Number(countRow?.cnt ?? 0) + 1;
+  let candidate = `PE-${ym}-${String(seq).padStart(6, '0')}`;
+  while (
+    db.prepare('SELECT 1 FROM payment_entries WHERE voucher_number = ?').get(candidate) !==
+    undefined
+  ) {
+    seq += 1;
+    candidate = `PE-${ym}-${String(seq).padStart(6, '0')}`;
+  }
+  return candidate;
+}
 
 // 26. inventory.purchase.settle
 export interface PurchaseSettleInput {
@@ -1142,32 +1211,60 @@ export const inventoryPurchaseSettleAction = defineAction<
     },
   }),
   handler: (ctx, input) => {
-    const inv = ctx.db
-      .prepare(
-        `SELECT id, branch_id, supplier_id, invoice_number, total_piasters, paid_amount_piasters, status
-         FROM purchase_invoices
-         WHERE id = ?`,
-      )
-      .get(input.purchase_invoice_id) as
-      | {
-          id: string;
-          branch_id: string;
-          supplier_id: string;
-          invoice_number: string;
-          total_piasters: number;
-          paid_amount_piasters: number;
-          status: string;
-        }
-      | undefined;
+    const v26Applied = isV26SchemaApplied(ctx.db);
+    const inv = v26Applied
+      ? (ctx.db
+          .prepare(
+            `SELECT id, branch_id, supplier_id, invoice_number, total_piasters,
+                    paid_amount_piasters, status, docstatus, cost_center_id
+             FROM purchase_invoices
+             WHERE id = ?`,
+          )
+          .get(input.purchase_invoice_id) as
+          | {
+              id: string;
+              branch_id: string;
+              supplier_id: string;
+              invoice_number: string;
+              total_piasters: number;
+              paid_amount_piasters: number;
+              status: string;
+              docstatus: number;
+              cost_center_id: string | null;
+            }
+          | undefined)
+      : (ctx.db
+          .prepare(
+            `SELECT id, branch_id, supplier_id, invoice_number, total_piasters, paid_amount_piasters, status
+             FROM purchase_invoices
+             WHERE id = ?`,
+          )
+          .get(input.purchase_invoice_id) as
+          | {
+              id: string;
+              branch_id: string;
+              supplier_id: string;
+              invoice_number: string;
+              total_piasters: number;
+              paid_amount_piasters: number;
+              status: string;
+              docstatus?: number;
+              cost_center_id?: string | null;
+            }
+          | undefined);
 
     if (!inv) {
       throw new Error(`Purchase invoice not found: ${input.purchase_invoice_id}`);
     }
-    if (inv.status === 'reversed') {
+    if (v26Applied && inv.docstatus === 0) {
+      throw new Error(`PURCHASE_INVOICE_NOT_SUBMITTED: cannot settle draft purchase invoice '${inv.id}'`);
+    }
+    if (inv.status === 'reversed' || (v26Applied && inv.docstatus === 2)) {
       throw new Error('Cannot settle a reversed purchase invoice');
     }
 
-    const settlementDate = new Date().toISOString().slice(0, 10);
+    const nowIso = new Date().toISOString();
+    const settlementDate = nowIso.slice(0, 10);
     assertInventoryPeriodOpen(ctx.db, inv.branch_id, settlementDate);
 
     const nextPaid = inv.paid_amount_piasters + input.amount_piasters;
@@ -1184,6 +1281,10 @@ export const inventoryPurchaseSettleAction = defineAction<
       .prepare('UPDATE purchase_invoices SET paid_amount_piasters = ?, status = ? WHERE id = ?')
       .run(nextPaid, nextStatus, inv.id);
 
+    const costCenterId = v26Applied
+      ? (inv.cost_center_id ?? resolveDefaultInventoryCostCenterId(ctx.db, inv.branch_id))
+      : null;
+
     const je = postBalancedInventoryJournalEntry(ctx.db, {
       branchId: inv.branch_id,
       entryDate: settlementDate,
@@ -1197,18 +1298,67 @@ export const inventoryPurchaseSettleAction = defineAction<
           system_role: 'supplier_payable',
           subledger_entity_type: 'supplier',
           subledger_entity_id: inv.supplier_id,
+          cost_center_id: costCenterId,
           debit_piasters: input.amount_piasters,
           credit_piasters: 0,
           memo: `سداد مستحقات مورد فاتورة ${inv.invoice_number}`,
         },
         {
           system_role: input.paid_from_account_role,
+          cost_center_id: costCenterId,
           debit_piasters: 0,
           credit_piasters: input.amount_piasters,
           memo: `صرف سداد مورد فاتورة ${inv.invoice_number}`,
         },
       ],
     });
+
+    if (v26Applied) {
+      const paymentEntryId = `pe_${crypto.randomUUID()}`;
+      const voucherNumber = generateNextSettlePaymentVoucherNumber(ctx.db, settlementDate);
+      ctx.db
+        .prepare(
+          `INSERT INTO payment_entries (
+            id, voucher_number, branch_id, payment_type, party_type, party_id,
+            payment_account_role, cost_center_id, posting_date,
+            paid_amount_piasters, allocated_amount_piasters, unallocated_amount_piasters,
+            docstatus, amended_from, journal_entry_id, reversal_journal_entry_id,
+            notes, cancel_reason, cancelled_by, cancelled_at,
+            idempotency_key, created_by, created_at, submitted_at
+          ) VALUES (?, ?, ?, 'pay', 'supplier', ?, ?, ?, ?, ?, ?, 0, 1, NULL, ?, NULL, ?, NULL, NULL, NULL, ?, ?, ?, ?)`,
+        )
+        .run(
+          paymentEntryId,
+          voucherNumber,
+          inv.branch_id,
+          inv.supplier_id,
+          input.paid_from_account_role,
+          costCenterId,
+          settlementDate,
+          input.amount_piasters,
+          input.amount_piasters,
+          je.journal_entry_id,
+          `سداد فاتورة مشتريات ${inv.invoice_number}`,
+          `pe_pinv_settle:${ctx.idempotencyKey}`,
+          ctx.actorId ?? 'user_owner_default',
+          nowIso,
+          nowIso,
+        );
+
+      ctx.db
+        .prepare(
+          `INSERT INTO payment_entry_references (
+            id, payment_entry_id, reference_type, reference_id, allocated_piasters, created_at
+          ) VALUES (?, ?, 'purchase_invoice', ?, ?, ?)`,
+        )
+        .run(
+          `per_${crypto.randomUUID()}`,
+          paymentEntryId,
+          inv.id,
+          input.amount_piasters,
+          nowIso,
+        );
+    }
 
     return {
       purchase_invoice_id: inv.id,
@@ -1283,14 +1433,16 @@ export const inventoryRecordWasteAction = defineAction<RecordWasteInput, RecordW
     assertInventoryPeriodOpen(ctx.db, branchId, entryDate);
 
     const item = ctx.db
-      .prepare('SELECT avg_cost_milli_piasters FROM items WHERE id = ?')
-      .get(input.item_id) as { avg_cost_milli_piasters: number } | undefined;
+      .prepare('SELECT id FROM items WHERE id = ?')
+      .get(input.item_id) as { id: string } | undefined;
     if (!item) {
       throw new Error(`Item not found: ${input.item_id}`);
     }
 
+    const whCost = getWarehouseItemCost(ctx.db, input.warehouse_id, input.item_id);
+    const unitCostMilli = Math.max(0, whCost.avgCostMilliPiasters);
     const movementId = `mov_${crypto.randomUUID()}`;
-    const totalMilli = input.qty_base_units * item.avg_cost_milli_piasters;
+    const totalMilli = input.qty_base_units * unitCostMilli;
     const costPiasters = Math.round(totalMilli / 1000);
 
     ctx.db
@@ -1307,7 +1459,7 @@ export const inventoryRecordWasteAction = defineAction<RecordWasteInput, RecordW
         input.warehouse_id,
         input.item_id,
         -input.qty_base_units,
-        item.avg_cost_milli_piasters,
+        unitCostMilli,
         costPiasters,
         movementId,
         `waste_${ctx.idempotencyKey}`,
@@ -1315,6 +1467,8 @@ export const inventoryRecordWasteAction = defineAction<RecordWasteInput, RecordW
         ctx.actorId,
         nowIso,
       );
+
+    rebuildItemCostProjection(ctx.db, input.item_id, input.warehouse_id);
 
     let journalEntryId: string | null = null;
     if (costPiasters > 0) {
@@ -1369,6 +1523,8 @@ export interface StockReconcileInput {
   approved_by_user_id: string;
   counted_by?: string;
   as_of_date?: string;
+  save_as_draft?: boolean;
+  cost_center_id?: string;
 }
 
 export interface ReconciledItemSummary {
@@ -1384,6 +1540,9 @@ export interface ReconciledItemSummary {
 export interface StockReconcileOutput {
   stock_count_id: string;
   warehouse_id: string;
+  status?: 'draft' | 'reconciled';
+  docstatus?: 0 | 1;
+  cost_center_id?: string | null;
   reconciled_at: string;
   journal_entry_id: string | null;
   items: ReconciledItemSummary[];
@@ -1414,27 +1573,45 @@ export const inventoryStockReconcileAction = defineAction<
         counted_qty_base_units: requireInt(l, 'counted_qty_base_units', 'counted_line'),
       };
     });
+    const rawSaveAsDraft = obj['save_as_draft'];
+    const saveAsDraft =
+      rawSaveAsDraft === true ||
+      rawSaveAsDraft === 1 ||
+      rawSaveAsDraft === '1' ||
+      rawSaveAsDraft === 'true';
     return {
       warehouse_id: requireString(obj, 'warehouse_id', 'inventory.stock.reconcile'),
       counted_lines: countedLines,
       approved_by_user_id: requireString(obj, 'approved_by_user_id', 'inventory.stock.reconcile'),
       counted_by: optionalString(obj, 'counted_by'),
       as_of_date: optionalString(obj, 'as_of_date'),
+      save_as_draft: saveAsDraft,
+      cost_center_id: optionalString(obj, 'cost_center_id'),
     };
   },
   getEntityId: (_input, output) => output.stock_count_id,
-  buildOutboxEvent: (_input, output) => ({
-    eventType: 'inventory.stock_reconciled',
-    aggregateType: 'stock_counts',
-    aggregateId: output.stock_count_id,
-    payload: {
-      stock_count_id: output.stock_count_id,
-      warehouse_id: output.warehouse_id,
-      journal_entry_id: output.journal_entry_id,
-      items: output.items,
-    },
-  }),
+  buildOutboxEvent: (_input, output) => {
+    if (output.docstatus === 0 || output.status === 'draft') {
+      return null;
+    }
+    return {
+      eventType: 'inventory.stock_reconciled',
+      aggregateType: 'stock_counts',
+      aggregateId: output.stock_count_id,
+      payload: {
+        stock_count_id: output.stock_count_id,
+        warehouse_id: output.warehouse_id,
+        journal_entry_id: output.journal_entry_id,
+        items: output.items,
+      },
+    };
+  },
   handler: (ctx, input) => {
+    if (input.save_as_draft || input.cost_center_id) {
+      ensureV26Schema(ctx.db);
+    }
+    const v26Applied = isV26SchemaApplied(ctx.db);
+
     const approver = ctx.db
       .prepare(
         `SELECT u.id
@@ -1451,8 +1628,15 @@ export const inventoryStockReconcileAction = defineAction<
     const stockCountId = `cnt_${crypto.randomUUID()}`;
     const nowIso = new Date().toISOString();
     const asOfDate = input.as_of_date ?? nowIso.slice(0, 10);
-    assertInventoryPeriodOpen(ctx.db, branchId, asOfDate);
+    if (!input.save_as_draft) {
+      assertInventoryPeriodOpen(ctx.db, branchId, asOfDate);
+    }
     const countedBy = input.counted_by ?? ctx.actorId ?? input.approved_by_user_id;
+    const resolvedCostCenterId = v26Applied
+      ? input.cost_center_id
+        ? validateInventoryCostCenterId(ctx.db, input.cost_center_id)
+        : resolveDefaultInventoryCostCenterId(ctx.db, branchId)
+      : null;
 
     interface PreparedCountLine {
       index: number;
@@ -1472,10 +1656,26 @@ export const inventoryStockReconcileAction = defineAction<
       const line = input.counted_lines[i];
       if (!line) continue;
 
-      const projectionBefore = rebuildItemCostProjection(ctx.db, line.item_id, input.warehouse_id);
-      const systemQty = projectionBefore.qtyBaseUnits;
+      let systemQty: number;
+      let avgCostMilli: number;
+      if (input.save_as_draft) {
+        const whCost = getWarehouseItemCost(ctx.db, input.warehouse_id, line.item_id);
+        const qtyRow = ctx.db
+          .prepare(
+            `SELECT COALESCE(SUM(quantity_delta_base_units), 0) AS qty
+             FROM stock_movements
+             WHERE warehouse_id = ? AND item_id = ?`,
+          )
+          .get(input.warehouse_id, line.item_id) as { qty: number } | undefined;
+        systemQty = Number(qtyRow?.qty ?? 0);
+        avgCostMilli = Math.max(0, whCost.avgCostMilliPiasters);
+      } else {
+        const projectionBefore = rebuildItemCostProjection(ctx.db, line.item_id, input.warehouse_id);
+        systemQty = projectionBefore.qtyBaseUnits;
+        avgCostMilli = projectionBefore.avgCostMilliPiasters;
+      }
+
       const varianceQty = line.counted_qty_base_units - systemQty;
-      const avgCostMilli = projectionBefore.avgCostMilliPiasters;
       const varianceCostPiasters = Math.round((varianceQty * avgCostMilli) / 1000);
 
       if (varianceCostPiasters < 0) {
@@ -1495,18 +1695,80 @@ export const inventoryStockReconcileAction = defineAction<
       });
     }
 
+    if (input.save_as_draft) {
+      ctx.db
+        .prepare(
+          `INSERT INTO stock_counts (
+            id, warehouse_id, status, counted_by, approved_by, journal_entry_id,
+            idempotency_key, created_at, reconciled_at, docstatus, cost_center_id
+          ) VALUES (?, ?, 'draft', ?, ?, NULL, ?, ?, NULL, 0, ?)`,
+        )
+        .run(
+          stockCountId,
+          input.warehouse_id,
+          countedBy,
+          input.approved_by_user_id,
+          `cnt_${ctx.idempotencyKey}`,
+          nowIso,
+          resolvedCostCenterId,
+        );
+
+      const draftSummaries: ReconciledItemSummary[] = [];
+      for (const prep of preparedLines) {
+        ctx.db
+          .prepare(
+            `INSERT INTO stock_count_lines (
+              id, stock_count_id, item_id, system_qty_base_units, counted_qty_base_units,
+              variance_qty_base_units, variance_cost_piasters
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            `cntl_${crypto.randomUUID()}`,
+            stockCountId,
+            prep.itemId,
+            prep.systemQty,
+            prep.countedQty,
+            prep.varianceQty,
+            prep.varianceCostPiasters,
+          );
+
+        draftSummaries.push({
+          item_id: prep.itemId,
+          system_qty_base_units: prep.systemQty,
+          counted_qty_base_units: prep.countedQty,
+          variance_qty_base_units: prep.varianceQty,
+          variance_cost_piasters: prep.varianceCostPiasters,
+          rebuilt_avg_cost_milli_piasters: prep.avgCostMilli,
+          valuation_id: '',
+        });
+      }
+
+      return {
+        stock_count_id: stockCountId,
+        warehouse_id: input.warehouse_id,
+        status: 'draft',
+        docstatus: 0,
+        cost_center_id: resolvedCostCenterId,
+        reconciled_at: '',
+        journal_entry_id: null,
+        items: draftSummaries,
+      };
+    }
+
     let journalEntryId: string | null = null;
     const glLines: InventoryJournalLineInput[] = [];
     if (totalShortagePiasters > 0) {
       glLines.push(
         {
           system_role: 'inventory_waste_adjustment',
+          cost_center_id: resolvedCostCenterId,
           debit_piasters: totalShortagePiasters,
           credit_piasters: 0,
           memo: `Stock count shortage adjustment (${stockCountId})`,
         },
         {
           system_role: 'inventory_asset',
+          cost_center_id: resolvedCostCenterId,
           debit_piasters: 0,
           credit_piasters: totalShortagePiasters,
           memo: `Inventory reduction for count shortage (${stockCountId})`,
@@ -1517,12 +1779,14 @@ export const inventoryStockReconcileAction = defineAction<
       glLines.push(
         {
           system_role: 'inventory_asset',
+          cost_center_id: resolvedCostCenterId,
           debit_piasters: totalOveragePiasters,
           credit_piasters: 0,
           memo: `Inventory increase for count overage (${stockCountId})`,
         },
         {
           system_role: 'inventory_waste_adjustment',
+          cost_center_id: resolvedCostCenterId,
           debit_piasters: 0,
           credit_piasters: totalOveragePiasters,
           memo: `Stock count overage gain (${stockCountId})`,
@@ -1546,23 +1810,44 @@ export const inventoryStockReconcileAction = defineAction<
       journalEntryId = je.journal_entry_id;
     }
 
-    ctx.db
-      .prepare(
-        `INSERT INTO stock_counts (
-          id, warehouse_id, status, counted_by, approved_by, journal_entry_id,
-          idempotency_key, created_at, reconciled_at
-        ) VALUES (?, ?, 'reconciled', ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        stockCountId,
-        input.warehouse_id,
-        countedBy,
-        input.approved_by_user_id,
-        journalEntryId,
-        `cnt_${ctx.idempotencyKey}`,
-        nowIso,
-        nowIso,
-      );
+    if (v26Applied) {
+      ctx.db
+        .prepare(
+          `INSERT INTO stock_counts (
+            id, warehouse_id, status, counted_by, approved_by, journal_entry_id,
+            idempotency_key, created_at, reconciled_at, docstatus, cost_center_id
+          ) VALUES (?, ?, 'reconciled', ?, ?, ?, ?, ?, ?, 1, ?)`,
+        )
+        .run(
+          stockCountId,
+          input.warehouse_id,
+          countedBy,
+          input.approved_by_user_id,
+          journalEntryId,
+          `cnt_${ctx.idempotencyKey}`,
+          nowIso,
+          nowIso,
+          resolvedCostCenterId,
+        );
+    } else {
+      ctx.db
+        .prepare(
+          `INSERT INTO stock_counts (
+            id, warehouse_id, status, counted_by, approved_by, journal_entry_id,
+            idempotency_key, created_at, reconciled_at
+          ) VALUES (?, ?, 'reconciled', ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          stockCountId,
+          input.warehouse_id,
+          countedBy,
+          input.approved_by_user_id,
+          journalEntryId,
+          `cnt_${ctx.idempotencyKey}`,
+          nowIso,
+          nowIso,
+        );
+    }
 
     const summaries: ReconciledItemSummary[] = [];
 
@@ -1645,6 +1930,9 @@ export const inventoryStockReconcileAction = defineAction<
     return {
       stock_count_id: stockCountId,
       warehouse_id: input.warehouse_id,
+      status: 'reconciled',
+      docstatus: 1,
+      cost_center_id: resolvedCostCenterId,
       reconciled_at: nowIso,
       journal_entry_id: journalEntryId,
       items: summaries,
@@ -1896,11 +2184,16 @@ export const inventorySupplierListAction = defineAction<SupplierListInput, Suppl
     }
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
+    const v26Applied = isV26SchemaApplied(ctx.db);
+    const activeInvoiceCondition = v26Applied
+      ? "pi.docstatus = 1 AND pi.status <> 'reversed'"
+      : "pi.status <> 'reversed'";
+
     const rawRows = ctx.db
       .prepare(
         `SELECT s.id, s.name, s.phone, s.tax_id, s.payment_terms, s.is_active, s.created_at,
-                COALESCE(SUM(CASE WHEN pi.status <> 'reversed' THEN pi.total_piasters ELSE 0 END), 0) AS total_invoiced_piasters,
-                COALESCE(SUM(CASE WHEN pi.status <> 'reversed' THEN pi.paid_amount_piasters ELSE 0 END), 0) AS total_paid_piasters
+                COALESCE(SUM(CASE WHEN ${activeInvoiceCondition} THEN pi.total_piasters ELSE 0 END), 0) AS total_invoiced_piasters,
+                COALESCE(SUM(CASE WHEN ${activeInvoiceCondition} THEN pi.paid_amount_piasters ELSE 0 END), 0) AS total_paid_piasters
          FROM suppliers s
          LEFT JOIN purchase_invoices pi ON pi.supplier_id = s.id ${joinBranchClause}
          ${whereSql}
@@ -1993,13 +2286,18 @@ export const inventoryPurchaseListAction = defineAction<PurchaseListInput, Purch
       .get(...params) as { cnt: number } | undefined;
     const totalCount = Number(countRow?.cnt ?? 0);
 
+    const v26Applied = isV26SchemaApplied(ctx.db);
+    const extraCols = v26Applied
+      ? ', pi.docstatus, pi.amended_from, pi.cost_center_id, pi.cancel_reason, pi.reversal_journal_entry_id'
+      : '';
+
     const invoiceRows = ctx.db
       .prepare(
         `SELECT pi.id, pi.branch_id, pi.warehouse_id, w.name AS warehouse_name,
                 pi.supplier_id, s.name AS supplier_name,
                 pi.invoice_number, pi.invoice_date,
                 pi.subtotal_piasters, pi.vat_piasters, pi.total_piasters,
-                pi.paid_amount_piasters, pi.status, pi.journal_entry_id, pi.created_at
+                pi.paid_amount_piasters, pi.status, pi.journal_entry_id, pi.created_at${extraCols}
          FROM purchase_invoices pi
          JOIN suppliers s ON s.id = pi.supplier_id
          JOIN warehouses w ON w.id = pi.warehouse_id

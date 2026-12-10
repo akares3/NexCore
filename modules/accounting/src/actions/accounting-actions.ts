@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { assertPathWithinAllowedRoots, defineAction, type ActionTransactionContext } from '@nexcore/core';
+import { ensureV26Schema, isV26SchemaApplied } from '@nexcore/database';
 import {
   buildCsvContent,
   buildXlsxBuffer,
@@ -13,6 +15,7 @@ import {
   getAccountBySystemRole,
   parseIsoYearMonth,
   postBalancedJournalEntry,
+  resolveDefaultCostCenterId,
   verifyAccountingChartIntegrity,
   type AccountType,
   type JournalLineInput,
@@ -213,6 +216,7 @@ export const accountingJournalPostAction = defineAction<JournalPostInput, Journa
         return {
           account_id: accountId,
           system_role: systemRole,
+          cost_center_id: optionalString(rec, 'cost_center_id') ?? null,
           subledger_entity_type: (subType as SubledgerEntityType | undefined) ?? null,
           subledger_entity_id: optionalString(rec, 'subledger_entity_id') ?? null,
           debit_piasters: debitPiasters,
@@ -469,6 +473,7 @@ export const accountingJournalPostFromPluginAction = defineAction<
         account_id: accountId,
         account_code: accountCode,
         system_role: systemRole,
+        cost_center_id: optionalString(rec, 'cost_center_id') ?? null,
         subledger_entity_type: (subType as SubledgerEntityType | undefined) ?? null,
         subledger_entity_id: optionalString(rec, 'subledger_entity_id') ?? null,
         debit_piasters: debitPiasters,
@@ -639,6 +644,8 @@ export interface ExpenseRecordInput {
   notes?: string;
   entry_date?: string;
   period_id?: string;
+  cost_center_id?: string;
+  save_as_draft?: boolean;
 }
 
 export interface ExpenseRecordOutput {
@@ -650,8 +657,10 @@ export interface ExpenseRecordOutput {
   paid_from_account_id: string;
   amount_piasters: number;
   approved_by_user_id: string | null;
-  journal_entry_id: string;
-  accounting_status: 'posted';
+  journal_entry_id: string | null;
+  accounting_status: 'posted' | 'pending';
+  docstatus?: 0 | 1;
+  cost_center_id?: string | null;
 }
 
 export const accountingExpenseRecordAction = defineAction<ExpenseRecordInput, ExpenseRecordOutput>({
@@ -659,7 +668,7 @@ export const accountingExpenseRecordAction = defineAction<ExpenseRecordInput, Ex
   module: 'accounting',
   permissionCode: 'accounting.expense.record',
   description:
-    'Record an operational expense and enforce branch cash-drawer expense approval limits',
+    'Record an operational expense and enforce branch cash-drawer expense approval limits (supports optional save_as_draft and cost_center_id)',
   supportsIdempotency: true,
   supportsDryRun: true,
   isWrite: true,
@@ -684,6 +693,8 @@ export const accountingExpenseRecordAction = defineAction<ExpenseRecordInput, Ex
       notes: optionalString(obj, 'notes'),
       entry_date: optionalString(obj, 'entry_date'),
       period_id: optionalString(obj, 'period_id'),
+      cost_center_id: optionalString(obj, 'cost_center_id'),
+      save_as_draft: optionalBoolean(obj, 'save_as_draft'),
     };
   },
   getEntityId(_input, output) {
@@ -719,8 +730,69 @@ export const accountingExpenseRecordAction = defineAction<ExpenseRecordInput, Ex
 
     const expenseAccount = getAccountById(ctx.db, categoryRow.account_id);
     const paymentAccount = getAccountBySystemRole(ctx.db, input.paid_from_account_role);
-
     const effectiveApproverId = input.approved_by_user_id ?? ctx.overrideByUserId ?? null;
+    const expenseId = `exp_${crypto.randomUUID()}`;
+    const createdAt = new Date().toISOString();
+
+    if (input.save_as_draft) {
+      ensureV26Schema(ctx.db);
+      let resolvedCc: string | null = null;
+      if (input.cost_center_id) {
+        const ccRow = ctx.db
+          .prepare('SELECT id, is_active, is_group FROM cost_centers WHERE id = ?')
+          .get(input.cost_center_id) as
+          | { id: string; is_active: number; is_group: number }
+          | undefined;
+        if (!ccRow || ccRow.is_active !== 1 || ccRow.is_group !== 0) {
+          throw new Error(
+            `INVALID_COST_CENTER: '${input.cost_center_id}' not found, inactive, or is a group cost center`,
+          );
+        }
+        resolvedCc = ccRow.id;
+      } else {
+        resolvedCc = resolveDefaultCostCenterId(ctx.db, input.branch_id);
+      }
+
+      ctx.db
+        .prepare(
+          `INSERT INTO expenses (
+            id, branch_id, shift_id, category_id, amount_piasters,
+            paid_from_account_role, approved_by_user_id, notes,
+            journal_entry_id, accounting_status, docstatus, cost_center_id,
+            idempotency_key, created_by, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending', 0, ?, ?, ?, ?)`,
+        )
+        .run(
+          expenseId,
+          input.branch_id,
+          input.shift_id,
+          input.category_id,
+          input.amount_piasters,
+          input.paid_from_account_role,
+          effectiveApproverId,
+          input.notes ?? null,
+          resolvedCc,
+          ctx.dryRun ? `dry_${ctx.idempotencyKey}` : ctx.idempotencyKey,
+          ctx.actorId ?? 'user_owner_default',
+          createdAt,
+        );
+
+      return {
+        expense_id: expenseId,
+        branch_id: input.branch_id,
+        shift_id: input.shift_id,
+        category_id: input.category_id,
+        expense_account_id: expenseAccount.id,
+        paid_from_account_id: paymentAccount.id,
+        amount_piasters: input.amount_piasters,
+        approved_by_user_id: effectiveApproverId,
+        journal_entry_id: null,
+        accounting_status: 'pending',
+        docstatus: 0,
+        cost_center_id: resolvedCc,
+      };
+    }
+
     if (
       input.paid_from_account_role === 'cash_drawer' &&
       input.amount_piasters > branchRow.drawer_expense_max_piasters
@@ -756,7 +828,10 @@ export const accountingExpenseRecordAction = defineAction<ExpenseRecordInput, Ex
       }
     }
 
-    const expenseId = `exp_${crypto.randomUUID()}`;
+    const v26 = isV26SchemaApplied(ctx.db);
+    const resolvedCc = v26
+      ? (input.cost_center_id ?? resolveDefaultCostCenterId(ctx.db, input.branch_id))
+      : null;
     const entryDate = input.entry_date ?? todayIsoDate();
     const jeResult = postBalancedJournalEntry(ctx.db, {
       branchId: input.branch_id,
@@ -770,12 +845,14 @@ export const accountingExpenseRecordAction = defineAction<ExpenseRecordInput, Ex
       lines: [
         {
           account_id: expenseAccount.id,
+          cost_center_id: input.cost_center_id ?? null,
           debit_piasters: input.amount_piasters,
           credit_piasters: 0,
           memo: `Expense ${categoryRow.name}`,
         },
         {
           account_id: paymentAccount.id,
+          cost_center_id: input.cost_center_id ?? null,
           debit_piasters: 0,
           credit_piasters: input.amount_piasters,
           memo: `Paid from ${input.paid_from_account_role}`,
@@ -783,30 +860,56 @@ export const accountingExpenseRecordAction = defineAction<ExpenseRecordInput, Ex
       ],
     });
 
-    const createdAt = new Date().toISOString();
-    ctx.db
-      .prepare(
-        `INSERT INTO expenses (
-          id, branch_id, shift_id, category_id, amount_piasters,
-          paid_from_account_role, approved_by_user_id, notes,
-          journal_entry_id, accounting_status, idempotency_key,
-          created_by, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?, ?)`,
-      )
-      .run(
-        expenseId,
-        input.branch_id,
-        input.shift_id,
-        input.category_id,
-        input.amount_piasters,
-        input.paid_from_account_role,
-        effectiveApproverId,
-        input.notes ?? null,
-        jeResult.journal_entry_id,
-        ctx.dryRun ? `dry_${ctx.idempotencyKey}` : ctx.idempotencyKey,
-        ctx.actorId ?? 'user_owner_default',
-        createdAt,
-      );
+    if (v26) {
+      ctx.db
+        .prepare(
+          `INSERT INTO expenses (
+            id, branch_id, shift_id, category_id, amount_piasters,
+            paid_from_account_role, approved_by_user_id, notes,
+            journal_entry_id, accounting_status, docstatus, cost_center_id,
+            idempotency_key, created_by, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', 1, ?, ?, ?, ?)`,
+        )
+        .run(
+          expenseId,
+          input.branch_id,
+          input.shift_id,
+          input.category_id,
+          input.amount_piasters,
+          input.paid_from_account_role,
+          effectiveApproverId,
+          input.notes ?? null,
+          jeResult.journal_entry_id,
+          resolvedCc,
+          ctx.dryRun ? `dry_${ctx.idempotencyKey}` : ctx.idempotencyKey,
+          ctx.actorId ?? 'user_owner_default',
+          createdAt,
+        );
+    } else {
+      ctx.db
+        .prepare(
+          `INSERT INTO expenses (
+            id, branch_id, shift_id, category_id, amount_piasters,
+            paid_from_account_role, approved_by_user_id, notes,
+            journal_entry_id, accounting_status, idempotency_key,
+            created_by, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?, ?)`,
+        )
+        .run(
+          expenseId,
+          input.branch_id,
+          input.shift_id,
+          input.category_id,
+          input.amount_piasters,
+          input.paid_from_account_role,
+          effectiveApproverId,
+          input.notes ?? null,
+          jeResult.journal_entry_id,
+          ctx.dryRun ? `dry_${ctx.idempotencyKey}` : ctx.idempotencyKey,
+          ctx.actorId ?? 'user_owner_default',
+          createdAt,
+        );
+    }
 
     return {
       expense_id: expenseId,
@@ -819,6 +922,7 @@ export const accountingExpenseRecordAction = defineAction<ExpenseRecordInput, Ex
       approved_by_user_id: effectiveApproverId,
       journal_entry_id: jeResult.journal_entry_id,
       accounting_status: 'posted',
+      ...(v26 ? { docstatus: 1 as const, cost_center_id: resolvedCc } : {}),
     };
   },
 });
@@ -1450,6 +1554,8 @@ export interface AccountBalanceLine {
   name: string;
   account_type: AccountType;
   system_role: string | null;
+  parent_account_id?: string | null;
+  is_group?: 0 | 1;
   total_debit_piasters: number;
   total_credit_piasters: number;
   net_balance_piasters: number;
@@ -1517,25 +1623,46 @@ export const accountingReportsBalancesAction = defineAction<
   handler(ctx, input) {
     verifyAccountingChartIntegrity(ctx.db);
     const includeClosingBit = input.include_closing === false || input.exclude_closing === true ? 0 : 1;
+    const v26 = isV26SchemaApplied(ctx.db);
 
     const rows = ctx.db
       .prepare(
-        `SELECT a.id AS account_id,
-                a.code,
-                a.name,
-                a.account_type,
-                a.system_role,
-                COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit_piasters ELSE 0 END), 0) AS total_debit_piasters,
-                COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.credit_piasters ELSE 0 END), 0) AS total_credit_piasters
-         FROM accounts a
-         LEFT JOIN journal_lines jl ON jl.account_id = a.id
-         LEFT JOIN journal_entries je
-           ON je.id = jl.journal_entry_id
-          AND je.branch_id = ?
-          AND (? IS NULL OR je.entry_date <= ?)
-          AND (? = 1 OR COALESCE(je.reference_type, '') <> 'period_close')
-         GROUP BY a.id, a.code, a.name, a.account_type, a.system_role
-         ORDER BY a.code ASC`,
+        v26
+          ? `SELECT a.id AS account_id,
+                    a.code,
+                    a.name,
+                    a.account_type,
+                    a.system_role,
+                    a.parent_account_id,
+                    a.is_group,
+                    COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit_piasters ELSE 0 END), 0) AS total_debit_piasters,
+                    COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.credit_piasters ELSE 0 END), 0) AS total_credit_piasters
+             FROM accounts a
+             LEFT JOIN journal_lines jl ON jl.account_id = a.id
+             LEFT JOIN journal_entries je
+               ON je.id = jl.journal_entry_id
+              AND je.branch_id = ?
+              AND (? IS NULL OR je.entry_date <= ?)
+              AND (? = 1 OR COALESCE(je.reference_type, '') NOT IN ('period_close', 'period_closing_voucher', 'period_close_reversal', 'period_closing_voucher_reversal'))
+             WHERE a.is_group = 0
+             GROUP BY a.id, a.code, a.name, a.account_type, a.system_role, a.parent_account_id, a.is_group
+             ORDER BY a.code ASC`
+          : `SELECT a.id AS account_id,
+                    a.code,
+                    a.name,
+                    a.account_type,
+                    a.system_role,
+                    COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.debit_piasters ELSE 0 END), 0) AS total_debit_piasters,
+                    COALESCE(SUM(CASE WHEN je.id IS NOT NULL THEN jl.credit_piasters ELSE 0 END), 0) AS total_credit_piasters
+             FROM accounts a
+             LEFT JOIN journal_lines jl ON jl.account_id = a.id
+             LEFT JOIN journal_entries je
+               ON je.id = jl.journal_entry_id
+              AND je.branch_id = ?
+              AND (? IS NULL OR je.entry_date <= ?)
+              AND (? = 1 OR COALESCE(je.reference_type, '') <> 'period_close')
+             GROUP BY a.id, a.code, a.name, a.account_type, a.system_role
+             ORDER BY a.code ASC`,
       )
       .all(
         input.branch_id,
@@ -1548,6 +1675,8 @@ export const accountingReportsBalancesAction = defineAction<
       name: string;
       account_type: AccountType;
       system_role: string | null;
+      parent_account_id?: string | null;
+      is_group?: 0 | 1;
       total_debit_piasters: number;
       total_credit_piasters: number;
     }>;
@@ -1578,6 +1707,12 @@ export const accountingReportsBalancesAction = defineAction<
         name: row.name,
         account_type: row.account_type,
         system_role: row.system_role,
+        ...(v26
+          ? {
+              parent_account_id: row.parent_account_id ?? null,
+              is_group: row.is_group ?? 0,
+            }
+          : {}),
         total_debit_piasters: debit,
         total_credit_piasters: credit,
         net_balance_piasters: netBalance,
@@ -1600,12 +1735,13 @@ export const accountingReportsBalancesAction = defineAction<
 });
 
 // ============================================================
-// #39 accounting.reports.dailyProfitLoss
+// #39 accounting.reports.dailyProfitLoss & accounting.reports.pnl
 // ============================================================
 export interface ReportDailyProfitLossInput {
   branch_id: string;
   from_date: string;
   to_date: string;
+  cost_center_id?: string;
 }
 
 export interface DailyProfitLossRow {
@@ -1619,11 +1755,141 @@ export interface ReportDailyProfitLossOutput {
   branch_id: string;
   from_date: string;
   to_date: string;
+  cost_center_id?: string | null;
   total_revenue_piasters: number;
   total_expense_piasters: number;
   cogs_piasters: number;
   net_profit_piasters: number;
   days: DailyProfitLossRow[];
+}
+
+function expandCostCenterSubtreeIds(db: DatabaseSync, rootCostCenterId: string): string[] {
+  const root = db
+    .prepare('SELECT id FROM cost_centers WHERE id = ?')
+    .get(rootCostCenterId) as { id: string } | undefined;
+  if (!root) {
+    throw new Error(`COST_CENTER_NOT_FOUND: '${rootCostCenterId}'`);
+  }
+  const allRows = db
+    .prepare('SELECT id, parent_cost_center_id FROM cost_centers')
+    .all() as Array<{ id: string; parent_cost_center_id: string | null }>;
+
+  const childrenByParent = new Map<string, string[]>();
+  for (const row of allRows) {
+    if (row.parent_cost_center_id) {
+      const list = childrenByParent.get(row.parent_cost_center_id) ?? [];
+      list.push(row.id);
+      childrenByParent.set(row.parent_cost_center_id, list);
+    }
+  }
+
+  const visited = new Set<string>([root.id]);
+  const queue: string[] = [root.id];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const childId of childrenByParent.get(current) ?? []) {
+      if (!visited.has(childId)) {
+        visited.add(childId);
+        queue.push(childId);
+      }
+    }
+  }
+  return Array.from(visited);
+}
+
+function executeProfitLossQuery(
+  ctx: ActionTransactionContext,
+  input: ReportDailyProfitLossInput,
+): ReportDailyProfitLossOutput {
+  verifyAccountingChartIntegrity(ctx.db);
+  const v26 = isV26SchemaApplied(ctx.db);
+
+  let costCenterIds: string[] | null = null;
+  if (input.cost_center_id && v26) {
+    costCenterIds = expandCostCenterSubtreeIds(ctx.db, input.cost_center_id);
+  }
+
+  const ccFilterSql =
+    costCenterIds && costCenterIds.length > 0
+      ? ` AND jl.cost_center_id IN (${costCenterIds.map(() => '?').join(', ')})`
+      : '';
+
+  const queryParams: Array<string | number> = [
+    input.branch_id,
+    input.from_date,
+    input.to_date,
+    ...(costCenterIds ?? []),
+  ];
+
+  const rows = ctx.db
+    .prepare(
+      `SELECT je.entry_date,
+              a.account_type,
+              a.system_role,
+              SUM(jl.debit_piasters) AS sum_debit,
+              SUM(jl.credit_piasters) AS sum_credit
+       FROM journal_entries je
+       JOIN journal_lines jl ON jl.journal_entry_id = je.id
+       JOIN accounts a ON a.id = jl.account_id
+       WHERE je.branch_id = ?
+         AND je.entry_date >= ?
+         AND je.entry_date <= ?
+         AND a.account_type IN ('revenue', 'expense')
+         AND COALESCE(je.reference_type, '') NOT IN ('period_close', 'period_closing_voucher', 'period_close_reversal', 'period_closing_voucher_reversal')${ccFilterSql}
+       GROUP BY je.entry_date, a.account_type, a.system_role
+       ORDER BY je.entry_date ASC`,
+    )
+    .all(...queryParams) as Array<{
+    entry_date: string;
+    account_type: 'revenue' | 'expense';
+    system_role: string | null;
+    sum_debit: number;
+    sum_credit: number;
+  }>;
+
+  let totalRevenue = 0;
+  let totalExpense = 0;
+  let cogsPiasters = 0;
+  const byDay = new Map<string, { revenue: number; expense: number }>();
+
+  for (const row of rows) {
+    const bucket = byDay.get(row.entry_date) ?? { revenue: 0, expense: 0 };
+    const debit = Number(row.sum_debit);
+    const credit = Number(row.sum_credit);
+
+    if (row.account_type === 'revenue') {
+      const netRev = credit - debit;
+      totalRevenue += netRev;
+      bucket.revenue += netRev;
+    } else {
+      const netExp = debit - credit;
+      totalExpense += netExp;
+      bucket.expense += netExp;
+      if (row.system_role === 'cogs_food_cost') {
+        cogsPiasters += netExp;
+      }
+    }
+    byDay.set(row.entry_date, bucket);
+  }
+
+  const days: DailyProfitLossRow[] = [...byDay.entries()].map(([entryDate, vals]) => ({
+    entry_date: entryDate,
+    revenue_piasters: vals.revenue,
+    expense_piasters: vals.expense,
+    net_profit_piasters: vals.revenue - vals.expense,
+  }));
+
+  return {
+    branch_id: input.branch_id,
+    from_date: input.from_date,
+    to_date: input.to_date,
+    ...(input.cost_center_id ? { cost_center_id: input.cost_center_id } : {}),
+    total_revenue_piasters: totalRevenue,
+    total_expense_piasters: totalExpense,
+    cogs_piasters: cogsPiasters,
+    net_profit_piasters: totalRevenue - totalExpense,
+    days,
+  };
 }
 
 export const accountingReportsDailyProfitLossAction = defineAction<
@@ -1633,7 +1899,8 @@ export const accountingReportsDailyProfitLossAction = defineAction<
   name: 'accounting.reports.dailyProfitLoss',
   module: 'accounting',
   permissionCode: 'accounting.reports.read',
-  description: 'Calculate daily and period profit & loss statement from posted journal lines',
+  description:
+    'Calculate daily and period profit & loss statement from posted journal lines (supports optional cost_center_id subtree filter)',
   supportsIdempotency: false,
   supportsDryRun: false,
   isWrite: false,
@@ -1653,82 +1920,51 @@ export const accountingReportsDailyProfitLossAction = defineAction<
       branch_id: requireString(obj, 'branch_id', 'accounting.reports.dailyProfitLoss'),
       from_date: fromDate,
       to_date: toDate,
+      cost_center_id: optionalString(obj, 'cost_center_id'),
     };
   },
   getEntityId(input) {
     return input.branch_id;
   },
   handler(ctx, input) {
-    verifyAccountingChartIntegrity(ctx.db);
+    return executeProfitLossQuery(ctx, input);
+  },
+});
 
-    const rows = ctx.db
-      .prepare(
-        `SELECT je.entry_date,
-                a.account_type,
-                a.system_role,
-                SUM(jl.debit_piasters) AS sum_debit,
-                SUM(jl.credit_piasters) AS sum_credit
-         FROM journal_entries je
-         JOIN journal_lines jl ON jl.journal_entry_id = je.id
-         JOIN accounts a ON a.id = jl.account_id
-         WHERE je.branch_id = ?
-           AND je.entry_date >= ?
-           AND je.entry_date <= ?
-           AND a.account_type IN ('revenue', 'expense')
-           AND COALESCE(je.reference_type, '') <> 'period_close'
-         GROUP BY je.entry_date, a.account_type, a.system_role
-         ORDER BY je.entry_date ASC`,
-      )
-      .all(input.branch_id, input.from_date, input.to_date) as Array<{
-      entry_date: string;
-      account_type: 'revenue' | 'expense';
-      system_role: string | null;
-      sum_debit: number;
-      sum_credit: number;
-    }>;
-
-    let totalRevenue = 0;
-    let totalExpense = 0;
-    let cogsPiasters = 0;
-    const byDay = new Map<string, { revenue: number; expense: number }>();
-
-    for (const row of rows) {
-      const bucket = byDay.get(row.entry_date) ?? { revenue: 0, expense: 0 };
-      const debit = Number(row.sum_debit);
-      const credit = Number(row.sum_credit);
-
-      if (row.account_type === 'revenue') {
-        const netRev = credit - debit;
-        totalRevenue += netRev;
-        bucket.revenue += netRev;
-      } else {
-        const netExp = debit - credit;
-        totalExpense += netExp;
-        bucket.expense += netExp;
-        if (row.system_role === 'cogs_food_cost') {
-          cogsPiasters += netExp;
-        }
-      }
-      byDay.set(row.entry_date, bucket);
+export const accountingReportsPnlAction = defineAction<
+  ReportDailyProfitLossInput,
+  ReportDailyProfitLossOutput
+>({
+  name: 'accounting.reports.pnl',
+  module: 'accounting',
+  permissionCode: 'accounting.reports.read',
+  description:
+    'Profit & Loss statement from posted journal lines with optional cost_center_id (including child cost centers when a group is passed)',
+  supportsIdempotency: false,
+  supportsDryRun: false,
+  isWrite: false,
+  entityType: 'branch',
+  validate(raw) {
+    const obj = asRecord(raw, 'accounting.reports.pnl');
+    const todayStr = todayIsoDate();
+    const monthStartStr = `${todayStr.slice(0, 7)}-01`;
+    const fromDate = parseIsoYearMonth(optionalString(obj, 'from_date') ?? monthStartStr).datePart;
+    const toDate = parseIsoYearMonth(optionalString(obj, 'to_date') ?? todayStr).datePart;
+    if (fromDate > toDate) {
+      throw new Error('from_date must be <= to_date');
     }
-
-    const days: DailyProfitLossRow[] = [...byDay.entries()].map(([entryDate, vals]) => ({
-      entry_date: entryDate,
-      revenue_piasters: vals.revenue,
-      expense_piasters: vals.expense,
-      net_profit_piasters: vals.revenue - vals.expense,
-    }));
-
     return {
-      branch_id: input.branch_id,
-      from_date: input.from_date,
-      to_date: input.to_date,
-      total_revenue_piasters: totalRevenue,
-      total_expense_piasters: totalExpense,
-      cogs_piasters: cogsPiasters,
-      net_profit_piasters: totalRevenue - totalExpense,
-      days,
+      branch_id: requireString(obj, 'branch_id', 'accounting.reports.pnl'),
+      from_date: fromDate,
+      to_date: toDate,
+      cost_center_id: optionalString(obj, 'cost_center_id'),
     };
+  },
+  getEntityId(input) {
+    return input.branch_id;
+  },
+  handler(ctx, input) {
+    return executeProfitLossQuery(ctx, input);
   },
 });
 
@@ -1820,7 +2056,7 @@ export const accountingReportsVatAction = defineAction<ReportVatInput, ReportVat
          JOIN journal_lines jl ON jl.journal_entry_id = je.id
          JOIN accounts a ON a.id = jl.account_id
          WHERE je.branch_id = ?
-           AND COALESCE(je.reference_type, '') <> 'period_close'
+           AND COALESCE(je.reference_type, '') NOT IN ('period_close', 'period_closing_voucher', 'period_close_reversal', 'period_closing_voucher_reversal')
            AND (
              CASE
                WHEN length(COALESCE(je.entry_date, '')) >= 7 THEN substr(je.entry_date, 1, 7) = ?
@@ -1842,7 +2078,7 @@ export const accountingReportsVatAction = defineAction<ReportVatInput, ReportVat
          FROM journal_entries je
          JOIN accounting_periods ap ON ap.id = je.period_id
          WHERE je.branch_id = ?
-           AND COALESCE(je.reference_type, '') <> 'period_close'
+           AND COALESCE(je.reference_type, '') NOT IN ('period_close', 'period_closing_voucher', 'period_close_reversal', 'period_closing_voucher_reversal')
            AND (
              CASE
                WHEN length(COALESCE(je.entry_date, '')) >= 7 THEN substr(je.entry_date, 1, 7) = ?

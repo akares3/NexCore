@@ -21,6 +21,8 @@ export const nexbooksServerPlugin: RuntimePluginDefinition = {
       if (!enabled) {
         enrichCtx.payload['expense_categories'] = [];
         enrichCtx.payload['accounts'] = [];
+        enrichCtx.payload['cost_centers'] = [];
+        enrichCtx.payload['fiscal_years'] = [];
         return;
       }
       const expenseCategories = enrichCtx.db
@@ -34,14 +36,31 @@ export const nexbooksServerPlugin: RuntimePluginDefinition = {
         .all() as unknown as Array<Record<string, unknown>>;
       const accounts = enrichCtx.db
         .prepare(
-          `SELECT id, code, name, account_type, system_role
+          `SELECT id, code, name, account_type, system_role, parent_account_id, is_group
            FROM accounts
            WHERE is_active = 1
            ORDER BY code ASC`,
         )
         .all() as unknown as Array<Record<string, unknown>>;
+      const costCenters = enrichCtx.db
+        .prepare(
+          `SELECT id, branch_id, code, name, parent_cost_center_id, is_group, is_default, is_active
+           FROM cost_centers
+           WHERE is_active = 1
+           ORDER BY is_group DESC, code ASC`,
+        )
+        .all() as unknown as Array<Record<string, unknown>>;
+      const fiscalYears = enrichCtx.db
+        .prepare(
+          `SELECT id, name, year_start_date, year_end_date, is_short_year, status, is_default
+           FROM fiscal_years
+           ORDER BY year_start_date DESC`,
+        )
+        .all() as unknown as Array<Record<string, unknown>>;
       enrichCtx.payload['expense_categories'] = expenseCategories;
       enrichCtx.payload['accounts'] = accounts;
+      enrichCtx.payload['cost_centers'] = costCenters;
+      enrichCtx.payload['fiscal_years'] = fiscalYears;
     });
     ctx.effect(unregBootstrap);
 

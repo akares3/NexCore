@@ -29,7 +29,7 @@ import {
   type PrintJobRow,
   type PrinterTestPrintOutput,
 } from '@nexcore/core';
-import { openDatabase } from '@nexcore/database';
+import { applyV26CoreMigrations, openDatabase } from '@nexcore/database';
 import {
   AcpCliProviderAdapter,
   AgentAutoConnector,
@@ -1019,6 +1019,7 @@ export async function startWebShellServer(
   // stay cleanly in silent offline_only mode when both are unset.
   const supabaseConfig = resolveSupabaseEnvConfig(options.supabaseEnv ?? process.env);
 
+  applyV26CoreMigrations(options.db);
   const dbRef: { current: DatabaseSync } = { current: options.db };
   let serverClosed = false;
   let lastSyncError: string | null = null;
@@ -1917,8 +1918,16 @@ export async function startWebShellServer(
 
         const rawPayload =
           typeof body['payload'] === 'object' && body['payload'] !== null
-            ? (body['payload'] as Record<string, unknown>)
+            ? { ...(body['payload'] as Record<string, unknown>) }
             : {};
+        if (
+          actionName === 'accounting.period.reopen' &&
+          typeof body['owner_pin'] === 'string' &&
+          body['owner_pin'].trim().length > 0 &&
+          typeof rawPayload['owner_pin'] !== 'string'
+        ) {
+          rawPayload['owner_pin'] = body['owner_pin'].trim();
+        }
 
         if (
           actionName === 'accounting.journal.post' ||

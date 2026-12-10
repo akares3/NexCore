@@ -2,6 +2,7 @@ export {
   calculateRecipeCostAndRequirements,
   computeAvailableToSell,
   deductOrderRecipeStock,
+  getWarehouseItemCost,
   rebuildItemCostProjection,
 } from './costing-engine.js';
 export type {
@@ -12,6 +13,7 @@ export type {
   ItemProjectionResult,
   RecipeCostCalculation,
   RecipeLineCostBreakdown,
+  WarehouseItemCostState,
 } from './costing-engine.js';
 export {
   inventoryGetBalancesAction,
@@ -67,9 +69,12 @@ export type {
 } from './actions/inventory-actions.js';
 export {
   inventoryStockBranchMatrixAction,
+  inventoryTransferAmendAction,
+  inventoryTransferCancelAction,
   inventoryTransferConfirmReceiveAction,
   inventoryTransferDispatchAction,
   inventoryTransferListAction,
+  inventoryTransferSubmitAction,
 } from './actions/transfer-actions.js';
 export type {
   BranchMatrixInput,
@@ -77,6 +82,10 @@ export type {
   BranchMatrixOutput,
   ItemWarehouseStockCell,
   StockTransferRecord,
+  TransferAmendInput,
+  TransferAmendOutput,
+  TransferCancelInput,
+  TransferCancelOutput,
   TransferConfirmReceiveInput,
   TransferConfirmReceiveOutput,
   TransferDispatchInput,
@@ -84,11 +93,17 @@ export type {
   TransferLineRecord,
   TransferListInput,
   TransferListOutput,
+  TransferSubmitInput,
+  TransferSubmitOutput,
   WarehouseDescriptor,
 } from './actions/transfer-actions.js';
 export {
+  assertInventoryPeriodOpen,
   postBalancedInventoryJournalEntry,
+  postInventoryJournalReversal,
+  resolveDefaultInventoryCostCenterId,
   resolvePeriodIdForInventoryEntry,
+  validateInventoryCostCenterId,
 } from './actions/gl-helper.js';
 export type {
   InventoryJournalLineInput,
@@ -141,10 +156,38 @@ export {
   canActorViewItemCost,
   computeLowStockSummary,
   computeStockVsGlParity,
+  computeTransitParity,
 } from './stock-parity.js';
 export type {
   LowStockSummaryResult,
   LowStockWarehouseAlert,
   StockVsGlParityResult,
+  TransitParityResult,
 } from './stock-parity.js';
+export {
+  inventoryPurchaseAmendAction,
+  inventoryPurchaseCancelAction,
+  inventoryPurchaseSubmitAction,
+  inventoryStockCountAmendAction,
+  inventoryStockCountCancelAction,
+  inventoryStockCountSubmitAction,
+  inventoryWarehouseCostListAction,
+} from './actions/phase13-inventory-actions.js';
+export type {
+  PurchaseAmendInput,
+  PurchaseAmendOutput,
+  PurchaseCancelInput,
+  PurchaseCancelOutput,
+  PurchaseSubmitInput,
+  PurchaseSubmitOutput,
+  StockCountAmendInput,
+  StockCountAmendOutput,
+  StockCountCancelInput,
+  StockCountCancelOutput,
+  StockCountSubmitInput,
+  StockCountSubmitOutput,
+  WarehouseCostEntry,
+  WarehouseCostListInput,
+  WarehouseCostListOutput,
+} from './actions/phase13-inventory-actions.js';
 export type { StockBalanceRow } from './actions/inventory-actions.js';

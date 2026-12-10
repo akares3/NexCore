@@ -3,9 +3,11 @@ import {
   ArrowLeftRight,
   BarChart3,
   BookOpen,
+  Calendar,
   Download,
   Eye,
   FileSpreadsheet,
+  FolderTree,
   KeyRound,
   Lock,
   Plus,
@@ -14,6 +16,8 @@ import {
   Scale,
   Trash2,
   TrendingUp,
+  Unlock,
+  Wallet,
 } from 'lucide-react';
 import { HorizontalBarChart, PaymentDonutChart } from '../components/Charts';
 import { LedgerPreviewModal } from '../components/LedgerPreviewModal';
@@ -50,14 +54,20 @@ import {
   parseEgpToPiasters,
   translateErrorAr,
 } from '../lib/format';
-import { useI18n } from '../lib/i18n';
+import { DOCSTATUS_LABELS, useI18n } from '../lib/i18n';
 import type {
   AccountBalanceLine,
+  AccountTreeNode,
   AccountingOverviewData,
   AuthUser,
   BootstrapData,
+  CostCenterRecord,
   DocumentContextResponse,
+  FiscalYearRecord,
   NavRoute,
+  PartyOpenDocumentDto,
+  PaymentEntryRecordDto,
+  PeriodClosingVoucherDto,
 } from '../lib/types';
 
 type AccountingTabId = 'pnl' | 'expenses' | 'trial' | 'journals' | 'operations';
@@ -152,6 +162,88 @@ export function AccountingPage(props: {
   const [openBalPin, setOpenBalPin] = useState<string>('');
   const [openBalBusy, setOpenBalBusy] = useState<boolean>(false);
 
+  // Phase 13: COA Tree & Create Account
+  const [trialView, setTrialView] = useState<'table' | 'tree'>('table');
+  const [coaTreeRoots, setCoaTreeRoots] = useState<AccountTreeNode[]>([]);
+  const [coaTreeLoading, setCoaTreeLoading] = useState<boolean>(false);
+  const [newAccModalOpen, setNewAccModalOpen] = useState<boolean>(false);
+  const [newAccCode, setNewAccCode] = useState<string>('');
+  const [newAccName, setNewAccName] = useState<string>('');
+  const [newAccParentId, setNewAccParentId] = useState<string>('acc_grp_6000');
+  const [newAccIsGroup, setNewAccIsGroup] = useState<boolean>(false);
+  const [newAccBusy, setNewAccBusy] = useState<boolean>(false);
+
+  // Phase 13: Cost Centers & P&L Cost Center Filter
+  const [selectedCostCenterId, setSelectedCostCenterId] = useState<string>('');
+  const [filteredPnl, setFilteredPnl] = useState<AccountingOverviewData['pnl'] | null>(null);
+  const [pnlFilterLoading, setPnlFilterLoading] = useState<boolean>(false);
+  const [ccModalOpen, setCcModalOpen] = useState<boolean>(false);
+  const [ccCode, setCcCode] = useState<string>('');
+  const [ccName, setCcName] = useState<string>('');
+  const [ccIsDefault, setCcIsDefault] = useState<boolean>(false);
+  const [ccBusy, setCcBusy] = useState<boolean>(false);
+
+  // Phase 13: Expense Lifecycle (Submit / Cancel / Amend)
+  const [expLifecycleBusyId, setExpLifecycleBusyId] = useState<string | null>(null);
+  const [cancelledExpenseIds, setCancelledExpenseIds] = useState<string[]>([]);
+  const [cancelReasonTarget, setCancelReasonTarget] = useState<
+    | { kind: 'expense'; id: string; label: string }
+    | { kind: 'payment'; id: string; label: string }
+    | null
+  >(null);
+  const [cancelReasonInput, setCancelReasonInput] = useState<string>('');
+  const [cancelReasonBusy, setCancelReasonBusy] = useState<boolean>(false);
+
+  // Phase 13: AR/AP Payment Entries
+  const [paymentEntries, setPaymentEntries] = useState<PaymentEntryRecordDto[]>([]);
+  const [peLoading, setPeLoading] = useState<boolean>(false);
+  const [peModalOpen, setPeModalOpen] = useState<boolean>(false);
+  const [peType, setPeType] = useState<'pay' | 'receive'>('pay');
+  const [pePartyId, setPePartyId] = useState<string>('');
+  const [peAccountRole, setPeAccountRole] = useState<
+    'main_safe' | 'cash_drawer' | 'instapay' | 'mobile_wallet' | 'bank_card_pos'
+  >('main_safe');
+  const [peAmountEgp, setPeAmountEgp] = useState<string>('');
+  const [peDate, setPeDate] = useState<string>(todayStr);
+  const [peNotes, setPeNotes] = useState<string>('');
+  const [peBusy, setPeBusy] = useState<boolean>(false);
+  const [peCustomers, setPeCustomers] = useState<Array<{ id: string; name: string }>>([]);
+  const [peOpenDocs, setPeOpenDocs] = useState<PartyOpenDocumentDto[]>([]);
+  const [peAllocMap, setPeAllocMap] = useState<Record<string, string>>({});
+
+  // Phase 13: Fiscal Years, Period Closing Voucher & Safe Reopen
+  const [fiscalYears, setFiscalYears] = useState<FiscalYearRecord[]>(
+    props.bootstrap.fiscal_years ?? [],
+  );
+  const [pcvList, setPcvList] = useState<PeriodClosingVoucherDto[]>([]);
+  const [fyModalOpen, setFyModalOpen] = useState<boolean>(false);
+  const [fyName, setFyName] = useState<string>('');
+  const [fyStart, setFyStart] = useState<string>(`${todayStr.slice(0, 4)}-01-01`);
+  const [fyEnd, setFyEnd] = useState<string>(`${todayStr.slice(0, 4)}-12-31`);
+  const [fyShort, setFyShort] = useState<boolean>(false);
+  const [fyBusy, setFyBusy] = useState<boolean>(false);
+
+  const [pcvModalOpen, setPcvModalOpen] = useState<boolean>(false);
+  const [pcvFiscalYearId, setPcvFiscalYearId] = useState<string>(
+    props.bootstrap.fiscal_years?.[0]?.id ?? '',
+  );
+  const [pcvStart, setPcvStart] = useState<string>(monthStartStr);
+  const [pcvEnd, setPcvEnd] = useState<string>(todayStr);
+  const [pcvRemarks, setPcvRemarks] = useState<string>('');
+  const [pcvBusy, setPcvBusy] = useState<boolean>(false);
+
+  const [reopenModalOpen, setReopenModalOpen] = useState<boolean>(false);
+  const [reopenPeriodId, setReopenPeriodId] = useState<string>('');
+  const [reopenYear, setReopenYear] = useState<number>(
+    Number.parseInt(toDate.slice(0, 4), 10) || new Date().getFullYear(),
+  );
+  const [reopenMonth, setReopenMonth] = useState<number>(
+    Number.parseInt(toDate.slice(5, 7), 10) || new Date().getMonth() + 1,
+  );
+  const [reopenPin, setReopenPin] = useState<string>('');
+  const [reopenReason, setReopenReason] = useState<string>('');
+  const [reopenBusy, setReopenBusy] = useState<boolean>(false);
+
   const reportsPluginEnabled = isBootstrapPluginEnabled(
     props.bootstrap,
     'nexcore.plugin.nexreports',
@@ -206,9 +298,179 @@ export function AccountingPage(props: {
     }
   };
 
+  const leafCostCenters = useMemo<CostCenterRecord[]>(
+    () =>
+      (props.bootstrap.cost_centers ?? []).filter(
+        (cc) => cc.is_group === 0 && cc.is_active === 1 && (!cc.branch_id || cc.branch_id === activeBranchId),
+      ),
+    [props.bootstrap.cost_centers, activeBranchId],
+  );
+
+  const groupAccounts = useMemo(
+    () => props.bootstrap.accounts.filter((a) => a.is_group === 1),
+    [props.bootstrap.accounts],
+  );
+
+  const leafAccounts = useMemo(
+    () => props.bootstrap.accounts.filter((a) => a.is_group !== 1),
+    [props.bootstrap.accounts],
+  );
+
+  const loadCoaTree = async (): Promise<void> => {
+    setCoaTreeLoading(true);
+    try {
+      const res = await callKernelAction<{ roots: AccountTreeNode[] }>({
+        action: 'accounting.account.tree',
+        payload: { branch_id: activeBranchId, as_of_date: toDate },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setCoaTreeRoots(res.roots ?? []);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setCoaTreeLoading(false);
+    }
+  };
+
+  const loadPhase13Operations = async (): Promise<void> => {
+    setPeLoading(true);
+    try {
+      const [peRes, fyRes, pcvRes] = await Promise.all([
+        callKernelAction<{ payment_entries: PaymentEntryRecordDto[] }>({
+          action: 'accounting.paymentEntry.list',
+          payload: { branch_id: activeBranchId, limit: 25 },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        }),
+        callKernelAction<{ fiscal_years: FiscalYearRecord[] }>({
+          action: 'accounting.fiscalYear.list',
+          payload: {},
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        }),
+        callKernelAction<{ period_closing_vouchers: PeriodClosingVoucherDto[] }>({
+          action: 'accounting.periodClosing.list',
+          payload: { branch_id: activeBranchId },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        }),
+      ]);
+      setPaymentEntries(peRes.payment_entries ?? []);
+      setFiscalYears(fyRes.fiscal_years ?? []);
+      if (!pcvFiscalYearId && (fyRes.fiscal_years?.length ?? 0) > 0) {
+        setPcvFiscalYearId(fyRes.fiscal_years[0]?.id ?? '');
+      }
+      setPcvList(pcvRes.period_closing_vouchers ?? []);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setPeLoading(false);
+    }
+  };
+
   useEffect(() => {
     void loadOverview();
   }, [activeBranchId, fromDate, toDate]);
+
+  useEffect(() => {
+    if (tab === 'trial' && trialView === 'tree') {
+      void loadCoaTree();
+    }
+  }, [tab, trialView, activeBranchId, toDate]);
+
+  useEffect(() => {
+    if (tab === 'operations') {
+      void loadPhase13Operations();
+    }
+  }, [tab, activeBranchId]);
+
+  useEffect(() => {
+    if (!selectedCostCenterId) {
+      setFilteredPnl(null);
+      return;
+    }
+    let cancelled = false;
+    setPnlFilterLoading(true);
+    void (async () => {
+      try {
+        const res = await callKernelAction<AccountingOverviewData['pnl']>({
+          action: 'accounting.reports.pnl',
+          payload: {
+            branch_id: activeBranchId,
+            from_date: fromDate,
+            to_date: toDate,
+            cost_center_id: selectedCostCenterId,
+          },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        });
+        if (!cancelled) setFilteredPnl(res);
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setFilteredPnl(null);
+          props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+        }
+      } finally {
+        if (!cancelled) setPnlFilterLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCostCenterId, activeBranchId, fromDate, toDate]);
+
+  useEffect(() => {
+    if (!peModalOpen) return;
+    if (peType === 'receive' && peCustomers.length === 0) {
+      void callKernelAction<{ customers?: Array<{ id: string; name: string }> }>({
+        action: 'crm.customer.list',
+        payload: { limit: 200 },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      })
+        .then((res) => {
+          const list = res.customers ?? [];
+          setPeCustomers(list);
+          if (!pePartyId && list[0]) setPePartyId(list[0].id);
+        })
+        .catch(() => {});
+    } else if (peType === 'pay' && !pePartyId && props.bootstrap.suppliers[0]) {
+      setPePartyId(props.bootstrap.suppliers[0].id);
+    }
+  }, [peModalOpen, peType]);
+
+  useEffect(() => {
+    if (!peModalOpen || !pePartyId) {
+      setPeOpenDocs([]);
+      setPeAllocMap({});
+      return;
+    }
+    let cancelled = false;
+    const partyType = peType === 'pay' ? 'supplier' : 'customer';
+    void callKernelAction<{ open_invoices: PartyOpenDocumentDto[] }>({
+      action: 'accounting.party.statement',
+      payload: {
+        branch_id: activeBranchId,
+        party_type: partyType,
+        party_id: pePartyId,
+      },
+      actorId: props.user.id,
+      deviceId: activeDeviceId,
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setPeOpenDocs(res.open_invoices ?? []);
+          setPeAllocMap({});
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setPeOpenDocs([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [peModalOpen, peType, pePartyId, activeBranchId]);
 
   useEffect(() => {
     if (!selectedJournalId) {
@@ -232,17 +494,20 @@ export function AccountingPage(props: {
     };
   }, [selectedJournalId]);
 
-  const submitExpense = async (approval?: ManagerPinApproval): Promise<void> => {
+  const submitExpense = async (
+    approval?: ManagerPinApproval,
+    saveAsDraft = false,
+  ): Promise<void> => {
     const openShift = props.bootstrap.open_shift;
     if (!openShift) {
-      props.notify('error', 'يلزم فتح وردية بالفرع أولاً لتسجيل مصروف تشغيلي.');
+      props.notify('error', tx('يلزم فتح وردية بالفرع أولاً لتسجيل مصروف تشغيلي.', 'Open a branch shift first to record an expense.'));
       return;
     }
     const amtPiasters = parseEgpToPiasters(expAmountEgp);
     if (amtPiasters <= 0) return;
 
     const drawerCap = activeBranch?.drawer_expense_max_piasters ?? 50000;
-    if (expPaidFrom === 'cash_drawer' && amtPiasters > drawerCap && !approval) {
+    if (!saveAsDraft && expPaidFrom === 'cash_drawer' && amtPiasters > drawerCap && !approval) {
       setExpPinOpen(true);
       return;
     }
@@ -260,6 +525,7 @@ export function AccountingPage(props: {
           approved_by_user_id: approval?.approverUserId,
           notes: expNotes.trim() || undefined,
           entry_date: todayStr,
+          save_as_draft: saveAsDraft,
         },
         actorId: props.user.id,
         deviceId: activeDeviceId,
@@ -272,12 +538,328 @@ export function AccountingPage(props: {
       setExpDrawerOpen(false);
       setExpAmountEgp('');
       setExpNotes('');
-      props.notify('success', 'تم تسجيل المصروف وترحيل القيد المحاسبي بنجاح.');
+      props.notify(
+        'success',
+        saveAsDraft
+          ? tx('تم حفظ المصروف كمسودة.', 'Expense saved as draft.')
+          : tx('تم تسجيل المصروف وترحيل القيد المحاسبي بنجاح.', 'Expense recorded and posted.'),
+      );
       await Promise.all([loadOverview(), props.onRefresh()]);
     } catch (err: unknown) {
       props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
     } finally {
       setExpBusy(false);
+    }
+  };
+
+  const handleSubmitDraftExpense = async (expenseId: string): Promise<void> => {
+    setExpLifecycleBusyId(expenseId);
+    try {
+      await callKernelAction({
+        action: 'accounting.expense.submit',
+        payload: { expense_id: expenseId, entry_date: todayStr },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      props.notify('success', tx('تم اعتماد المصروف وترحيل القيد.', 'Expense submitted and posted.'));
+      await Promise.all([loadOverview(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setExpLifecycleBusyId(null);
+    }
+  };
+
+  const handleAmendExpense = async (expenseId: string): Promise<void> => {
+    setExpLifecycleBusyId(expenseId);
+    try {
+      await callKernelAction({
+        action: 'accounting.expense.amend',
+        payload: { expense_id: expenseId },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      props.notify('success', tx('تم إنشاء مسودة معدلة للمصروف.', 'Amended expense draft created.'));
+      await Promise.all([loadOverview(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setExpLifecycleBusyId(null);
+    }
+  };
+
+  const handleConfirmCancelDocument = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!cancelReasonTarget || !cancelReasonInput.trim()) return;
+    setCancelReasonBusy(true);
+    try {
+      if (cancelReasonTarget.kind === 'expense') {
+        await callKernelAction({
+          action: 'accounting.expense.cancel',
+          payload: {
+            expense_id: cancelReasonTarget.id,
+            cancel_reason: cancelReasonInput.trim(),
+          },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        });
+        setCancelledExpenseIds((prev) =>
+          prev.includes(cancelReasonTarget.id) ? prev : [...prev, cancelReasonTarget.id],
+        );
+        props.notify('success', tx('تم إلغاء المصروف وعكس القيد.', 'Expense cancelled with GL reversal.'));
+        await Promise.all([loadOverview(), props.onRefresh()]);
+      } else {
+        await callKernelAction({
+          action: 'accounting.paymentEntry.cancel',
+          payload: {
+            payment_entry_id: cancelReasonTarget.id,
+            cancel_reason: cancelReasonInput.trim(),
+          },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        });
+        props.notify('success', tx('تم إلغاء سند الدفع وعكس القيد.', 'Payment entry cancelled.'));
+        await Promise.all([loadOverview(), loadPhase13Operations(), props.onRefresh()]);
+      }
+      setCancelReasonTarget(null);
+      setCancelReasonInput('');
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setCancelReasonBusy(false);
+    }
+  };
+
+  const handleCreateAccount = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!newAccCode.trim() || !newAccName.trim() || !newAccParentId) return;
+    setNewAccBusy(true);
+    try {
+      await callKernelAction({
+        action: 'accounting.account.create',
+        payload: {
+          code: newAccCode.trim(),
+          name: newAccName.trim(),
+          parent_account_id: newAccParentId,
+          is_group: newAccIsGroup ? 1 : 0,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setNewAccModalOpen(false);
+      setNewAccCode('');
+      setNewAccName('');
+      setNewAccIsGroup(false);
+      props.notify('success', tx('تم إضافة الحساب للشجرة بنجاح.', 'Account added to Chart of Accounts.'));
+      await Promise.all([loadOverview(), loadCoaTree(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setNewAccBusy(false);
+    }
+  };
+
+  const handleCreateCostCenter = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!ccCode.trim() || !ccName.trim()) return;
+    setCcBusy(true);
+    try {
+      await callKernelAction({
+        action: 'accounting.costCenter.create',
+        payload: {
+          code: ccCode.trim(),
+          name: ccName.trim(),
+          branch_id: activeBranchId,
+          is_group: 0,
+          is_default: ccIsDefault ? 1 : 0,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setCcModalOpen(false);
+      setCcCode('');
+      setCcName('');
+      setCcIsDefault(false);
+      props.notify('success', tx('تم إنشاء مركز التكلفة بنجاح.', 'Cost center created.'));
+      await props.onRefresh();
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setCcBusy(false);
+    }
+  };
+
+  const handleCreatePaymentEntry = async (saveAsDraft: boolean): Promise<void> => {
+    const paidPiasters = parseEgpToPiasters(peAmountEgp);
+    if (!pePartyId || paidPiasters <= 0) return;
+    setPeBusy(true);
+    try {
+      const partyType = peType === 'pay' ? 'supplier' : 'customer';
+      const refType = partyType === 'supplier' ? 'purchase_invoice' : 'sales_order';
+      const references = peOpenDocs
+        .map((doc) => ({
+          reference_type: refType,
+          reference_id: doc.document_id,
+          allocated_piasters: parseEgpToPiasters(peAllocMap[doc.document_id] ?? ''),
+        }))
+        .filter((r) => r.allocated_piasters > 0);
+
+      await callKernelAction({
+        action: 'accounting.paymentEntry.create',
+        payload: {
+          branch_id: activeBranchId,
+          payment_type: peType,
+          party_type: partyType,
+          party_id: pePartyId,
+          payment_account_role: peAccountRole,
+          paid_amount_piasters: paidPiasters,
+          posting_date: peDate || todayStr,
+          notes: peNotes.trim() || undefined,
+          save_as_draft: saveAsDraft,
+          references,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setPeModalOpen(false);
+      setPeAmountEgp('');
+      setPeNotes('');
+      setPeAllocMap({});
+      props.notify(
+        'success',
+        saveAsDraft
+          ? tx('تم حفظ السند كمسودة.', 'Payment entry saved as draft.')
+          : tx('تم اعتماد سند الدفع وترحيل القيد.', 'Payment entry submitted.'),
+      );
+      await Promise.all([loadOverview(), loadPhase13Operations(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setPeBusy(false);
+    }
+  };
+
+  const handleSubmitPaymentEntry = async (paymentEntryId: string): Promise<void> => {
+    setPeBusy(true);
+    try {
+      await callKernelAction({
+        action: 'accounting.paymentEntry.submit',
+        payload: { payment_entry_id: paymentEntryId },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      props.notify('success', tx('تم اعتماد السند بنجاح.', 'Payment entry submitted.'));
+      await Promise.all([loadOverview(), loadPhase13Operations(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setPeBusy(false);
+    }
+  };
+
+  const handleAmendPaymentEntry = async (paymentEntryId: string): Promise<void> => {
+    setPeBusy(true);
+    try {
+      await callKernelAction({
+        action: 'accounting.paymentEntry.amend',
+        payload: { payment_entry_id: paymentEntryId },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      props.notify('success', tx('تم إنشاء مسودة معدلة للسند.', 'Amended payment draft created.'));
+      await loadPhase13Operations();
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setPeBusy(false);
+    }
+  };
+
+  const handleCreateFiscalYear = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!fyName.trim() || !fyStart || !fyEnd) return;
+    setFyBusy(true);
+    try {
+      await callKernelAction({
+        action: 'accounting.fiscalYear.create',
+        payload: {
+          name: fyName.trim(),
+          year_start_date: fyStart,
+          year_end_date: fyEnd,
+          is_short_year: fyShort ? 1 : 0,
+          is_default: 0,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setFyModalOpen(false);
+      setFyName('');
+      setFyShort(false);
+      props.notify('success', tx('تم إنشاء السنة المالية بنجاح.', 'Fiscal year created.'));
+      await Promise.all([loadPhase13Operations(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setFyBusy(false);
+    }
+  };
+
+  const handleSubmitPeriodClosing = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!pcvFiscalYearId || !pcvStart || !pcvEnd) return;
+    setPcvBusy(true);
+    try {
+      await callKernelAction({
+        action: 'accounting.periodClosing.create',
+        payload: {
+          branch_id: activeBranchId,
+          fiscal_year_id: pcvFiscalYearId,
+          period_start_date: pcvStart,
+          period_end_date: pcvEnd,
+          remarks: pcvRemarks.trim() || undefined,
+          save_as_draft: false,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setPcvModalOpen(false);
+      setPcvRemarks('');
+      props.notify('success', tx('تم إقفال الفترة وترحيل الأرباح لحساب 3030.', 'Period closing voucher submitted to 3030.'));
+      await Promise.all([loadOverview(), loadPhase13Operations(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setPcvBusy(false);
+    }
+  };
+
+  const handleReopenPeriod = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!reopenPin.trim() || !reopenReason.trim()) return;
+    setReopenBusy(true);
+    try {
+      await callKernelAction({
+        action: 'accounting.period.reopen',
+        payload: {
+          ...(reopenPeriodId
+            ? { period_id: reopenPeriodId }
+            : { branch_id: activeBranchId, year: reopenYear, month: reopenMonth }),
+          owner_pin: reopenPin.trim(),
+          reason: reopenReason.trim(),
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setReopenModalOpen(false);
+      setReopenPin('');
+      setReopenReason('');
+      setReopenPeriodId('');
+      props.notify('success', tx('تم إعادة فتح الفترة المحاسبية وعكس قيد الإقفال.', 'Accounting period reopened safely.'));
+      await Promise.all([loadOverview(), loadPhase13Operations(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setReopenBusy(false);
     }
   };
 
@@ -480,16 +1062,73 @@ export function AccountingPage(props: {
     });
   }, [overview?.balances.accounts, nonZeroOnly, search]);
 
+  const activePnl = filteredPnl ?? overview?.pnl;
   const operatingExpensesOnly = Math.max(
     0,
-    (overview?.pnl.total_expense_piasters ?? 0) - (overview?.pnl.cogs_piasters ?? 0),
+    (activePnl?.total_expense_piasters ?? 0) - (activePnl?.cogs_piasters ?? 0),
   );
 
+  const reversedExpenseIdSet = useMemo(() => {
+    const ids = new Set<string>(cancelledExpenseIds);
+    for (const je of overview?.journal_entries ?? []) {
+      if (je.reference_type === 'expense_reversal' && je.reference_id) {
+        ids.add(je.reference_id);
+      }
+    }
+    return ids;
+  }, [overview?.journal_entries, cancelledExpenseIds]);
+
+  const flattenedCoaRows = useMemo(() => {
+    const out: Array<{ node: AccountTreeNode; depth: number }> = [];
+    const q = search.trim().toLowerCase();
+    const walk = (nodes: readonly AccountTreeNode[], depth: number): void => {
+      for (const node of nodes) {
+        const matchesSearch =
+          !q || node.name.toLowerCase().includes(q) || node.code.toLowerCase().includes(q);
+        const matchesNonZero =
+          !nonZeroOnly || node.debit_piasters !== 0 || node.credit_piasters !== 0;
+        if ((matchesSearch && matchesNonZero) || (q && node.children.length > 0)) {
+          out.push({ node, depth });
+        }
+        if (node.children.length > 0) {
+          walk(node.children, depth + 1);
+        }
+      }
+    };
+    walk(coaTreeRoots, 0);
+    return out;
+  }, [coaTreeRoots, search, nonZeroOnly]);
+
+  const partyNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of props.bootstrap.suppliers) {
+      map.set(`supplier:${s.id}`, s.name);
+    }
+    for (const c of peCustomers) {
+      map.set(`customer:${c.id}`, c.name);
+    }
+    return map;
+  }, [props.bootstrap.suppliers, peCustomers]);
+
   type ExpenseRow = AccountingOverviewData['expenses'][number];
+  const resolveExpenseDocstatus = (exp: ExpenseRow): 0 | 1 | 2 => {
+    if (
+      exp.docstatus === 2 ||
+      Boolean(exp.reversal_journal_entry_id) ||
+      reversedExpenseIdSet.has(exp.id)
+    ) {
+      return 2;
+    }
+    if (exp.docstatus === 0 || !exp.journal_entry_id) {
+      return 0;
+    }
+    return 1;
+  };
+
   const expenseColumns: DataTableColumn<ExpenseRow>[] = [
     {
       key: 'created_at',
-      header: 'التاريخ',
+      header: tx('التاريخ', 'Date'),
       sortable: true,
       sortValue: (e) => e.created_at,
       render: (exp) => (
@@ -498,14 +1137,14 @@ export function AccountingPage(props: {
     },
     {
       key: 'category_name',
-      header: 'الفئة',
+      header: tx('الفئة', 'Category'),
       sortable: true,
       sortValue: (e) => e.category_name,
       render: (exp) => <span className="font-bold text-[var(--ink-primary)]">{exp.category_name}</span>,
     },
     {
       key: 'amount_piasters',
-      header: 'المبلغ',
+      header: tx('المبلغ', 'Amount'),
       numeric: true,
       sortable: true,
       sortValue: (e) => e.amount_piasters,
@@ -517,7 +1156,7 @@ export function AccountingPage(props: {
     },
     {
       key: 'paid_from',
-      header: 'سُدّد من',
+      header: tx('سُدّد من', 'Paid From'),
       render: (exp) => (
         <span className="text-[var(--ink-secondary)]">
           {ACCOUNT_ROLE_AR[exp.paid_from_account_role] ?? exp.paid_from_account_role}
@@ -526,15 +1165,75 @@ export function AccountingPage(props: {
     },
     {
       key: 'notes',
-      header: 'الملاحظات',
+      header: tx('الملاحظات', 'Notes'),
       render: (exp) => <span className="text-[var(--ink-secondary)]">{exp.notes ?? '—'}</span>,
     },
     {
-      key: 'created_by',
-      header: 'بواسطة',
-      render: (exp) => (
-        <span className="text-[var(--ink-secondary)]">{exp.created_by_name ?? '—'}</span>
-      ),
+      key: 'status',
+      header: tx('الحالة', 'Status'),
+      render: (exp) => {
+        const ds = resolveExpenseDocstatus(exp);
+        const label = DOCSTATUS_LABELS[ds];
+        return (
+          <Badge tone={ds === 1 ? 'success' : ds === 2 ? 'danger' : 'warning'}>
+            {tx(label.ar, label.en)}
+          </Badge>
+        );
+      },
+    },
+    {
+      key: 'actions',
+      header: t('actions'),
+      render: (exp) => {
+        const ds = resolveExpenseDocstatus(exp);
+        const busy = expLifecycleBusyId === exp.id;
+        return (
+          <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+            {ds === 0 ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={busy}
+                loading={busy}
+                onClick={() => void handleSubmitDraftExpense(exp.id)}
+              >
+                {tx('اعتماد', 'Submit')}
+              </Button>
+            ) : null}
+            {ds === 1 ? (
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setCancelReasonInput('');
+                  setCancelReasonTarget({
+                    kind: 'expense',
+                    id: exp.id,
+                    label: `${exp.category_name} (${formatEgp(exp.amount_piasters)})`,
+                  });
+                }}
+              >
+                {tx('إلغاء', 'Cancel')}
+              </Button>
+            ) : null}
+            {ds === 2 ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                loading={busy}
+                onClick={() => void handleAmendExpense(exp.id)}
+              >
+                {tx('تعديل', 'Amend')}
+              </Button>
+            ) : null}
+          </div>
+        );
+      },
     },
   ];
 
@@ -722,30 +1421,68 @@ export function AccountingPage(props: {
 
       {tab === 'pnl' ? (
         <div className="space-y-6">
+          {leafCostCenters.length > 0 ? (
+            <Card className="flex flex-wrap items-center justify-between gap-3 p-3.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-[var(--ink-secondary)]">
+                  {tx('مركز التكلفة:', 'Cost Center:')}
+                </span>
+                <select
+                  aria-label={tx('فلتر مركز التكلفة', 'Cost Center Filter')}
+                  value={selectedCostCenterId}
+                  onChange={(e) => setSelectedCostCenterId(e.target.value)}
+                  className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-semibold text-[var(--ink-primary)]"
+                >
+                  <option value="">{tx('كل مراكز التكلفة', 'All Cost Centers')}</option>
+                  {leafCostCenters.map((cc) => (
+                    <option key={cc.id} value={cc.id}>
+                      {cc.code} — {cc.name}
+                    </option>
+                  ))}
+                </select>
+                {pnlFilterLoading ? (
+                  <Badge tone="info">{tx('جاري التحديث...', 'Loading...')}</Badge>
+                ) : selectedCostCenterId ? (
+                  <Badge tone="info">{tx('مفلتر بمركز تكلفة', 'Cost Center Filtered')}</Badge>
+                ) : null}
+              </div>
+              {selectedCostCenterId ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setSelectedCostCenterId('')}
+                >
+                  {tx('عرض الكل', 'Show All')}
+                </Button>
+              ) : null}
+            </Card>
+          ) : null}
+
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatCard
-              label="صافي الإيرادات"
-              value={formatEgp(overview?.pnl.total_revenue_piasters ?? 0)}
+              label={tx('صافي الإيرادات', 'Net Revenue')}
+              value={formatEgp(activePnl?.total_revenue_piasters ?? 0)}
               icon={<TrendingUp className="h-5 w-5" />}
               tone="info"
             />
             <StatCard
-              label="تكلفة البضاعة المباعة (COGS)"
-              value={formatEgp(overview?.pnl.cogs_piasters ?? 0)}
+              label={tx('تكلفة البضاعة المباعة (COGS)', 'Cost of Goods Sold')}
+              value={formatEgp(activePnl?.cogs_piasters ?? 0)}
               icon={<Scale className="h-5 w-5" />}
               tone="neutral"
             />
             <StatCard
-              label="المصروفات التشغيلية والخصومات"
+              label={tx('المصروفات التشغيلية والخصومات', 'Operating Expenses')}
               value={formatEgp(operatingExpensesOnly)}
               icon={<Receipt className="h-5 w-5" />}
               tone="warning"
             />
             <StatCard
-              label="صافي الربح"
-              value={formatEgp(overview?.pnl.net_profit_piasters ?? 0)}
+              label={tx('صافي الربح', 'Net Profit')}
+              value={formatEgp(activePnl?.net_profit_piasters ?? 0)}
               icon={<BookOpen className="h-5 w-5" />}
-              tone={(overview?.pnl.net_profit_piasters ?? 0) >= 0 ? 'success' : 'danger'}
+              tone={(activePnl?.net_profit_piasters ?? 0) >= 0 ? 'success' : 'danger'}
             />
           </div>
 
@@ -806,19 +1543,19 @@ export function AccountingPage(props: {
               <HorizontalBarChart
                 items={[
                   {
-                    label: 'صافي الإيرادات',
-                    value: Math.max(0, overview?.pnl.total_revenue_piasters ?? 0),
-                    formattedValue: formatEgp(overview?.pnl.total_revenue_piasters ?? 0),
+                    label: tx('صافي الإيرادات', 'Net Revenue'),
+                    value: Math.max(0, activePnl?.total_revenue_piasters ?? 0),
+                    formattedValue: formatEgp(activePnl?.total_revenue_piasters ?? 0),
                     colorClass: 'bg-[var(--ink-primary)]',
                   },
                   {
-                    label: 'تكلفة البضاعة المباعة',
-                    value: Math.max(0, overview?.pnl.cogs_piasters ?? 0),
-                    formattedValue: formatEgp(overview?.pnl.cogs_piasters ?? 0),
+                    label: tx('تكلفة البضاعة المباعة', 'COGS'),
+                    value: Math.max(0, activePnl?.cogs_piasters ?? 0),
+                    formattedValue: formatEgp(activePnl?.cogs_piasters ?? 0),
                     colorClass: 'bg-[var(--tone-warning-ink)]',
                   },
                   {
-                    label: 'المصروفات التشغيلية',
+                    label: tx('المصروفات التشغيلية', 'Operating Expenses'),
                     value: operatingExpensesOnly,
                     formattedValue: formatEgp(operatingExpensesOnly),
                     colorClass: 'bg-[var(--tone-danger-ink)]',
@@ -871,10 +1608,46 @@ export function AccountingPage(props: {
 
       {tab === 'trial' ? (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant={trialView === 'table' ? 'primary' : 'secondary'}
+                size="sm"
+                onClick={() => setTrialView('table')}
+              >
+                {tx('ميزان المراجعة', 'Trial Balance')}
+              </Button>
+              <Button
+                type="button"
+                variant={trialView === 'tree' ? 'primary' : 'secondary'}
+                size="sm"
+                onClick={() => setTrialView('tree')}
+                icon={<FolderTree className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                {tx('شجرة الحسابات', 'COA Tree')}
+              </Button>
+            </div>
+            {canPostJournals ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setNewAccParentId(groupAccounts[0]?.id ?? 'acc_grp_6000');
+                  setNewAccModalOpen(true);
+                }}
+                icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                {tx('حساب جديد', 'New Account')}
+              </Button>
+            ) : null}
+          </div>
+
           <FilterBar
             search={search}
             onSearchChange={setSearch}
-            searchPlaceholder="بحث بكود الحساب أو اسمه..."
+            searchPlaceholder={tx('بحث بكود الحساب أو اسمه...', 'Search by account code or name...')}
             activeChip={nonZeroOnly ? 'active' : 'all'}
             onChipChange={(chip) => setNonZeroOnly(chip === 'active')}
             hasActiveFilters={nonZeroOnly}
@@ -883,25 +1656,112 @@ export function AccountingPage(props: {
               setNonZeroOnly(false);
             }}
             chips={[
-              { id: 'all', label: 'كل الحسابات (35)', count: overview?.balances.accounts.length ?? 0 },
-              { id: 'active', label: 'ذات الحركات فقط' },
+              {
+                id: 'all',
+                label: tx('كل الحسابات', 'All Accounts'),
+                count: overview?.balances.accounts.length ?? 0,
+              },
+              { id: 'active', label: tx('ذات الحركات', 'With Activity') },
             ]}
             extra={
               overview ? (
                 <div className="text-xs text-[var(--ink-secondary)] tabular-nums">
-                  مدين: <strong>{formatEgp(overview.balances.total_debits_piasters)}</strong> | دائن:{' '}
+                  {tx('مدين:', 'Debit:')}{' '}
+                  <strong>{formatEgp(overview.balances.total_debits_piasters)}</strong> |{' '}
+                  {tx('دائن:', 'Credit:')}{' '}
                   <strong>{formatEgp(overview.balances.total_credits_piasters)}</strong>
                 </div>
               ) : null
             }
           />
 
-          <DataTable
-            columns={trialColumns}
-            rows={displayedAccounts}
-            getRowKey={(a) => a.account_id}
-            caption="ميزان المراجعة"
-          />
+          {trialView === 'table' ? (
+            <DataTable
+              columns={trialColumns}
+              rows={displayedAccounts}
+              getRowKey={(a) => a.account_id}
+              caption={tx('ميزان المراجعة', 'Trial Balance')}
+            />
+          ) : (
+            <Card className="overflow-hidden">
+              <div className="flex items-center justify-between border-b border-[var(--outline-subtle)] px-4 py-3 text-xs">
+                <span className="font-bold text-[var(--ink-primary)]">
+                  {tx('الهيكل الشجري لدليل الحسابات', 'Hierarchical Chart of Accounts')}
+                </span>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void loadCoaTree()}
+                  icon={<RefreshCw className={`h-3.5 w-3.5 ${coaTreeLoading ? 'animate-spin' : ''}`} />}
+                >
+                  {t('refresh')}
+                </Button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-right text-xs">
+                  <thead className="border-b border-[var(--outline-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
+                    <tr>
+                      <th className="px-4 py-2.5 font-semibold">{tx('الحساب', 'Account')}</th>
+                      <th className="px-4 py-2.5 font-semibold">{tx('النوع', 'Type')}</th>
+                      <th className="px-4 py-2.5 font-semibold">{tx('مدين', 'Debit')}</th>
+                      <th className="px-4 py-2.5 font-semibold">{tx('دائن', 'Credit')}</th>
+                      <th className="px-4 py-2.5 font-semibold">{tx('الصافي', 'Net')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--outline-subtle)] tabular-nums">
+                    {flattenedCoaRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-6 text-center text-[var(--ink-muted)]">
+                          {coaTreeLoading
+                            ? tx('جاري تحميل الشجرة...', 'Loading tree...')
+                            : tx('لا توجد حسابات مطابقة', 'No matching accounts')}
+                        </td>
+                      </tr>
+                    ) : (
+                      flattenedCoaRows.map(({ node, depth }) => (
+                        <tr
+                          key={node.id}
+                          className={
+                            node.is_group === 1
+                              ? 'bg-[var(--surface-subtle)] font-bold'
+                              : 'hover:bg-[var(--surface-hover)]'
+                          }
+                        >
+                          <td className="px-4 py-2.5">
+                            <div
+                              className="flex items-center gap-2"
+                              style={{ paddingInlineStart: `${depth * 18}px` }}
+                            >
+                              <span className="font-mono text-[var(--ink-secondary)]">
+                                {node.code}
+                              </span>
+                              <span className="text-[var(--ink-primary)]">{node.name}</span>
+                              {node.is_group === 1 ? (
+                                <Badge tone="info">{tx('مجموعة', 'Group')}</Badge>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 text-[var(--ink-secondary)]">
+                            {ACCOUNT_TYPE_AR[node.account_type] ?? node.account_type}
+                          </td>
+                          <td className="px-4 py-2.5 text-[var(--ink-secondary)]">
+                            {formatEgp(node.debit_piasters)}
+                          </td>
+                          <td className="px-4 py-2.5 text-[var(--ink-secondary)]">
+                            {formatEgp(node.credit_piasters)}
+                          </td>
+                          <td className="px-4 py-2.5 font-extrabold text-[var(--ink-primary)]">
+                            {formatEgp(node.net_balance_piasters)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          )}
         </div>
       ) : null}
 
@@ -1059,7 +1919,7 @@ export function AccountingPage(props: {
                         }
                         className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 font-semibold sm:col-span-5"
                       >
-                        {props.bootstrap.accounts.map((a) => (
+                        {leafAccounts.map((a) => (
                           <option key={a.id} value={a.id}>
                             {a.code} — {a.name}
                           </option>
@@ -1306,7 +2166,7 @@ export function AccountingPage(props: {
                   onChange={(e) => setOpenBalAccountId(e.target.value)}
                   className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-semibold"
                 >
-                  {props.bootstrap.accounts.map((a) => (
+                  {leafAccounts.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.code} — {a.name}
                     </option>
@@ -1322,7 +2182,7 @@ export function AccountingPage(props: {
                   onChange={(e) => setOpenBalContraId(e.target.value)}
                   className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-semibold"
                 >
-                  {props.bootstrap.accounts.map((a) => (
+                  {leafAccounts.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.code} — {a.name}
                     </option>
@@ -1403,6 +2263,341 @@ export function AccountingPage(props: {
               </div>
             </form>
           </Card>
+
+          {/* Phase 13: Cost Centers Strip */}
+          <Card className="p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                  {tx('مراكز التكلفة للفرع', 'Branch Cost Centers')}
+                </h3>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  {tx(
+                    'تصنيف الإيرادات والمصروفات حسب مركز التكلفة وتقارير الأرباح',
+                    'Track revenue and expenses by cost center in P&L reports',
+                  )}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => setCcModalOpen(true)}
+                icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                {tx('مركز تكلفة', 'Cost Center')}
+              </Button>
+            </div>
+            <div className="flex flex-wrap gap-2 text-xs">
+              {leafCostCenters.length === 0 ? (
+                <span className="text-[var(--ink-muted)]">
+                  {tx('يتم استخدام مركز التكلفة الافتراضي للفرع تلقائياً.', 'Default branch cost center is used automatically.')}
+                </span>
+              ) : (
+                leafCostCenters.map((cc) => (
+                  <Badge key={cc.id} tone={cc.is_default === 1 ? 'info' : 'neutral'}>
+                    {cc.code} — {cc.name}
+                    {cc.is_default === 1 ? ` (${tx('افتراضي', 'Default')})` : ''}
+                  </Badge>
+                ))
+              )}
+            </div>
+          </Card>
+
+          {/* Phase 13: AR/AP Payment Entries + Fiscal Years & Period Closing */}
+          <div className="grid gap-6 xl:grid-cols-2">
+            {/* AR/AP Payment Entries */}
+            <Card className="p-5">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                    {tx('سندات الدفع والتحصيل', 'AR/AP Payment Entries')}
+                  </h3>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    {tx(
+                      'تحصيل العملاء وسداد الموردين وتوزيع الدفعات على الفواتير',
+                      'Customer receipts and supplier payments with invoice allocations',
+                    )}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void loadPhase13Operations()}
+                    icon={<RefreshCw className={`h-3.5 w-3.5 ${peLoading ? 'animate-spin' : ''}`} />}
+                  >
+                    {t('refresh')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      setPeType('pay');
+                      setPePartyId(props.bootstrap.suppliers[0]?.id ?? '');
+                      setPeAmountEgp('');
+                      setPeNotes('');
+                      setPeAllocMap({});
+                      setPeModalOpen(true);
+                    }}
+                    icon={<Wallet className="h-3.5 w-3.5" aria-hidden="true" />}
+                  >
+                    {tx('سند دفع', 'Payment Entry')}
+                  </Button>
+                </div>
+              </div>
+
+              {paymentEntries.length === 0 ? (
+                <div className="rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
+                  {tx('لا توجد سندات دفع أو تحصيل مسجلة بعد.', 'No payment entries recorded yet.')}
+                </div>
+              ) : (
+                <div className="space-y-2.5 text-xs">
+                  {paymentEntries.map((pe) => {
+                    const dsLabel = DOCSTATUS_LABELS[pe.docstatus];
+                    const partyLabel =
+                      partyNameMap.get(`${pe.party_type}:${pe.party_id}`) ?? pe.party_id;
+                    return (
+                      <div
+                        key={pe.payment_entry_id}
+                        className="rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] p-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-bold text-[var(--ink-primary)]">
+                              {pe.voucher_number}
+                            </span>
+                            <Badge tone={pe.payment_type === 'receive' ? 'success' : 'info'}>
+                              {pe.payment_type === 'receive'
+                                ? tx('تحصيل عميل', 'Receive')
+                                : tx('سداد مورد', 'Pay')}
+                            </Badge>
+                            <Badge
+                              tone={
+                                pe.docstatus === 1
+                                  ? 'success'
+                                  : pe.docstatus === 2
+                                    ? 'danger'
+                                    : 'warning'
+                              }
+                            >
+                              {tx(dsLabel.ar, dsLabel.en)}
+                            </Badge>
+                          </div>
+                          <span className="font-extrabold text-[var(--ink-primary)] tabular-nums">
+                            {formatEgp(pe.paid_amount_piasters)}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-secondary)]">
+                          <span>
+                            {partyLabel} · {pe.posting_date} ·{' '}
+                            {tx('مخصص:', 'Allocated:')} {formatEgp(pe.allocated_amount_piasters)}
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {pe.docstatus === 0 ? (
+                              <Button
+                                type="button"
+                                variant="primary"
+                                size="sm"
+                                disabled={peBusy}
+                                onClick={() => void handleSubmitPaymentEntry(pe.payment_entry_id)}
+                              >
+                                {tx('اعتماد', 'Submit')}
+                              </Button>
+                            ) : null}
+                            {pe.docstatus === 1 ? (
+                              <Button
+                                type="button"
+                                variant="danger"
+                                size="sm"
+                                disabled={peBusy}
+                                onClick={() => {
+                                  setCancelReasonInput('');
+                                  setCancelReasonTarget({
+                                    kind: 'payment',
+                                    id: pe.payment_entry_id,
+                                    label: pe.voucher_number,
+                                  });
+                                }}
+                              >
+                                {tx('إلغاء', 'Cancel')}
+                              </Button>
+                            ) : null}
+                            {pe.docstatus === 2 ? (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                disabled={peBusy}
+                                onClick={() => void handleAmendPaymentEntry(pe.payment_entry_id)}
+                              >
+                                {tx('تعديل', 'Amend')}
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </Card>
+
+            {/* Fiscal Years, Period Closing Voucher & Safe Reopen */}
+            <Card className="p-5">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                    {tx('السنوات المالية وإقفال الفترات', 'Fiscal Years & Period Closing')}
+                  </h3>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    {tx(
+                      'إقفال الأرباح لحساب 3030 وإعادة الفتح الآمن برقم PIN المالك',
+                      'Close P&L to 3030 Retained Earnings or safely reopen with Owner PIN',
+                    )}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setFyModalOpen(true)}
+                    icon={<Calendar className="h-3.5 w-3.5" aria-hidden="true" />}
+                  >
+                    {tx('سنة مالية', 'Fiscal Year')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      if (!pcvFiscalYearId && fiscalYears[0]) {
+                        setPcvFiscalYearId(fiscalYears[0].id);
+                      }
+                      setPcvModalOpen(true);
+                    }}
+                    icon={<Lock className="h-3.5 w-3.5" aria-hidden="true" />}
+                  >
+                    {tx('إقفال فترة', 'Close Period')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setReopenPeriodId('');
+                      setReopenPin('');
+                      setReopenReason('');
+                      setReopenModalOpen(true);
+                    }}
+                    icon={<Unlock className="h-3.5 w-3.5" aria-hidden="true" />}
+                  >
+                    {tx('إعادة فتح', 'Reopen')}
+                  </Button>
+                </div>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div>
+                  <div className="mb-1.5 font-bold text-[var(--ink-secondary)]">
+                    {tx('السنوات المالية', 'Fiscal Years')}
+                  </div>
+                  {fiscalYears.length === 0 ? (
+                    <span className="text-[var(--ink-muted)]">
+                      {tx('تُنشأ السنة الميلادية تلقائياً عند أول قيد.', 'Calendar fiscal year is auto-created on first entry.')}
+                    </span>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {fiscalYears.map((fy) => (
+                        <div
+                          key={fy.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-3 py-2"
+                        >
+                          <span className="font-bold text-[var(--ink-primary)]">{fy.name}</span>
+                          <span className="text-[var(--ink-secondary)] tabular-nums">
+                            {fy.year_start_date} → {fy.year_end_date}
+                          </span>
+                          <Badge tone={fy.status === 'open' ? 'success' : 'neutral'}>
+                            {fy.status === 'open' ? tx('مفتوحة', 'Open') : tx('مقفولة', 'Closed')}
+                          </Badge>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {(overview?.periods ?? []).filter((p) => p.status === 'closed').length > 0 ? (
+                  <div>
+                    <div className="mb-1.5 font-bold text-[var(--ink-secondary)]">
+                      {tx('الفترات المقفولة', 'Closed Periods')}
+                    </div>
+                    <div className="space-y-1.5">
+                      {(overview?.periods ?? [])
+                        .filter((p) => p.status === 'closed')
+                        .map((p) => (
+                          <div
+                            key={p.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] px-3 py-2"
+                          >
+                            <span className="font-bold text-[var(--ink-primary)] tabular-nums">
+                              {p.year}-{String(p.month).padStart(2, '0')}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => {
+                                setReopenPeriodId(p.id);
+                                setReopenYear(p.year);
+                                setReopenMonth(p.month);
+                                setReopenPin('');
+                                setReopenReason('');
+                                setReopenModalOpen(true);
+                              }}
+                              icon={<Unlock className="h-3 w-3" aria-hidden="true" />}
+                            >
+                              {tx('إعادة فتح', 'Reopen')}
+                            </Button>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                ) : null}
+
+                {pcvList.length > 0 ? (
+                  <div>
+                    <div className="mb-1.5 font-bold text-[var(--ink-secondary)]">
+                      {tx('قسائم إقفال الفترات (3030)', 'Period Closing Vouchers (3030)')}
+                    </div>
+                    <div className="space-y-1.5">
+                      {pcvList.slice(0, 5).map((pcv) => {
+                        const dsLabel = DOCSTATUS_LABELS[pcv.docstatus];
+                        return (
+                          <div
+                            key={pcv.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] px-3 py-2 tabular-nums"
+                          >
+                            <span className="font-mono font-bold text-[var(--ink-primary)]">
+                              {pcv.voucher_number}
+                            </span>
+                            <span className="text-[var(--ink-secondary)]">
+                              {pcv.period_start_date} → {pcv.period_end_date}
+                            </span>
+                            <Badge tone={pcv.docstatus === 1 ? 'success' : pcv.docstatus === 2 ? 'danger' : 'warning'}>
+                              {tx(dsLabel.ar, dsLabel.en)} · {formatEgp(pcv.net_income_piasters)}
+                            </Badge>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            </Card>
+          </div>
         </div>
       ) : null}
 
@@ -1553,6 +2748,15 @@ export function AccountingPage(props: {
               {tx('معاينة القيد', 'Preview Ledger')}
             </Button>
             <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={expBusy || !props.bootstrap.open_shift || parseEgpToPiasters(expAmountEgp) <= 0}
+              onClick={() => void submitExpense(undefined, true)}
+            >
+              {tx('حفظ كمسودة', 'Save Draft')}
+            </Button>
+            <Button
               type="submit"
               variant="primary"
               size="sm"
@@ -1633,6 +2837,613 @@ export function AccountingPage(props: {
         preview={previewResult}
         onClose={() => setPreviewOpen(false)}
       />
+
+      {/* Phase 13: New Account Modal */}
+      <Modal
+        open={newAccModalOpen}
+        title={tx('حساب جديد بالشجرة', 'New Account')}
+        onClose={() => setNewAccModalOpen(false)}
+      >
+        <form
+          onSubmit={(e) => {
+            void handleCreateAccount(e);
+          }}
+          className="space-y-3 text-xs"
+        >
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('الحساب الأب (مجموعة)', 'Parent Group Account')}
+            </label>
+            <select
+              value={newAccParentId}
+              onChange={(e) => setNewAccParentId(e.target.value)}
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
+              required
+            >
+              {groupAccounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.code} — {a.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('كود الحساب', 'Account Code')}
+              </label>
+              <input
+                type="text"
+                value={newAccCode}
+                onChange={(e) => setNewAccCode(e.target.value)}
+                placeholder="6090"
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-mono text-[var(--ink-primary)]"
+                required
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('اسم الحساب', 'Account Name')}
+              </label>
+              <input
+                type="text"
+                value={newAccName}
+                onChange={(e) => setNewAccName(e.target.value)}
+                placeholder={tx('مصروفات صيانة', 'Maintenance Expense')}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
+                required
+              />
+            </div>
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 font-semibold text-[var(--ink-primary)]">
+            <input
+              type="checkbox"
+              checked={newAccIsGroup}
+              onChange={(e) => setNewAccIsGroup(e.target.checked)}
+            />
+            <span>{tx('حساب مجموعة رئيسي (لا يقبل الترحيل المباشر)', 'Group account (summary only)')}</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setNewAccModalOpen(false)}>
+              {tx('إلغاء', 'Cancel')}
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={newAccBusy} loading={newAccBusy}>
+              {tx('حفظ الحساب', 'Save Account')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Phase 13: New Cost Center Modal */}
+      <Modal
+        open={ccModalOpen}
+        title={tx('إنشاء مركز تكلفة', 'New Cost Center')}
+        onClose={() => setCcModalOpen(false)}
+      >
+        <form
+          onSubmit={(e) => {
+            void handleCreateCostCenter(e);
+          }}
+          className="space-y-3 text-xs"
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('الكود', 'Code')}
+              </label>
+              <input
+                type="text"
+                value={ccCode}
+                onChange={(e) => setCcCode(e.target.value)}
+                placeholder="CC-DELIVERY"
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-mono text-[var(--ink-primary)]"
+                required
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('الاسم', 'Name')}
+              </label>
+              <input
+                type="text"
+                value={ccName}
+                onChange={(e) => setCcName(e.target.value)}
+                placeholder={tx('قسم التوصيل', 'Delivery Unit')}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
+                required
+              />
+            </div>
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 font-semibold text-[var(--ink-primary)]">
+            <input
+              type="checkbox"
+              checked={ccIsDefault}
+              onChange={(e) => setCcIsDefault(e.target.checked)}
+            />
+            <span>{tx('تعيين كمركز افتراضي للفرع', 'Set as branch default')}</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setCcModalOpen(false)}>
+              {tx('إلغاء', 'Cancel')}
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={ccBusy} loading={ccBusy}>
+              {tx('حفظ المركز', 'Save Center')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Phase 13: Cancel Reason Modal (Expenses & Payment Entries) */}
+      <Modal
+        open={cancelReasonTarget !== null}
+        title={tx('تأكيد إلغاء المستند', 'Cancel Document')}
+        onClose={() => setCancelReasonTarget(null)}
+      >
+        <form
+          onSubmit={(e) => {
+            void handleConfirmCancelDocument(e);
+          }}
+          className="space-y-3 text-xs"
+        >
+          <p className="text-[var(--ink-secondary)]">
+            {tx(
+              `سيتم عكس القيد المحاسبي بالكامل للمستند: ${cancelReasonTarget?.label ?? ''}`,
+              `An immutable reversal entry will be posted for: ${cancelReasonTarget?.label ?? ''}`,
+            )}
+          </p>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('سبب الإلغاء', 'Cancel Reason')}
+            </label>
+            <input
+              type="text"
+              value={cancelReasonInput}
+              onChange={(e) => setCancelReasonInput(e.target.value)}
+              placeholder={tx('مثال: خطأ في المبلغ أو تكرار التسجيل', 'Reason for cancellation')}
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setCancelReasonTarget(null)}>
+              {tx('رجوع', 'Back')}
+            </Button>
+            <Button
+              type="submit"
+              variant="danger"
+              size="sm"
+              disabled={cancelReasonBusy || !cancelReasonInput.trim()}
+              loading={cancelReasonBusy}
+            >
+              {tx('إلغاء', 'Cancel')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Phase 13: AR/AP Payment Entry Modal */}
+      <Modal
+        open={peModalOpen}
+        title={tx('سند دفع / تحصيل جديد', 'New Payment Entry')}
+        onClose={() => setPeModalOpen(false)}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleCreatePaymentEntry(false);
+          }}
+          className="space-y-3 text-xs"
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('نوع السند', 'Payment Type')}
+              </label>
+              <select
+                value={peType}
+                onChange={(e) => {
+                  const next = e.target.value === 'receive' ? 'receive' : 'pay';
+                  setPeType(next);
+                  setPePartyId(
+                    next === 'pay'
+                      ? (props.bootstrap.suppliers[0]?.id ?? '')
+                      : (peCustomers[0]?.id ?? ''),
+                  );
+                }}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
+              >
+                <option value="pay">{tx('سداد لمورد (دفع)', 'Pay Supplier')}</option>
+                <option value="receive">{tx('تحصيل من عميل (قبض)', 'Receive from Customer')}</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {peType === 'pay' ? tx('المورد', 'Supplier') : tx('العميل', 'Customer')}
+              </label>
+              <select
+                value={pePartyId}
+                onChange={(e) => setPePartyId(e.target.value)}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
+                required
+              >
+                {peType === 'pay'
+                  ? props.bootstrap.suppliers.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))
+                  : peCustomers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('المبلغ (ج.م)', 'Amount (EGP)')}
+              </label>
+              <input
+                type="number"
+                min="0.01"
+                step="0.01"
+                value={peAmountEgp}
+                onChange={(e) => setPeAmountEgp(e.target.value)}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-bold tabular-nums text-[var(--ink-primary)]"
+                required
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('الحساب النقدي', 'Account')}
+              </label>
+              <select
+                value={peAccountRole}
+                onChange={(e) =>
+                  setPeAccountRole(
+                    e.target.value as
+                      | 'main_safe'
+                      | 'cash_drawer'
+                      | 'instapay'
+                      | 'mobile_wallet'
+                      | 'bank_card_pos',
+                  )
+                }
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
+              >
+                {(
+                  ['main_safe', 'cash_drawer', 'instapay', 'mobile_wallet', 'bank_card_pos'] as const
+                ).map((role) => (
+                  <option key={role} value={role}>
+                    {ACCOUNT_ROLE_AR[role]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('التاريخ', 'Date')}
+              </label>
+              <input
+                type="date"
+                value={peDate}
+                onChange={(e) => setPeDate(e.target.value)}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
+              />
+            </div>
+          </div>
+
+          {peOpenDocs.length > 0 ? (
+            <div className="space-y-1.5 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3">
+              <div className="font-bold text-[var(--ink-primary)]">
+                {tx('تخصيص اختياري على فواتير مفتوحة', 'Optional Invoice Allocations')}
+              </div>
+              {peOpenDocs.slice(0, 6).map((doc) => (
+                <div key={doc.document_id} className="flex items-center justify-between gap-2 tabular-nums">
+                  <span className="text-[var(--ink-secondary)]">
+                    {doc.document_number} ({tx('متبقي:', 'Due:')} {formatEgp(doc.remaining_piasters)})
+                  </span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0.00"
+                    value={peAllocMap[doc.document_id] ?? ''}
+                    onChange={(e) =>
+                      setPeAllocMap((prev) => ({ ...prev, [doc.document_id]: e.target.value }))
+                    }
+                    className="h-8 w-28 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 text-center font-bold text-[var(--ink-primary)]"
+                  />
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('ملاحظات', 'Notes')}
+            </label>
+            <input
+              type="text"
+              value={peNotes}
+              onChange={(e) => setPeNotes(e.target.value)}
+              placeholder={tx('بيان اختياري للسند', 'Optional payment notes')}
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
+            />
+          </div>
+
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setPeModalOpen(false)}>
+              {tx('إلغاء', 'Cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={peBusy || !pePartyId || parseEgpToPiasters(peAmountEgp) <= 0}
+              onClick={() => void handleCreatePaymentEntry(true)}
+            >
+              {tx('حفظ كمسودة', 'Save Draft')}
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={peBusy || !pePartyId || parseEgpToPiasters(peAmountEgp) <= 0}
+              loading={peBusy}
+            >
+              {tx('اعتماد', 'Submit')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Phase 13: Create Fiscal Year Modal */}
+      <Modal
+        open={fyModalOpen}
+        title={tx('سنة مالية جديدة', 'New Fiscal Year')}
+        onClose={() => setFyModalOpen(false)}
+      >
+        <form
+          onSubmit={(e) => {
+            void handleCreateFiscalYear(e);
+          }}
+          className="space-y-3 text-xs"
+        >
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('اسم السنة المالية', 'Fiscal Year Name')}
+            </label>
+            <input
+              type="text"
+              value={fyName}
+              onChange={(e) => setFyName(e.target.value)}
+              placeholder="FY 2027"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
+              required
+            />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('تاريخ البداية', 'Start Date')}
+              </label>
+              <input
+                type="date"
+                value={fyStart}
+                onChange={(e) => setFyStart(e.target.value)}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2"
+                required
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('تاريخ النهاية', 'End Date')}
+              </label>
+              <input
+                type="date"
+                value={fyEnd}
+                onChange={(e) => setFyEnd(e.target.value)}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2"
+                required
+              />
+            </div>
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 font-semibold text-[var(--ink-primary)]">
+            <input
+              type="checkbox"
+              checked={fyShort}
+              onChange={(e) => setFyShort(e.target.checked)}
+            />
+            <span>{tx('سنة مالية قصيرة / مخصصة', 'Short / Custom Fiscal Year')}</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setFyModalOpen(false)}>
+              {tx('إلغاء', 'Cancel')}
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={fyBusy} loading={fyBusy}>
+              {tx('حفظ السنة', 'Save Year')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Phase 13: Period Closing Voucher Modal (3030) */}
+      <Modal
+        open={pcvModalOpen}
+        title={tx('قسيمة إقفال فترة (3030)', 'Period Closing Voucher (3030)')}
+        onClose={() => setPcvModalOpen(false)}
+      >
+        <form
+          onSubmit={(e) => {
+            void handleSubmitPeriodClosing(e);
+          }}
+          className="space-y-3 text-xs"
+        >
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('السنة المالية', 'Fiscal Year')}
+            </label>
+            <select
+              value={pcvFiscalYearId}
+              onChange={(e) => setPcvFiscalYearId(e.target.value)}
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
+              required
+            >
+              {fiscalYears.map((fy) => (
+                <option key={fy.id} value={fy.id}>
+                  {fy.name} ({fy.year_start_date} → {fy.year_end_date})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('من تاريخ', 'From Date')}
+              </label>
+              <input
+                type="date"
+                value={pcvStart}
+                onChange={(e) => setPcvStart(e.target.value)}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2"
+                required
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('إلى تاريخ', 'To Date')}
+              </label>
+              <input
+                type="date"
+                value={pcvEnd}
+                onChange={(e) => setPcvEnd(e.target.value)}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2"
+                required
+              />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('ملاحظات الإقفال', 'Closing Remarks')}
+            </label>
+            <input
+              type="text"
+              value={pcvRemarks}
+              onChange={(e) => setPcvRemarks(e.target.value)}
+              placeholder={tx('إقفال حسابات الأرباح والخسائر إلى الأرباح المحتجزة 3030', 'Close P&L to 3030 Retained Earnings')}
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setPcvModalOpen(false)}>
+              {tx('إلغاء', 'Cancel')}
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={pcvBusy || !pcvFiscalYearId}
+              loading={pcvBusy}
+            >
+              {tx('إقفال الفترة', 'Close Period')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Phase 13: Safe Period Reopen Modal (Owner PIN + Reason) */}
+      <Modal
+        open={reopenModalOpen}
+        title={tx('إعادة فتح فترة محاسبية', 'Reopen Accounting Period')}
+        onClose={() => setReopenModalOpen(false)}
+      >
+        <form
+          onSubmit={(e) => {
+            void handleReopenPeriod(e);
+          }}
+          className="space-y-3 text-xs"
+        >
+          {!reopenPeriodId ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  {tx('السنة', 'Year')}
+                </label>
+                <input
+                  type="number"
+                  min="2020"
+                  value={reopenYear}
+                  onChange={(e) => setReopenYear(Number.parseInt(e.target.value || '2026', 10) || 2026)}
+                  className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 tabular-nums"
+                  required
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  {tx('الشهر', 'Month')}
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="12"
+                  value={reopenMonth}
+                  onChange={(e) => setReopenMonth(Number.parseInt(e.target.value || '1', 10) || 1)}
+                  className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 tabular-nums"
+                  required
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-[var(--radius-control)] bg-[var(--surface-subtle)] px-3 py-2 font-bold text-[var(--ink-primary)] tabular-nums">
+              {tx('الفترة:', 'Period:')} {reopenYear}-{String(reopenMonth).padStart(2, '0')}
+            </div>
+          )}
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('سبب إعادة الفتح (إلزامي)', 'Reopen Reason (Required)')}
+            </label>
+            <input
+              type="text"
+              value={reopenReason}
+              onChange={(e) => setReopenReason(e.target.value)}
+              placeholder={tx('مثال: تعديل فاتورة متأخرة بعد المراجعة', 'Audit adjustment reason')}
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
+              required
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('رقم PIN المالك', 'Owner PIN')}
+            </label>
+            <input
+              type="password"
+              value={reopenPin}
+              onChange={(e) => setReopenPin(e.target.value)}
+              placeholder="••••"
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2"
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setReopenModalOpen(false)}>
+              {tx('إلغاء', 'Cancel')}
+            </Button>
+            <Button
+              type="submit"
+              variant="danger"
+              size="sm"
+              disabled={reopenBusy || !reopenPin.trim() || !reopenReason.trim()}
+              loading={reopenBusy}
+            >
+              {tx('إعادة فتح', 'Reopen')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

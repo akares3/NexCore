@@ -17,11 +17,13 @@ import {
   ActivityTimeline,
   Badge,
   Button,
+  Card,
   ConnectionsBar,
   DataTable,
   Drawer,
   EmptyState,
   FilterBar,
+  Modal,
   PageHeader,
   StatCard,
   type DataTableColumn,
@@ -36,7 +38,9 @@ import {
 } from '../lib/api';
 import {
   TRANSFER_STATUS_AR,
+  formatCostMilli,
   formatDateTime,
+  formatEgp,
   formatNumber,
   translateErrorAr,
 } from '../lib/format';
@@ -48,6 +52,7 @@ import type {
   NavRoute,
   StockMatrixItem,
   StockTransferRecord,
+  WarehouseCostEntryDto,
 } from '../lib/types';
 
 export function StockPage(props: {
@@ -109,6 +114,14 @@ export function StockPage(props: {
   const [previewOpen, setPreviewOpen] = useState<boolean>(false);
   const [previewResult, setPreviewResult] = useState<LedgerPreviewResultDto | null>(null);
   const [previewBusy, setPreviewBusy] = useState<boolean>(false);
+
+  // Phase 13: Transfer Lifecycle (Submit / Cancel / Amend) + Per-Warehouse Moving-Average Costs
+  const [transferLifecycleBusyId, setTransferLifecycleBusyId] = useState<string | null>(null);
+  const [cancelTransferTarget, setCancelTransferTarget] = useState<StockTransferRecord | null>(null);
+  const [cancelTransferReason, setCancelTransferReason] = useState<string>('');
+  const [cancelTransferBusy, setCancelTransferBusy] = useState<boolean>(false);
+  const [warehouseCosts, setWarehouseCosts] = useState<WarehouseCostEntryDto[]>([]);
+  const [costWarehouseFilter, setCostWarehouseFilter] = useState<string>('all');
 
   const playScanBeep = (ok: boolean): void => {
     try {
@@ -274,6 +287,36 @@ export function StockPage(props: {
     };
   }, [receiveTransfer?.transfer_id]);
 
+  const loadWarehouseCosts = async (): Promise<void> => {
+    try {
+      const res = await callKernelAction<{ count: number; costs: WarehouseCostEntryDto[] }>({
+        action: 'inventory.warehouseCost.list',
+        payload: { branch_id: activeBranchId },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setWarehouseCosts(res.costs ?? []);
+    } catch {
+      setWarehouseCosts([]);
+    }
+  };
+
+  useEffect(() => {
+    void loadWarehouseCosts();
+  }, [activeBranchId, props.bootstrap.transfers.length]);
+
+  const canDisplayWarehouseCosts = useMemo(
+    () => warehouseCosts.some((c) => c.avg_cost_milli_piasters !== null),
+    [warehouseCosts],
+  );
+
+  const visibleWarehouseCosts = useMemo(() => {
+    if (!canDisplayWarehouseCosts) return [];
+    return warehouseCosts.filter(
+      (c) => costWarehouseFilter === 'all' || c.warehouse_id === costWarehouseFilter,
+    );
+  }, [warehouseCosts, canDisplayWarehouseCosts, costWarehouseFilter]);
+
   const handleOpenDispatch = (): void => {
     const whs = props.bootstrap.warehouses;
     setFromWhId(whs[0]?.id ?? '');
@@ -282,8 +325,7 @@ export function StockPage(props: {
     setDispatchOpen(true);
   };
 
-  const handleDispatchSubmit = async (e: FormEvent): Promise<void> => {
-    e.preventDefault();
+  const dispatchTransferAction = async (saveAsDraft: boolean): Promise<void> => {
     const validLines = dispatchLines.filter((l) => l.itemId && l.qty > 0);
     if (validLines.length === 0) return;
     setDispatchBusy(true);
@@ -295,17 +337,94 @@ export function StockPage(props: {
           to_warehouse_id: toWhId,
           items: validLines.map((l) => ({ item_id: l.itemId, quantity_base_units: l.qty })),
           notes: dispatchNotes.trim() || undefined,
+          save_as_draft: saveAsDraft,
         },
         actorId: props.user.id,
         deviceId: activeDeviceId,
       });
       setDispatchOpen(false);
-      props.notify('success', 'تم إرسال التحويل المخزني بنجاح وأصبح "بالطريق" لحين تأكيد الاستلام.');
-      await props.onRefresh();
+      props.notify(
+        'success',
+        saveAsDraft
+          ? tx('تم حفظ التحويل كمسودة قبل الشحن.', 'Stock transfer saved as draft.')
+          : tx(
+              'تم إرسال التحويل المخزني بنجاح وأصبح "بالطريق" لحين تأكيد الاستلام.',
+              'Stock transfer dispatched and now in transit.',
+            ),
+      );
+      await Promise.all([props.onRefresh(), loadWarehouseCosts()]);
     } catch (err: unknown) {
       props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
     } finally {
       setDispatchBusy(false);
+    }
+  };
+
+  const handleDispatchSubmit = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    await dispatchTransferAction(false);
+  };
+
+  const handleSubmitDraftTransfer = async (transferId: string): Promise<void> => {
+    setTransferLifecycleBusyId(transferId);
+    try {
+      await callKernelAction({
+        action: 'inventory.transfer.submit',
+        payload: { transfer_id: transferId },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      props.notify('success', tx('تم اعتماد التحويل وإرساله بالطريق.', 'Transfer submitted and dispatched.'));
+      await Promise.all([props.onRefresh(), loadWarehouseCosts()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setTransferLifecycleBusyId(null);
+    }
+  };
+
+  const handleConfirmCancelTransfer = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!cancelTransferTarget || !cancelTransferReason.trim()) return;
+    setCancelTransferBusy(true);
+    try {
+      await callKernelAction({
+        action: 'inventory.transfer.cancel',
+        payload: {
+          transfer_id: cancelTransferTarget.transfer_id,
+          cancel_reason: cancelTransferReason.trim(),
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setCancelTransferTarget(null);
+      setCancelTransferReason('');
+      setReceiveTransfer(null);
+      props.onSelectRecord?.(undefined);
+      props.notify('success', tx('تم إلغاء التحويل وعكس البضاعة للمخزن المرسل.', 'Transfer cancelled and stock restored.'));
+      await Promise.all([props.onRefresh(), loadWarehouseCosts()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setCancelTransferBusy(false);
+    }
+  };
+
+  const handleAmendTransfer = async (transferId: string): Promise<void> => {
+    setTransferLifecycleBusyId(transferId);
+    try {
+      await callKernelAction({
+        action: 'inventory.transfer.amend',
+        payload: { transfer_id: transferId },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      props.notify('success', tx('تم إنشاء مسودة معدلة للتحويل.', 'Amended transfer draft created.'));
+      await props.onRefresh();
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setTransferLifecycleBusyId(null);
     }
   };
 
@@ -515,41 +634,89 @@ export function StockPage(props: {
     },
     {
       key: 'status',
-      header: 'الحالة',
+      header: tx('الحالة', 'Status'),
       render: (trf) => (
         <Badge
           tone={
             trf.status === 'received'
               ? 'success'
-              : trf.status === 'received_with_variance'
+              : trf.status === 'received_with_variance' || trf.status === 'cancelled'
                 ? 'danger'
-                : 'warning'
+                : trf.status === 'draft'
+                  ? 'info'
+                  : 'warning'
           }
         >
-          {TRANSFER_STATUS_AR[trf.status] ?? trf.status}
+          {trf.status === 'draft'
+            ? tx('مسودة', 'Draft')
+            : trf.status === 'cancelled'
+              ? tx('ملغى', 'Cancelled')
+              : (TRANSFER_STATUS_AR[trf.status] ?? trf.status)}
         </Badge>
       ),
     },
     {
       key: 'action',
-      header: 'إجراء',
-      render: (trf) =>
-        trf.status === 'in_transit' ? (
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            onClick={(e) => {
-              e.stopPropagation();
-              openTransferDrawer(trf);
-            }}
-            icon={<CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />}
-          >
-            تأكيد الاستلام
-          </Button>
-        ) : (
-          <span className="text-[var(--ink-muted)]">عرض التفاصيل</span>
-        ),
+      header: tx('إجراء', 'Action'),
+      render: (trf) => {
+        const busy = transferLifecycleBusyId === trf.transfer_id;
+        return (
+          <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+            {trf.status === 'draft' ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={busy}
+                loading={busy}
+                onClick={() => void handleSubmitDraftTransfer(trf.transfer_id)}
+              >
+                {tx('اعتماد', 'Submit')}
+              </Button>
+            ) : null}
+            {trf.status === 'in_transit' ? (
+              <>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => openTransferDrawer(trf)}
+                  icon={<CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                >
+                  {tx('تأكيد الاستلام', 'Receive')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => {
+                    setCancelTransferReason('');
+                    setCancelTransferTarget(trf);
+                  }}
+                >
+                  {tx('إلغاء', 'Cancel')}
+                </Button>
+              </>
+            ) : null}
+            {trf.status === 'cancelled' ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                loading={busy}
+                onClick={() => void handleAmendTransfer(trf.transfer_id)}
+              >
+                {tx('تعديل', 'Amend')}
+              </Button>
+            ) : null}
+            {trf.status === 'received' || trf.status === 'received_with_variance' ? (
+              <span className="text-[var(--ink-muted)]">{tx('عرض التفاصيل', 'View')}</span>
+            ) : null}
+          </div>
+        );
+      },
     },
   ];
 
@@ -664,18 +831,88 @@ export function StockPage(props: {
       {/* Transfers Tracking Table */}
       <div className="space-y-3">
         <h3 className="text-sm font-bold text-[var(--ink-primary)]">
-          حركة التحويلات المخزنية بين الفروع والمخازن
+          {tx('حركة التحويلات المخزنية بين الفروع والمخازن', 'Warehouse Stock Transfers')}
         </h3>
         <DataTable
           columns={transferColumns}
           rows={props.bootstrap.transfers}
           getRowKey={(t) => t.transfer_id}
           onRowClick={(trf) => openTransferDrawer(trf)}
-          caption="حركة التحويلات المخزنية"
-          emptyTitle="لا توجد تحويلات مخزنية مسجلة حتى الآن"
-          emptyDescription="استخدم زر تحويل بين المخازن لتغذية فرع من المخزن المركزي."
+          caption={tx('حركة التحويلات المخزنية', 'Stock Transfers')}
+          emptyTitle={tx('لا توجد تحويلات مخزنية مسجلة حتى الآن', 'No stock transfers yet')}
+          emptyDescription={tx(
+            'استخدم زر تحويل بين المخازن لتغذية فرع من المخزن المركزي.',
+            'Use Transfer Stock to move inventory between warehouses.',
+          )}
         />
       </div>
+
+      {/* Phase 13: Per-Warehouse Moving Average Cost Valuation (Authorized Roles Only) */}
+      {canDisplayWarehouseCosts ? (
+        <Card className="overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--outline-subtle)] px-5 py-3.5">
+            <div>
+              <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                {tx('تكلفة المخازن (المتوسط المرجح)', 'Per-Warehouse Moving-Average Costs')}
+              </h3>
+              <p className="text-xs text-[var(--ink-muted)]">
+                {tx(
+                  'تقييم مستقل لمتوسط تكلفة كل صنف داخل كل مخزن',
+                  'Independent moving-average valuation per warehouse and item',
+                )}
+              </p>
+            </div>
+            <select
+              aria-label={tx('فلتر المخزن للتكلفة', 'Cost Warehouse Filter')}
+              value={costWarehouseFilter}
+              onChange={(e) => setCostWarehouseFilter(e.target.value)}
+              className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)]"
+            >
+              <option value="all">{tx('كل المخازن', 'All Warehouses')}</option>
+              {props.bootstrap.warehouses.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name} ({w.branch_name})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-right text-xs">
+              <thead className="border-b border-[var(--outline-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
+                <tr>
+                  <th className="px-4 py-2.5 font-semibold">{tx('المخزن', 'Warehouse')}</th>
+                  <th className="px-4 py-2.5 font-semibold">{tx('الصنف', 'Item')}</th>
+                  <th className="px-4 py-2.5 font-semibold">{tx('الكمية', 'Qty')}</th>
+                  <th className="px-4 py-2.5 font-semibold">{tx('متوسط الوحدة', 'Avg Cost')}</th>
+                  <th className="px-4 py-2.5 font-semibold">{tx('إجمالي القيمة', 'Valuation')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--outline-subtle)] tabular-nums">
+                {visibleWarehouseCosts.map((row) => (
+                  <tr key={`${row.warehouse_id}:${row.item_id}`} className="hover:bg-[var(--surface-hover)]">
+                    <td className="px-4 py-2.5 font-semibold text-[var(--ink-secondary)]">
+                      {row.warehouse_name}
+                    </td>
+                    <td className="px-4 py-2.5 font-bold text-[var(--ink-primary)]">
+                      {row.item_name}{' '}
+                      <span className="font-mono text-[11px] text-[var(--ink-muted)]">({row.sku})</span>
+                    </td>
+                    <td className="px-4 py-2.5 font-semibold text-[var(--ink-primary)]">
+                      {formatNumber(row.qty_base_units)}
+                    </td>
+                    <td className="px-4 py-2.5 font-bold text-[var(--tone-info-ink)]">
+                      {formatCostMilli(row.avg_cost_milli_piasters)}
+                    </td>
+                    <td className="px-4 py-2.5 font-extrabold text-[var(--ink-primary)]">
+                      {formatEgp(row.total_valuation_piasters)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      ) : null}
 
       {/* Transfer Dispatch Drawer */}
       <Drawer
@@ -844,6 +1081,15 @@ export function StockPage(props: {
               {tx('معاينة القيد', 'Preview Ledger')}
             </Button>
             <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={dispatchBusy || fromWhId === toWhId || dispatchLines.every((l) => !l.itemId)}
+              onClick={() => void dispatchTransferAction(true)}
+            >
+              {tx('حفظ كمسودة', 'Save Draft')}
+            </Button>
+            <Button
               type="submit"
               variant="primary"
               size="sm"
@@ -873,6 +1119,66 @@ export function StockPage(props: {
       >
         {receiveTransfer ? (
           <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] p-3">
+              <Badge
+                tone={
+                  receiveTransfer.status === 'received'
+                    ? 'success'
+                    : receiveTransfer.status === 'received_with_variance' ||
+                        receiveTransfer.status === 'cancelled'
+                      ? 'danger'
+                      : receiveTransfer.status === 'draft'
+                        ? 'info'
+                        : 'warning'
+                }
+              >
+                {receiveTransfer.status === 'draft'
+                  ? tx('مسودة', 'Draft')
+                  : receiveTransfer.status === 'cancelled'
+                    ? tx('ملغى', 'Cancelled')
+                    : (TRANSFER_STATUS_AR[receiveTransfer.status] ?? receiveTransfer.status)}
+              </Badge>
+              <div className="flex flex-wrap gap-1.5">
+                {receiveTransfer.status === 'draft' ? (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    disabled={transferLifecycleBusyId === receiveTransfer.transfer_id}
+                    loading={transferLifecycleBusyId === receiveTransfer.transfer_id}
+                    onClick={() => void handleSubmitDraftTransfer(receiveTransfer.transfer_id)}
+                  >
+                    {tx('اعتماد', 'Submit')}
+                  </Button>
+                ) : null}
+                {receiveTransfer.status === 'in_transit' ? (
+                  <Button
+                    type="button"
+                    variant="danger"
+                    size="sm"
+                    onClick={() => {
+                      setCancelTransferReason('');
+                      setCancelTransferTarget(receiveTransfer);
+                    }}
+                  >
+                    {tx('إلغاء', 'Cancel')}
+                  </Button>
+                ) : null}
+                {receiveTransfer.status === 'cancelled' ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={transferLifecycleBusyId === receiveTransfer.transfer_id}
+                    loading={transferLifecycleBusyId === receiveTransfer.transfer_id}
+                    onClick={() => void handleAmendTransfer(receiveTransfer.transfer_id)}
+                  >
+                    {tx('تعديل', 'Amend')}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+
             {transferContextLoading ? (
               <div className="rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-3 text-[var(--ink-muted)]">
                 جارٍ تحميل السجلات المرتبطة...
@@ -1254,6 +1560,54 @@ export function StockPage(props: {
         preview={previewResult}
         onClose={() => setPreviewOpen(false)}
       />
+
+      {/* Phase 13: Cancel In-Transit Transfer Reason Modal */}
+      <Modal
+        open={cancelTransferTarget !== null}
+        title={tx('إلغاء التحويل المخزني', 'Cancel Stock Transfer')}
+        onClose={() => setCancelTransferTarget(null)}
+      >
+        <form
+          onSubmit={(e) => {
+            void handleConfirmCancelTransfer(e);
+          }}
+          className="space-y-3 text-xs"
+        >
+          <p className="text-[var(--ink-secondary)]">
+            {tx(
+              'سيتم إعادة الكمية للمخزن المرسل وعكس قيد البضاعة بالطريق (1220).',
+              'Dispatched stock will return to source warehouse and in-transit GL (1220) will be reversed.',
+            )}
+          </p>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('سبب الإلغاء', 'Cancel Reason')}
+            </label>
+            <input
+              type="text"
+              value={cancelTransferReason}
+              onChange={(e) => setCancelTransferReason(e.target.value)}
+              placeholder={tx('مثال: إلغاء الشحنة قبل خروجها', 'Reason for cancellation')}
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setCancelTransferTarget(null)}>
+              {tx('رجوع', 'Back')}
+            </Button>
+            <Button
+              type="submit"
+              variant="danger"
+              size="sm"
+              disabled={cancelTransferBusy || !cancelTransferReason.trim()}
+              loading={cancelTransferBusy}
+            >
+              {tx('إلغاء', 'Cancel')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

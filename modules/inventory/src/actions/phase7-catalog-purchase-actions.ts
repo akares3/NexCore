@@ -1,10 +1,14 @@
 import crypto from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import { defineAction } from '@nexcore/core';
+import { ensureV26Schema, isV26SchemaApplied } from '@nexcore/database';
 import { rebuildItemCostProjection } from '../costing-engine.js';
 import { assertWarehouseBelongsToBranch } from '../stock-parity.js';
 import {
   assertInventoryPeriodOpen,
   postBalancedInventoryJournalEntry,
+  resolveDefaultInventoryCostCenterId,
+  validateInventoryCostCenterId,
   type InventoryJournalLineInput,
 } from './gl-helper.js';
 
@@ -268,6 +272,7 @@ export interface BranchSetupOutput {
   tax_policy_id: string;
   device_id: string;
   warehouse_id: string;
+  cost_center_id?: string | null;
 }
 
 const VALID_ROUNDING_STEPS = new Set([1, 5, 10, 25, 50, 100]);
@@ -420,6 +425,26 @@ export const inventoryBranchSetupAction = defineAction<BranchSetupInput, BranchS
       )
       .run(warehouseId, branchId, warehouseName, nowIso);
 
+    let costCenterId: string | null = null;
+    if (isV26SchemaApplied(ctx.db)) {
+      ctx.db
+        .prepare(
+          `INSERT OR IGNORE INTO cost_centers (
+            id, branch_id, code, name, parent_cost_center_id, is_group, is_default, is_active, created_at
+          ) VALUES ('cc_root', NULL, 'CC-ROOT', 'مراكز التكلفة الرئيسية', NULL, 1, 0, 1, ?)`,
+        )
+        .run(nowIso);
+
+      costCenterId = `cc_${branchId}`;
+      ctx.db
+        .prepare(
+          `INSERT OR IGNORE INTO cost_centers (
+            id, branch_id, code, name, parent_cost_center_id, is_group, is_default, is_active, created_at
+          ) VALUES (?, ?, ?, ?, 'cc_root', 0, 1, 1, ?)`,
+        )
+        .run(costCenterId, branchId, `CC-${branchCode}`, `مركز تكلفة ${input.name}`, nowIso);
+    }
+
     return {
       branch_id: branchId,
       code: branchCode,
@@ -427,6 +452,7 @@ export const inventoryBranchSetupAction = defineAction<BranchSetupInput, BranchS
       tax_policy_id: taxPolicyId,
       device_id: deviceId,
       warehouse_id: warehouseId,
+      cost_center_id: costCenterId,
     };
   },
 });
@@ -629,6 +655,8 @@ export interface PurchaseRecordWithGlInput {
   invoice_number: string;
   invoice_date: string;
   created_by?: string;
+  save_as_draft?: boolean;
+  cost_center_id?: string;
   lines: PurchaseWithGlLineInput[];
 }
 
@@ -639,7 +667,9 @@ export interface PurchaseRecordWithGlOutput {
   subtotal_piasters: number;
   vat_input_receivable_piasters: number;
   total_piasters: number;
-  status: 'posted';
+  status: 'draft' | 'posted';
+  docstatus?: 0 | 1;
+  cost_center_id?: string | null;
   journal_entry_id: string | null;
 }
 
@@ -682,6 +712,13 @@ export const inventoryPurchaseRecordWithGlAction = defineAction<
       };
     });
 
+    const rawSaveAsDraft = obj['save_as_draft'];
+    const saveAsDraft =
+      rawSaveAsDraft === true ||
+      rawSaveAsDraft === 1 ||
+      rawSaveAsDraft === '1' ||
+      rawSaveAsDraft === 'true';
+
     return {
       id: optionalString(obj, 'id'),
       branch_id: optionalString(obj, 'branch_id'),
@@ -690,6 +727,8 @@ export const inventoryPurchaseRecordWithGlAction = defineAction<
       invoice_number: requireString(obj, 'invoice_number', 'inventory.purchase.recordWithGl'),
       invoice_date: optionalString(obj, 'invoice_date') ?? new Date().toISOString().slice(0, 10),
       created_by: optionalString(obj, 'created_by'),
+      save_as_draft: saveAsDraft,
+      cost_center_id: optionalString(obj, 'cost_center_id'),
       lines,
     };
   },
@@ -697,6 +736,9 @@ export const inventoryPurchaseRecordWithGlAction = defineAction<
     return output.purchase_invoice_id;
   },
   buildOutboxEvent(_input, output) {
+    if (output.docstatus === 0 || output.status === 'draft') {
+      return null;
+    }
     return {
       eventType: 'inventory.purchase_recorded',
       aggregateType: 'purchase_invoices',
@@ -713,6 +755,11 @@ export const inventoryPurchaseRecordWithGlAction = defineAction<
     };
   },
   handler(ctx, input) {
+    if (input.save_as_draft || input.cost_center_id) {
+      ensureV26Schema(ctx.db);
+    }
+    const v26Applied = isV26SchemaApplied(ctx.db);
+
     const existingDup = ctx.db
       .prepare(
         'SELECT id, invoice_number, invoice_date FROM purchase_invoices WHERE supplier_id = ? AND invoice_number = ?',
@@ -736,7 +783,16 @@ export const inventoryPurchaseRecordWithGlAction = defineAction<
       throw new Error(`SUPPLIER_NOT_FOUND_OR_INACTIVE: '${input.supplier_id}'`);
     }
 
-    assertInventoryPeriodOpen(ctx.db, branchId, input.invoice_date);
+    if (!input.save_as_draft) {
+      assertInventoryPeriodOpen(ctx.db, branchId, input.invoice_date);
+    }
+
+    const resolvedCostCenterId = v26Applied
+      ? input.cost_center_id
+        ? validateInventoryCostCenterId(ctx.db, input.cost_center_id)
+        : resolveDefaultInventoryCostCenterId(ctx.db, branchId)
+      : null;
+
     const invoiceId = input.id ?? `pinv_${crypto.randomUUID()}`;
     const createdBy = ctx.actorId ?? input.created_by ?? 'user_owner_default';
     const nowIso = new Date().toISOString();
@@ -787,28 +843,116 @@ export const inventoryPurchaseRecordWithGlAction = defineAction<
 
     const totalPiasters = subtotalPiasters + vatPiasters;
 
-    ctx.db
-      .prepare(
-        `INSERT INTO purchase_invoices (
-          id, branch_id, warehouse_id, supplier_id, invoice_number, invoice_date,
-          subtotal_piasters, vat_piasters, total_piasters, paid_amount_piasters,
-          status, journal_entry_id, idempotency_key, created_by, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'posted', NULL, ?, ?, ?)`,
-      )
-      .run(
-        invoiceId,
-        branchId,
-        input.warehouse_id,
-        input.supplier_id,
-        input.invoice_number,
-        input.invoice_date,
-        subtotalPiasters,
-        vatPiasters,
-        totalPiasters,
-        `pinv_${ctx.idempotencyKey}`,
-        createdBy,
-        nowIso,
-      );
+    if (input.save_as_draft) {
+      ctx.db
+        .prepare(
+          `INSERT INTO purchase_invoices (
+            id, branch_id, warehouse_id, supplier_id, invoice_number, invoice_date,
+            subtotal_piasters, vat_piasters, total_piasters, paid_amount_piasters,
+            status, journal_entry_id, idempotency_key, created_by, created_at,
+            docstatus, cost_center_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'posted', NULL, ?, ?, ?, 0, ?)`,
+        )
+        .run(
+          invoiceId,
+          branchId,
+          input.warehouse_id,
+          input.supplier_id,
+          input.invoice_number,
+          input.invoice_date,
+          subtotalPiasters,
+          vatPiasters,
+          totalPiasters,
+          `pinv_${ctx.idempotencyKey}`,
+          createdBy,
+          nowIso,
+          resolvedCostCenterId,
+        );
+
+      for (const rl of resolvedLines) {
+        ctx.db
+          .prepare(
+            `INSERT INTO purchase_invoice_lines (
+              id, purchase_invoice_id, item_id, purchase_qty, quantity_base_units,
+              unit_cost_milli_piasters, line_net_piasters, line_vat_piasters, line_total_piasters
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            `pil_${crypto.randomUUID()}`,
+            invoiceId,
+            rl.itemId,
+            rl.purchaseQty,
+            rl.qtyBaseUnits,
+            rl.unitCostMilli,
+            rl.lineNet,
+            rl.lineVat,
+            rl.lineTotal,
+          );
+      }
+
+      return {
+        purchase_invoice_id: invoiceId,
+        supplier_id: input.supplier_id,
+        invoice_number: input.invoice_number,
+        subtotal_piasters: subtotalPiasters,
+        vat_input_receivable_piasters: vatPiasters,
+        total_piasters: totalPiasters,
+        status: 'draft',
+        docstatus: 0,
+        cost_center_id: resolvedCostCenterId,
+        journal_entry_id: null,
+      };
+    }
+
+    if (v26Applied) {
+      ctx.db
+        .prepare(
+          `INSERT INTO purchase_invoices (
+            id, branch_id, warehouse_id, supplier_id, invoice_number, invoice_date,
+            subtotal_piasters, vat_piasters, total_piasters, paid_amount_piasters,
+            status, journal_entry_id, idempotency_key, created_by, created_at,
+            docstatus, cost_center_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'posted', NULL, ?, ?, ?, 1, ?)`,
+        )
+        .run(
+          invoiceId,
+          branchId,
+          input.warehouse_id,
+          input.supplier_id,
+          input.invoice_number,
+          input.invoice_date,
+          subtotalPiasters,
+          vatPiasters,
+          totalPiasters,
+          `pinv_${ctx.idempotencyKey}`,
+          createdBy,
+          nowIso,
+          resolvedCostCenterId,
+        );
+    } else {
+      ctx.db
+        .prepare(
+          `INSERT INTO purchase_invoices (
+            id, branch_id, warehouse_id, supplier_id, invoice_number, invoice_date,
+            subtotal_piasters, vat_piasters, total_piasters, paid_amount_piasters,
+            status, journal_entry_id, idempotency_key, created_by, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'posted', NULL, ?, ?, ?)`,
+        )
+        .run(
+          invoiceId,
+          branchId,
+          input.warehouse_id,
+          input.supplier_id,
+          input.invoice_number,
+          input.invoice_date,
+          subtotalPiasters,
+          vatPiasters,
+          totalPiasters,
+          `pinv_${ctx.idempotencyKey}`,
+          createdBy,
+          nowIso,
+        );
+    }
 
     for (let i = 0; i < resolvedLines.length; i += 1) {
       const rl = resolvedLines[i];
@@ -865,6 +1009,7 @@ export const inventoryPurchaseRecordWithGlAction = defineAction<
       if (subtotalPiasters > 0) {
         glLines.push({
           system_role: 'inventory_asset',
+          cost_center_id: resolvedCostCenterId,
           debit_piasters: subtotalPiasters,
           credit_piasters: 0,
           memo: `مشتريات مخزنية فاتورة ${input.invoice_number}`,
@@ -873,6 +1018,7 @@ export const inventoryPurchaseRecordWithGlAction = defineAction<
       if (vatPiasters > 0) {
         glLines.push({
           system_role: 'vat_input_receivable',
+          cost_center_id: resolvedCostCenterId,
           debit_piasters: vatPiasters,
           credit_piasters: 0,
           memo: `ضريبة مدخلات فاتورة ${input.invoice_number}`,
@@ -882,6 +1028,7 @@ export const inventoryPurchaseRecordWithGlAction = defineAction<
         system_role: 'supplier_payable',
         subledger_entity_type: 'supplier',
         subledger_entity_id: input.supplier_id,
+        cost_center_id: resolvedCostCenterId,
         debit_piasters: 0,
         credit_piasters: totalPiasters,
         memo: `استحقاق مورد فاتورة ${input.invoice_number}`,
@@ -912,6 +1059,8 @@ export const inventoryPurchaseRecordWithGlAction = defineAction<
       vat_input_receivable_piasters: vatPiasters,
       total_piasters: totalPiasters,
       status: 'posted',
+      docstatus: 1,
+      cost_center_id: resolvedCostCenterId,
       journal_entry_id: journalEntryId,
     };
   },
@@ -944,6 +1093,24 @@ export interface PurchaseSettleWithGlOutput {
   status: 'partially_paid' | 'paid';
   paid_from_account_role: PurchaseSettlementAccountRole;
   journal_entry_id: string;
+  payment_entry_id?: string | null;
+}
+
+function generateNextPaymentEntryVoucherNumber(db: DatabaseSync, datePart: string): string {
+  const ym = datePart.slice(0, 7).replace('-', '');
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM payment_entries')
+    .get() as unknown as { cnt: number } | undefined;
+  let seq = Number(countRow?.cnt ?? 0) + 1;
+  let candidate = `PE-${ym}-${String(seq).padStart(6, '0')}`;
+  while (
+    db.prepare('SELECT 1 FROM payment_entries WHERE voucher_number = ?').get(candidate) !==
+    undefined
+  ) {
+    seq += 1;
+    candidate = `PE-${ym}-${String(seq).padStart(6, '0')}`;
+  }
+  return candidate;
 }
 
 const SETTLEMENT_ROLES = new Set<string>([
@@ -1009,28 +1176,57 @@ export const inventoryPurchaseSettleWithGlAction = defineAction<
     };
   },
   handler(ctx, input) {
-    const inv = ctx.db
-      .prepare(
-        `SELECT id, branch_id, supplier_id, invoice_number, total_piasters, paid_amount_piasters, status
-         FROM purchase_invoices
-         WHERE id = ?`,
-      )
-      .get(input.purchase_invoice_id) as unknown as
-      | {
-          id: string;
-          branch_id: string;
-          supplier_id: string;
-          invoice_number: string;
-          total_piasters: number;
-          paid_amount_piasters: number;
-          status: string;
-        }
-      | undefined;
+    const v26Applied = isV26SchemaApplied(ctx.db);
+    const inv = v26Applied
+      ? (ctx.db
+          .prepare(
+            `SELECT id, branch_id, supplier_id, invoice_number, total_piasters,
+                    paid_amount_piasters, status, docstatus, cost_center_id
+             FROM purchase_invoices
+             WHERE id = ?`,
+          )
+          .get(input.purchase_invoice_id) as unknown as
+          | {
+              id: string;
+              branch_id: string;
+              supplier_id: string;
+              invoice_number: string;
+              total_piasters: number;
+              paid_amount_piasters: number;
+              status: string;
+              docstatus: number;
+              cost_center_id: string | null;
+            }
+          | undefined)
+      : (ctx.db
+          .prepare(
+            `SELECT id, branch_id, supplier_id, invoice_number, total_piasters, paid_amount_piasters, status
+             FROM purchase_invoices
+             WHERE id = ?`,
+          )
+          .get(input.purchase_invoice_id) as unknown as
+          | {
+              id: string;
+              branch_id: string;
+              supplier_id: string;
+              invoice_number: string;
+              total_piasters: number;
+              paid_amount_piasters: number;
+              status: string;
+              docstatus?: number;
+              cost_center_id?: string | null;
+            }
+          | undefined);
 
     if (!inv) {
       throw new Error(`PURCHASE_INVOICE_NOT_FOUND: '${input.purchase_invoice_id}'`);
     }
-    if (inv.status === 'reversed') {
+    if (v26Applied && inv.docstatus === 0) {
+      throw new Error(
+        `PURCHASE_INVOICE_NOT_SUBMITTED: cannot settle draft purchase invoice '${inv.id}'`,
+      );
+    }
+    if (inv.status === 'reversed' || (v26Applied && inv.docstatus === 2)) {
       throw new Error(`PURCHASE_INVOICE_REVERSED: cannot settle reversed invoice '${inv.id}'`);
     }
 
@@ -1044,6 +1240,10 @@ export const inventoryPurchaseSettleWithGlAction = defineAction<
       );
     }
 
+    const nowIso = new Date().toISOString();
+    const settlementDate = input.settlement_date ?? nowIso.slice(0, 10);
+    assertInventoryPeriodOpen(ctx.db, inv.branch_id, settlementDate);
+
     const nextPaid = inv.paid_amount_piasters + input.amount_piasters;
     const nextStatus: 'partially_paid' | 'paid' =
       nextPaid === inv.total_piasters ? 'paid' : 'partially_paid';
@@ -1052,9 +1252,11 @@ export const inventoryPurchaseSettleWithGlAction = defineAction<
       .prepare('UPDATE purchase_invoices SET paid_amount_piasters = ?, status = ? WHERE id = ?')
       .run(nextPaid, nextStatus, inv.id);
 
-    const nowIso = new Date().toISOString();
-    const settlementDate = input.settlement_date ?? nowIso.slice(0, 10);
     const settlementId = `stl_${crypto.randomUUID()}`;
+    const settledBy = ctx.actorId ?? 'user_owner_default';
+    const costCenterId = v26Applied
+      ? (inv.cost_center_id ?? resolveDefaultInventoryCostCenterId(ctx.db, inv.branch_id))
+      : null;
 
     const je = postBalancedInventoryJournalEntry(ctx.db, {
       branchId: inv.branch_id,
@@ -1063,24 +1265,74 @@ export const inventoryPurchaseSettleWithGlAction = defineAction<
       referenceType: 'supplier_settlement',
       referenceId: inv.id,
       idempotencyKey: `stl_gl_${ctx.idempotencyKey}`,
-      createdBy: ctx.actorId ?? 'user_owner_default',
+      createdBy: settledBy,
       lines: [
         {
           system_role: 'supplier_payable',
           subledger_entity_type: 'supplier',
           subledger_entity_id: inv.supplier_id,
+          cost_center_id: costCenterId,
           debit_piasters: input.amount_piasters,
           credit_piasters: 0,
           memo: `سداد ذمم موردين (${inv.invoice_number})`,
         },
         {
           system_role: input.paid_from_account_role,
+          cost_center_id: costCenterId,
           debit_piasters: 0,
           credit_piasters: input.amount_piasters,
           memo: `دفع من ${input.paid_from_account_role}`,
         },
       ],
     });
+
+    let paymentEntryId: string | null = null;
+    if (v26Applied) {
+      paymentEntryId = `pe_${settlementId}`;
+      const voucherNumber = generateNextPaymentEntryVoucherNumber(ctx.db, settlementDate);
+      ctx.db
+        .prepare(
+          `INSERT INTO payment_entries (
+            id, voucher_number, branch_id, payment_type, party_type, party_id,
+            payment_account_role, cost_center_id, posting_date,
+            paid_amount_piasters, allocated_amount_piasters, unallocated_amount_piasters,
+            docstatus, amended_from, journal_entry_id, reversal_journal_entry_id,
+            notes, cancel_reason, cancelled_by, cancelled_at,
+            idempotency_key, created_by, created_at, submitted_at
+          ) VALUES (?, ?, ?, 'pay', 'supplier', ?, ?, ?, ?, ?, ?, 0, 1, NULL, ?, NULL, ?, NULL, NULL, NULL, ?, ?, ?, ?)`,
+        )
+        .run(
+          paymentEntryId,
+          voucherNumber,
+          inv.branch_id,
+          inv.supplier_id,
+          input.paid_from_account_role,
+          costCenterId,
+          settlementDate,
+          input.amount_piasters,
+          input.amount_piasters,
+          je.journal_entry_id,
+          input.notes ?? `سداد فاتورة مورد ${inv.invoice_number}`,
+          `pe_stl:${ctx.idempotencyKey}`,
+          settledBy,
+          nowIso,
+          nowIso,
+        );
+
+      ctx.db
+        .prepare(
+          `INSERT INTO payment_entry_references (
+            id, payment_entry_id, reference_type, reference_id, allocated_piasters, created_at
+          ) VALUES (?, ?, 'purchase_invoice', ?, ?, ?)`,
+        )
+        .run(
+          `per_${crypto.randomUUID()}`,
+          paymentEntryId,
+          inv.id,
+          input.amount_piasters,
+          nowIso,
+        );
+    }
 
     ctx.db
       .prepare(
@@ -1092,6 +1344,7 @@ export const inventoryPurchaseSettleWithGlAction = defineAction<
         inv.branch_id,
         JSON.stringify({
           settlement_id: settlementId,
+          payment_entry_id: paymentEntryId,
           purchase_invoice_id: inv.id,
           supplier_id: inv.supplier_id,
           invoice_number: inv.invoice_number,
@@ -1100,7 +1353,7 @@ export const inventoryPurchaseSettleWithGlAction = defineAction<
           journal_entry_id: je.journal_entry_id,
           settlement_date: settlementDate,
           notes: input.notes ?? null,
-          settled_by: ctx.actorId ?? 'user_owner_default',
+          settled_by: settledBy,
           created_at: nowIso,
         }),
         nowIso,
@@ -1115,6 +1368,7 @@ export const inventoryPurchaseSettleWithGlAction = defineAction<
       status: nextStatus,
       paid_from_account_role: input.paid_from_account_role,
       journal_entry_id: je.journal_entry_id,
+      payment_entry_id: paymentEntryId,
     };
   },
 });

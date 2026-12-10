@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { verifyBootGuard } from '@nexcore/database';
+import { isV26SchemaApplied, verifyBootGuard } from '@nexcore/database';
 
 export type InventorySubledgerEntityType =
   | 'supplier'
@@ -15,6 +15,7 @@ export interface InventoryJournalLineInput {
   system_role?: string;
   subledger_entity_type?: InventorySubledgerEntityType | null;
   subledger_entity_id?: string | null;
+  cost_center_id?: string | null;
   debit_piasters: number;
   credit_piasters: number;
   memo?: string | null;
@@ -105,12 +106,75 @@ export function resolvePeriodIdForInventoryEntry(
   return periodId;
 }
 
+/**
+ * Resolves the active default non-group cost center for a branch when v2.6 schema is applied.
+ */
+export function resolveDefaultInventoryCostCenterId(
+  db: DatabaseSync,
+  branchId: string,
+): string | null {
+  if (!isV26SchemaApplied(db)) {
+    return null;
+  }
+  const row = db
+    .prepare(
+      `SELECT id
+       FROM cost_centers
+       WHERE branch_id = ? AND is_default = 1 AND is_active = 1 AND is_group = 0
+       LIMIT 1`,
+    )
+    .get(branchId) as unknown as { id: string } | undefined;
+  return row?.id ?? null;
+}
+
+/**
+ * Validates that an explicitly supplied cost_center_id exists, is active, and is not a group node.
+ */
+export function validateInventoryCostCenterId(db: DatabaseSync, costCenterId: string): string {
+  const trimmed = costCenterId.trim();
+  if (!trimmed) {
+    throw new Error('INVALID_COST_CENTER_ID: cost_center_id must be a non-empty string');
+  }
+  if (!isV26SchemaApplied(db)) {
+    return trimmed;
+  }
+  const row = db
+    .prepare('SELECT id, is_group, is_active FROM cost_centers WHERE id = ?')
+    .get(trimmed) as unknown as { id: string; is_group: number; is_active: number } | undefined;
+  if (!row || row.is_active !== 1) {
+    throw new Error(`COST_CENTER_NOT_FOUND_OR_INACTIVE: '${trimmed}'`);
+  }
+  if (row.is_group === 1) {
+    throw new Error(
+      `GROUP_COST_CENTER_POSTING_FORBIDDEN: cannot post directly to group cost center '${row.id}'`,
+    );
+  }
+  return row.id;
+}
+
 function resolveActiveAccountId(
   db: DatabaseSync,
   line: InventoryJournalLineInput,
   idx: number,
+  v26Applied: boolean,
 ): string {
   if (line.account_id) {
+    if (v26Applied) {
+      const row = db
+        .prepare('SELECT id, is_active, is_group FROM accounts WHERE id = ?')
+        .get(line.account_id) as unknown as
+        | { id: string; is_active: number; is_group: number }
+        | undefined;
+      if (!row || row.is_active !== 1) {
+        throw new Error(`ACCOUNT_NOT_FOUND_OR_INACTIVE: id='${line.account_id}'`);
+      }
+      if (row.is_group === 1) {
+        throw new Error(
+          `GROUP_ACCOUNT_POSTING_FORBIDDEN: cannot post directly to group account '${row.id}'`,
+        );
+      }
+      return row.id;
+    }
     const row = db
       .prepare('SELECT id, is_active FROM accounts WHERE id = ?')
       .get(line.account_id) as unknown as { id: string; is_active: number } | undefined;
@@ -120,6 +184,22 @@ function resolveActiveAccountId(
     return row.id;
   }
   if (line.system_role) {
+    if (v26Applied) {
+      const row = db
+        .prepare('SELECT id, is_active, is_group FROM accounts WHERE system_role = ?')
+        .get(line.system_role) as unknown as
+        | { id: string; is_active: number; is_group: number }
+        | undefined;
+      if (!row || row.is_active !== 1) {
+        throw new Error(`ACCOUNT_NOT_FOUND_OR_INACTIVE: system_role='${line.system_role}'`);
+      }
+      if (row.is_group === 1) {
+        throw new Error(
+          `GROUP_ACCOUNT_POSTING_FORBIDDEN: cannot post directly to group account '${row.id}'`,
+        );
+      }
+      return row.id;
+    }
     const row = db
       .prepare('SELECT id, is_active FROM accounts WHERE system_role = ?')
       .get(line.system_role) as unknown as { id: string; is_active: number } | undefined;
@@ -162,6 +242,7 @@ export function postBalancedInventoryJournalEntry(
     referenceId: string;
     idempotencyKey: string;
     createdBy: string | null;
+    reversalOfEntryId?: string | null;
     lines: InventoryJournalLineInput[];
   },
 ): InventoryPostedJournalResult {
@@ -181,6 +262,11 @@ export function postBalancedInventoryJournalEntry(
     throw new Error('JOURNAL_REQUIRES_AT_LEAST_TWO_LINES');
   }
 
+  const v26Applied = isV26SchemaApplied(db);
+  const defaultBranchCostCenterId = v26Applied
+    ? resolveDefaultInventoryCostCenterId(db, params.branchId)
+    : null;
+
   let totalDebit = 0;
   let totalCredit = 0;
 
@@ -198,7 +284,16 @@ export function postBalancedInventoryJournalEntry(
       throw new Error(`line[${idx}] must have either debit > 0 or credit > 0`);
     }
 
-    const accountId = resolveActiveAccountId(db, line, idx);
+    const accountId = resolveActiveAccountId(db, line, idx, v26Applied);
+    let costCenterId: string | null = null;
+    if (v26Applied) {
+      if (typeof line.cost_center_id === 'string' && line.cost_center_id.trim().length > 0) {
+        costCenterId = validateInventoryCostCenterId(db, line.cost_center_id);
+      } else {
+        costCenterId = defaultBranchCostCenterId;
+      }
+    }
+
     totalDebit += line.debit_piasters;
     totalCredit += line.credit_piasters;
 
@@ -206,6 +301,7 @@ export function postBalancedInventoryJournalEntry(
       accountId,
       subledgerEntityType: line.subledger_entity_type ?? null,
       subledgerEntityId: line.subledger_entity_id ?? null,
+      costCenterId,
       debitPiasters: line.debit_piasters,
       creditPiasters: line.credit_piasters,
       memo: line.memo ?? null,
@@ -228,7 +324,7 @@ export function postBalancedInventoryJournalEntry(
       id, branch_id, period_id, entry_number, entry_date, description,
       reference_type, reference_id, reversal_of_entry_id, idempotency_key,
       created_by, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     journalEntryId,
     params.branchId,
@@ -238,29 +334,53 @@ export function postBalancedInventoryJournalEntry(
     params.description,
     params.referenceType,
     params.referenceId,
+    params.reversalOfEntryId ?? null,
     params.idempotencyKey,
     params.createdBy ?? 'user_owner_default',
     createdAt,
   );
 
-  const insertLineStmt = db.prepare(
-    `INSERT INTO journal_lines (
-      id, journal_entry_id, account_id, subledger_entity_type, subledger_entity_id,
-      debit_piasters, credit_piasters, memo
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-
-  for (const resolved of resolvedLines) {
-    insertLineStmt.run(
-      `jl_${crypto.randomUUID()}`,
-      journalEntryId,
-      resolved.accountId,
-      resolved.subledgerEntityType,
-      resolved.subledgerEntityId,
-      resolved.debitPiasters,
-      resolved.creditPiasters,
-      resolved.memo,
+  if (v26Applied) {
+    const insertLineStmt = db.prepare(
+      `INSERT INTO journal_lines (
+        id, journal_entry_id, account_id, subledger_entity_type, subledger_entity_id,
+        cost_center_id, debit_piasters, credit_piasters, memo
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
+
+    for (const resolved of resolvedLines) {
+      insertLineStmt.run(
+        `jl_${crypto.randomUUID()}`,
+        journalEntryId,
+        resolved.accountId,
+        resolved.subledgerEntityType,
+        resolved.subledgerEntityId,
+        resolved.costCenterId,
+        resolved.debitPiasters,
+        resolved.creditPiasters,
+        resolved.memo,
+      );
+    }
+  } else {
+    const insertLineStmt = db.prepare(
+      `INSERT INTO journal_lines (
+        id, journal_entry_id, account_id, subledger_entity_type, subledger_entity_id,
+        debit_piasters, credit_piasters, memo
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+
+    for (const resolved of resolvedLines) {
+      insertLineStmt.run(
+        `jl_${crypto.randomUUID()}`,
+        journalEntryId,
+        resolved.accountId,
+        resolved.subledgerEntityType,
+        resolved.subledgerEntityId,
+        resolved.debitPiasters,
+        resolved.creditPiasters,
+        resolved.memo,
+      );
+    }
   }
 
   return {
@@ -273,4 +393,87 @@ export function postBalancedInventoryJournalEntry(
     total_credit_piasters: totalCredit,
     line_count: resolvedLines.length,
   };
+}
+
+/**
+ * Posts an exact immutable mirror reversal journal entry (swapping debit <-> credit)
+ * linked via `reversal_of_entry_id` without modifying any append-only ledger rows.
+ */
+export function postInventoryJournalReversal(
+  db: DatabaseSync,
+  params: {
+    originalJournalEntryId: string;
+    branchId: string;
+    entryDate: string;
+    description: string;
+    referenceType: string;
+    referenceId: string;
+    idempotencyKey: string;
+    createdBy: string | null;
+  },
+): InventoryPostedJournalResult {
+  const v26Applied = isV26SchemaApplied(db);
+  const originalLines = v26Applied
+    ? (db
+        .prepare(
+          `SELECT account_id, subledger_entity_type, subledger_entity_id,
+                  cost_center_id, debit_piasters, credit_piasters, memo
+           FROM journal_lines
+           WHERE journal_entry_id = ?
+           ORDER BY rowid ASC`,
+        )
+        .all(params.originalJournalEntryId) as unknown as Array<{
+        account_id: string;
+        subledger_entity_type: InventorySubledgerEntityType | null;
+        subledger_entity_id: string | null;
+        cost_center_id: string | null;
+        debit_piasters: number;
+        credit_piasters: number;
+        memo: string | null;
+      }>)
+    : (db
+        .prepare(
+          `SELECT account_id, subledger_entity_type, subledger_entity_id,
+                  debit_piasters, credit_piasters, memo
+           FROM journal_lines
+           WHERE journal_entry_id = ?
+           ORDER BY rowid ASC`,
+        )
+        .all(params.originalJournalEntryId) as unknown as Array<{
+        account_id: string;
+        subledger_entity_type: InventorySubledgerEntityType | null;
+        subledger_entity_id: string | null;
+        cost_center_id?: string | null;
+        debit_piasters: number;
+        credit_piasters: number;
+        memo: string | null;
+      }>);
+
+  if (originalLines.length < 2) {
+    throw new Error(
+      `ORIGINAL_JOURNAL_NOT_FOUND_OR_EMPTY: '${params.originalJournalEntryId}'`,
+    );
+  }
+
+  const reversalLines: InventoryJournalLineInput[] = originalLines.map((line) => ({
+    account_id: line.account_id,
+    subledger_entity_type: line.subledger_entity_type,
+    subledger_entity_id: line.subledger_entity_id,
+    cost_center_id: line.cost_center_id ?? null,
+    debit_piasters: Number(line.credit_piasters),
+    credit_piasters: Number(line.debit_piasters),
+    memo: line.memo ? `عكس: ${line.memo}` : params.description,
+  }));
+
+  return postBalancedInventoryJournalEntry(db, {
+    branchId: params.branchId,
+    entryDate: params.entryDate,
+    description: params.description,
+    referenceType: params.referenceType,
+    referenceId: params.referenceId,
+    idempotencyKey: params.idempotencyKey,
+    createdBy: params.createdBy,
+    reversalOfEntryId: params.originalJournalEntryId,
+    lines: reversalLines,
+  });
 }

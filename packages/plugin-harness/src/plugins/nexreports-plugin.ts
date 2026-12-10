@@ -14,6 +14,7 @@ import {
   defineAction,
   type ActionTransactionContext,
 } from '@nexcore/core';
+import { isV26SchemaApplied } from '@nexcore/database';
 import { computeStockVsGlParity } from '@nexcore/inventory';
 import {
   assertPluginsEnabledForReport,
@@ -774,12 +775,23 @@ export interface AgingReportInput {
   only_outstanding: boolean;
 }
 
+export interface AgingGlReconciliation {
+  ap_subledger_piasters: number;
+  ap_gl_piasters: number;
+  ap_variance_piasters: number;
+  ar_subledger_piasters: number;
+  ar_gl_piasters: number;
+  ar_variance_piasters: number;
+  ok: boolean;
+}
+
 export interface AgingReportOutput extends ReportExecutionResult {
   total_outstanding_piasters: number;
   bucket_0_30_piasters: number;
   bucket_31_60_piasters: number;
   bucket_61_90_piasters: number;
   bucket_90_plus_piasters: number;
+  gl_reconciliation: AgingGlReconciliation;
 }
 
 function diffDaysIso(fromIsoDate: string, toIsoDate: string): number {
@@ -798,6 +810,24 @@ function addToAgingBucket(
   else if (ageDays <= 60) target.b31_60 += amountPiasters;
   else if (ageDays <= 90) target.b61_90 += amountPiasters;
   else target.b90_plus += amountPiasters;
+}
+
+function subtractAdvanceFromAgingBuckets(
+  target: { b0_30: number; b31_60: number; b61_90: number; b90_plus: number },
+  advancePiasters: number,
+): void {
+  let rem = advancePiasters;
+  for (const key of ['b90_plus', 'b61_90', 'b31_60', 'b0_30'] as const) {
+    if (rem <= 0) break;
+    if (target[key] > 0) {
+      const applied = Math.min(target[key], rem);
+      target[key] -= applied;
+      rem -= applied;
+    }
+  }
+  if (rem > 0) {
+    target.b0_30 -= rem;
+  }
 }
 
 export const reportsAgingAction = defineAction<AgingReportInput, AgingReportOutput>({
@@ -868,26 +898,65 @@ export const reportsAgingAction = defineAction<AgingReportInput, AgingReportOutp
       return entry;
     };
 
-    // 1. Suppliers (AP from purchase_invoices)
+    const v26 = isV26SchemaApplied(ctx.db);
+
+    // 1. Suppliers (AP from submitted purchase_invoices minus unallocated payment_entries advances)
     if (input.party_type === 'all' || input.party_type === 'supplier') {
       const supInvoices = ctx.db
         .prepare(
-          `SELECT pi.supplier_id,
-                  s.name AS supplier_name,
-                  pi.invoice_date,
-                  MAX(0, pi.total_piasters - pi.paid_amount_piasters) AS outstanding_piasters
-           FROM purchase_invoices pi
-           JOIN suppliers s ON s.id = pi.supplier_id
-           WHERE pi.status IN ('posted', 'partially_paid')
-             AND pi.invoice_date <= ?
-             AND (? = 'all' OR pi.branch_id = ?)
-             AND (? IS NULL OR pi.supplier_id = ?)`,
+          v26
+            ? `SELECT pi.id,
+                      pi.supplier_id,
+                      s.name AS supplier_name,
+                      pi.invoice_date,
+                      MAX(0, pi.total_piasters - pi.paid_amount_piasters) +
+                        COALESCE((
+                          SELECT SUM(per.allocated_piasters)
+                          FROM payment_entry_references per
+                          JOIN payment_entries pe ON pe.id = per.payment_entry_id
+                          WHERE per.reference_type = 'purchase_invoice'
+                            AND per.reference_id = pi.id
+                            AND pe.docstatus = 1
+                            AND pe.posting_date > ?
+                        ), 0) AS outstanding_piasters
+               FROM purchase_invoices pi
+               JOIN suppliers s ON s.id = pi.supplier_id
+               WHERE pi.docstatus = 1
+                 AND pi.status <> 'reversed'
+                 AND pi.invoice_date <= ?
+                 AND (? = 'all' OR pi.branch_id = ?)
+                 AND (? IS NULL OR pi.supplier_id = ?)`
+            : `SELECT pi.id,
+                      pi.supplier_id,
+                      s.name AS supplier_name,
+                      pi.invoice_date,
+                      MAX(0, pi.total_piasters - pi.paid_amount_piasters) AS outstanding_piasters
+               FROM purchase_invoices pi
+               JOIN suppliers s ON s.id = pi.supplier_id
+               WHERE pi.status IN ('posted', 'partially_paid')
+                 AND pi.invoice_date <= ?
+                 AND (? = 'all' OR pi.branch_id = ?)
+                 AND (? IS NULL OR pi.supplier_id = ?)`,
         )
         .all(
-          input.as_of_date,
-          branchFilter, branchFilter,
-          input.party_id ?? null, input.party_id ?? null,
+          ...(v26
+            ? [
+                input.as_of_date,
+                input.as_of_date,
+                branchFilter,
+                branchFilter,
+                input.party_id ?? null,
+                input.party_id ?? null,
+              ]
+            : [
+                input.as_of_date,
+                branchFilter,
+                branchFilter,
+                input.party_id ?? null,
+                input.party_id ?? null,
+              ]),
         ) as Array<{
+        id: string;
         supplier_id: string;
         supplier_name: string;
         invoice_date: string;
@@ -900,6 +969,43 @@ export const reportsAgingAction = defineAction<AgingReportInput, AgingReportOutp
         const acc = ensureAcc('supplier', inv.supplier_id, inv.supplier_name, 'AP');
         acc.total_piasters += amt;
         addToAgingBucket(acc, diffDaysIso(inv.invoice_date, input.as_of_date), amt);
+      }
+
+      if (v26) {
+        const supAdvances = ctx.db
+          .prepare(
+            `SELECT pe.party_id AS supplier_id,
+                    COALESCE(s.name, pe.party_id) AS supplier_name,
+                    pe.unallocated_amount_piasters
+             FROM payment_entries pe
+             LEFT JOIN suppliers s ON s.id = pe.party_id
+             WHERE pe.docstatus = 1
+               AND pe.payment_type = 'pay'
+               AND pe.party_type = 'supplier'
+               AND pe.unallocated_amount_piasters > 0
+               AND pe.posting_date <= ?
+               AND (? = 'all' OR pe.branch_id = ?)
+               AND (? IS NULL OR pe.party_id = ?)`,
+          )
+          .all(
+            input.as_of_date,
+            branchFilter,
+            branchFilter,
+            input.party_id ?? null,
+            input.party_id ?? null,
+          ) as Array<{
+          supplier_id: string;
+          supplier_name: string;
+          unallocated_amount_piasters: number;
+        }>;
+
+        for (const adv of supAdvances) {
+          const unalloc = Number(adv.unallocated_amount_piasters);
+          if (unalloc <= 0) continue;
+          const acc = ensureAcc('supplier', adv.supplier_id, adv.supplier_name, 'AP');
+          acc.total_piasters -= unalloc;
+          subtractAdvanceFromAgingBuckets(acc, unalloc);
+        }
       }
     }
 
@@ -964,13 +1070,16 @@ export const reportsAgingAction = defineAction<AgingReportInput, AgingReportOutp
           creditLeft -= applied;
         }
         const netOutstanding = data.debits.reduce((s, d) => s + d.remaining, 0) - creditLeft;
-        if (input.only_outstanding && netOutstanding <= 0) continue;
+        if (input.only_outstanding && netOutstanding === 0) continue;
         const acc = ensureAcc('customer', custId, data.name, 'AR');
         acc.total_piasters += netOutstanding;
         for (const deb of data.debits) {
           if (deb.remaining > 0) {
             addToAgingBucket(acc, diffDaysIso(deb.date, input.as_of_date), deb.remaining);
           }
+        }
+        if (creditLeft > 0) {
+          acc.b0_30 -= creditLeft;
         }
       }
     }
@@ -1070,6 +1179,7 @@ export const reportsAgingAction = defineAction<AgingReportInput, AgingReportOutp
     }
 
     const rows = Array.from(partyMap.values())
+      .filter((acc) => (!input.only_outstanding ? true : acc.total_piasters !== 0))
       .map((acc) => ({
         party_type: acc.party_type,
         party_id: acc.party_id,
@@ -1082,6 +1192,202 @@ export const reportsAgingAction = defineAction<AgingReportInput, AgingReportOutp
         total_piasters: acc.total_piasters,
       }))
       .sort((a, b) => b.total_piasters - a.total_piasters);
+
+    // 5. Read-only GL Reconciliation for AP (2010) and AR (1140)
+    const supplierScopePartyId = input.party_type === 'supplier' ? (input.party_id ?? null) : null;
+    const customerScopePartyId = input.party_type === 'customer' ? (input.party_id ?? null) : null;
+
+    const apInvRow = ctx.db
+      .prepare(
+        v26
+          ? `SELECT COALESCE(SUM(
+               MAX(0, pi.total_piasters - pi.paid_amount_piasters) +
+               COALESCE((
+                 SELECT SUM(per.allocated_piasters)
+                 FROM payment_entry_references per
+                 JOIN payment_entries pe ON pe.id = per.payment_entry_id
+                 WHERE per.reference_type = 'purchase_invoice'
+                   AND per.reference_id = pi.id
+                   AND pe.docstatus = 1
+                   AND pe.posting_date > ?
+               ), 0)
+             ), 0) AS open_ap
+             FROM purchase_invoices pi
+             WHERE pi.docstatus = 1
+               AND pi.status <> 'reversed'
+               AND pi.invoice_date <= ?
+               AND (? = 'all' OR pi.branch_id = ?)
+               AND (? IS NULL OR pi.supplier_id = ?)`
+          : `SELECT COALESCE(SUM(MAX(0, pi.total_piasters - pi.paid_amount_piasters)), 0) AS open_ap
+             FROM purchase_invoices pi
+             WHERE pi.status IN ('posted', 'partially_paid')
+               AND pi.invoice_date <= ?
+               AND (? = 'all' OR pi.branch_id = ?)
+               AND (? IS NULL OR pi.supplier_id = ?)`,
+      )
+      .get(
+        ...(v26
+          ? [
+              input.as_of_date,
+              input.as_of_date,
+              branchFilter,
+              branchFilter,
+              supplierScopePartyId,
+              supplierScopePartyId,
+            ]
+          : [
+              input.as_of_date,
+              branchFilter,
+              branchFilter,
+              supplierScopePartyId,
+              supplierScopePartyId,
+            ]),
+      ) as { open_ap: number } | undefined;
+
+    const apAdvRow = v26
+      ? (ctx.db
+          .prepare(
+            `SELECT COALESCE(SUM(pe.unallocated_amount_piasters), 0) AS adv_ap
+             FROM payment_entries pe
+             WHERE pe.docstatus = 1
+               AND pe.payment_type = 'pay'
+               AND pe.party_type = 'supplier'
+               AND pe.posting_date <= ?
+               AND (? = 'all' OR pe.branch_id = ?)
+               AND (? IS NULL OR pe.party_id = ?)`,
+          )
+          .get(
+            input.as_of_date,
+            branchFilter,
+            branchFilter,
+            supplierScopePartyId,
+            supplierScopePartyId,
+          ) as { adv_ap: number } | undefined)
+      : undefined;
+
+    const apGlRow = ctx.db
+      .prepare(
+        `SELECT COALESCE(SUM(jl.credit_piasters - jl.debit_piasters), 0) AS gl_ap
+         FROM journal_lines jl
+         JOIN journal_entries je ON je.id = jl.journal_entry_id
+         JOIN accounts a ON a.id = jl.account_id
+         WHERE a.system_role = 'supplier_payable'
+           AND je.entry_date <= ?
+           AND (? = 'all' OR je.branch_id = ?)
+           AND (? IS NULL OR jl.subledger_entity_id = ?)`,
+      )
+      .get(
+        input.as_of_date,
+        branchFilter,
+        branchFilter,
+        supplierScopePartyId,
+        supplierScopePartyId,
+      ) as { gl_ap: number } | undefined;
+
+    const arOrdRow = ctx.db
+      .prepare(
+        v26
+          ? `SELECT COALESCE(SUM(
+               o.amount_due_piasters +
+               COALESCE((
+                 SELECT SUM(per.allocated_piasters)
+                 FROM payment_entry_references per
+                 JOIN payment_entries pe ON pe.id = per.payment_entry_id
+                 WHERE per.reference_type = 'sales_order'
+                   AND per.reference_id = o.id
+                   AND pe.docstatus = 1
+                   AND pe.posting_date > ?
+               ), 0)
+             ), 0) AS open_ar
+             FROM orders o
+             WHERE o.status IN ('partially_paid', 'completed', 'out_with_courier')
+               AND substr(o.created_at, 1, 10) <= ?
+               AND (? = 'all' OR o.branch_id = ?)
+               AND (? IS NULL OR o.customer_id = ?)`
+          : `SELECT COALESCE(SUM(o.amount_due_piasters), 0) AS open_ar
+             FROM orders o
+             WHERE o.status = 'partially_paid'
+               AND o.amount_due_piasters > 0
+               AND substr(o.created_at, 1, 10) <= ?
+               AND (? = 'all' OR o.branch_id = ?)
+               AND (? IS NULL OR o.customer_id = ?)`,
+      )
+      .get(
+        ...(v26
+          ? [
+              input.as_of_date,
+              input.as_of_date,
+              branchFilter,
+              branchFilter,
+              customerScopePartyId,
+              customerScopePartyId,
+            ]
+          : [
+              input.as_of_date,
+              branchFilter,
+              branchFilter,
+              customerScopePartyId,
+              customerScopePartyId,
+            ]),
+      ) as { open_ar: number } | undefined;
+
+    const arAdvRow = v26
+      ? (ctx.db
+          .prepare(
+            `SELECT COALESCE(SUM(pe.unallocated_amount_piasters), 0) AS adv_ar
+             FROM payment_entries pe
+             WHERE pe.docstatus = 1
+               AND pe.payment_type = 'receive'
+               AND pe.party_type = 'customer'
+               AND pe.posting_date <= ?
+               AND (? = 'all' OR pe.branch_id = ?)
+               AND (? IS NULL OR pe.party_id = ?)`,
+          )
+          .get(
+            input.as_of_date,
+            branchFilter,
+            branchFilter,
+            customerScopePartyId,
+            customerScopePartyId,
+          ) as { adv_ar: number } | undefined)
+      : undefined;
+
+    const arGlRow = ctx.db
+      .prepare(
+        `SELECT COALESCE(SUM(jl.debit_piasters - jl.credit_piasters), 0) AS gl_ar
+         FROM journal_lines jl
+         JOIN journal_entries je ON je.id = jl.journal_entry_id
+         JOIN accounts a ON a.id = jl.account_id
+         WHERE a.system_role = 'customer_receivable'
+           AND je.entry_date <= ?
+           AND (? = 'all' OR je.branch_id = ?)
+           AND (? IS NULL OR jl.subledger_entity_id = ?)`,
+      )
+      .get(
+        input.as_of_date,
+        branchFilter,
+        branchFilter,
+        customerScopePartyId,
+        customerScopePartyId,
+      ) as { gl_ar: number } | undefined;
+
+    const apSubledgerPiasters = Number(apInvRow?.open_ap ?? 0) - Number(apAdvRow?.adv_ap ?? 0);
+    const apGlPiasters = Number(apGlRow?.gl_ap ?? 0);
+    const apVariancePiasters = apSubledgerPiasters - apGlPiasters;
+
+    const arSubledgerPiasters = Number(arOrdRow?.open_ar ?? 0) - Number(arAdvRow?.adv_ar ?? 0);
+    const arGlPiasters = Number(arGlRow?.gl_ar ?? 0);
+    const arVariancePiasters = arSubledgerPiasters - arGlPiasters;
+
+    const glReconciliation: AgingGlReconciliation = {
+      ap_subledger_piasters: apSubledgerPiasters,
+      ap_gl_piasters: apGlPiasters,
+      ap_variance_piasters: apVariancePiasters,
+      ar_subledger_piasters: arSubledgerPiasters,
+      ar_gl_piasters: arGlPiasters,
+      ar_variance_piasters: arVariancePiasters,
+      ok: apVariancePiasters === 0 && arVariancePiasters === 0,
+    };
 
     const b0 = rows.reduce((s, r) => s + r.bucket_0_30_piasters, 0);
     const b31 = rows.reduce((s, r) => s + r.bucket_31_60_piasters, 0);
@@ -1127,6 +1433,7 @@ export const reportsAgingAction = defineAction<AgingReportInput, AgingReportOutp
       bucket_31_60_piasters: b31,
       bucket_61_90_piasters: b61,
       bucket_90_plus_piasters: b90,
+      gl_reconciliation: glReconciliation,
     };
   },
 });

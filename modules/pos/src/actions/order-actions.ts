@@ -7,7 +7,11 @@ import {
   verifyAccountingChartIntegrity,
   type OrderChannelType,
 } from '@nexcore/accounting';
-import { defineAction, readBranchShiftControls } from '@nexcore/core';
+import {
+  assertOwnerOrDelegatedCapability,
+  defineAction,
+  readBranchShiftControls,
+} from '@nexcore/core';
 import {
   calculateRecipeCostAndRequirements,
   deductOrderRecipeStock,
@@ -1867,6 +1871,7 @@ export interface OrderPayAndCompleteInput {
   tip_piasters?: number;
   apply_cash_rounding?: boolean;
   allow_partial?: boolean;
+  allow_credit_sale?: boolean;
 }
 
 export interface OrderPayAndCompleteOutput {
@@ -1878,6 +1883,7 @@ export interface OrderPayAndCompleteOutput {
   rounding_piasters: number;
   tip_piasters: number;
   paid_piasters: number;
+  amount_due_piasters?: number;
   journal_entry_id: string | null;
   cogs_journal_entry_id: string | null;
   payment_review_status?: 'payment_pending_review';
@@ -1992,16 +1998,22 @@ export const posOrderPayAndCompleteAction = defineAction<
   name: 'pos.order.payAndComplete',
   module: 'pos',
   permissionCode: 'pos.order.pay',
+  additionalPermissionCodes: ['erp.credit.sale'],
   description:
-    'Settle order payments with exact piaster parity, apply invoice rounding, deduct recipe stock, and post sale + COGS journals',
+    'Settle order payments with exact piaster parity, apply invoice rounding, deduct recipe stock, and post sale + COGS journals (supports credit sales on 1140 with erp.credit.sale)',
   supportsIdempotency: true,
   supportsDryRun: true,
   isWrite: true,
   entityType: 'order',
   validate(raw) {
     const obj = asRecord(raw, 'pos.order.payAndComplete');
-    const rawPayments = parseArrayInput(obj['payments'], 'payments', 'pos.order.payAndComplete');
-    if (rawPayments.length === 0) {
+    const allowCreditSale = optionalBoolBit(obj, 'allow_credit_sale', 0) === 1;
+    const allowPartial = optionalBoolBit(obj, 'allow_partial', 0) === 1;
+    const rawPayments =
+      obj['payments'] === undefined && allowCreditSale
+        ? []
+        : parseArrayInput(obj['payments'], 'payments', 'pos.order.payAndComplete');
+    if (rawPayments.length === 0 && !allowCreditSale) {
       throw new Error('pos.order.payAndComplete.payments must not be empty');
     }
     const payments: OrderPaymentAllocationInput[] = rawPayments.map((entry, idx) => {
@@ -2042,7 +2054,8 @@ export const posOrderPayAndCompleteAction = defineAction<
       payments,
       tip_piasters: tip,
       apply_cash_rounding: optionalBoolBit(obj, 'apply_cash_rounding', 0) === 1,
-      allow_partial: optionalBoolBit(obj, 'allow_partial', 0) === 1,
+      allow_partial: allowPartial,
+      allow_credit_sale: allowCreditSale,
     };
   },
   getEntityId(input) {
@@ -2082,8 +2095,35 @@ export const posOrderPayAndCompleteAction = defineAction<
     const policy = resolveBranchTaxPolicy(ctx.db, order.branch_id, order.tax_policy_id);
     const paymentsSum = input.payments.reduce((acc, p) => acc + p.amount_piasters, 0);
     const tipPiasters = input.tip_piasters ?? 0;
+    const allowsUnderpayment = input.allow_partial === true || input.allow_credit_sale === true;
 
-    const isCashOnly = input.payments.every((p) => p.payment_method === 'cash');
+    if (input.allow_credit_sale === true) {
+      assertOwnerOrDelegatedCapability(ctx, 'erp.credit.sale', 'pos.order.pay');
+      if (!order.customer_id) {
+        throw new Error(
+          'CREDIT_SALE_REQUIRES_CUSTOMER: credit sales on 1140 customer_receivable require a registered customer_id',
+        );
+      }
+      const custExists = ctx.db
+        .prepare('SELECT id FROM customers WHERE id = ?')
+        .get(order.customer_id) as { id: string } | undefined;
+      if (!custExists) {
+        throw new Error(
+          `CREDIT_SALE_REQUIRES_CUSTOMER: registered customer '${order.customer_id}' not found`,
+        );
+      }
+      if (order.total_piasters <= 0) {
+        throw new Error('CREDIT_SALE_EMPTY_ORDER: cannot record a credit sale with zero total');
+      }
+      if (order.status === 'partially_paid' && paymentsSum === 0) {
+        throw new Error(
+          'CREDIT_SALE_ALREADY_OPEN: order already has an open customer receivable balance',
+        );
+      }
+    }
+
+    const isCashOnly =
+      input.payments.length > 0 && input.payments.every((p) => p.payment_method === 'cash');
     const roundingCandidate = applyInvoiceCashRounding(
       order.total_piasters,
       policy.cash_rounding_step_piasters,
@@ -2096,7 +2136,7 @@ export const posOrderPayAndCompleteAction = defineAction<
       } else if (
         isCashOnly &&
         paymentsSum === roundingCandidate.roundedTotalPiasters + tipPiasters &&
-        !input.allow_partial
+        !allowsUnderpayment
       ) {
         roundingDelta = roundingCandidate.roundingDeltaPiasters;
       }
@@ -2106,7 +2146,7 @@ export const posOrderPayAndCompleteAction = defineAction<
       order.total_piasters + roundingDelta - order.paid_piasters;
     const expectedSum = remainingBeforeTip + tipPiasters;
 
-    if (!input.allow_partial) {
+    if (!allowsUnderpayment) {
       if (paymentsSum !== expectedSum) {
         throw new Error(
           `PAYMENT_TOTAL_MISMATCH: sum(payments)=${paymentsSum} !== expected=${expectedSum} (remaining=${remainingBeforeTip} + tip=${tipPiasters})`,
@@ -2732,6 +2772,7 @@ export const posOrderPayAndCompleteAction = defineAction<
       rounding_piasters: roundingDelta,
       tip_piasters: tipPiasters,
       paid_piasters: newPaidPiasters,
+      amount_due_piasters: newAmountDue,
       journal_entry_id: saleJournalEntryId,
       cogs_journal_entry_id: cogsJournalEntryId,
       recognition_mode: isSubsequentPartialSettlement ? 'receivable_settlement' : 'initial_sale',

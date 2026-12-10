@@ -50,7 +50,7 @@ import {
   formatDateTime,
   translateError,
 } from '../lib/format';
-import { useI18n } from '../lib/i18n';
+import { PHASE13_CAPABILITY_ITEMS, useI18n } from '../lib/i18n';
 import { getActivePluginDependents, getTransitiveActivePluginDependents } from '../lib/uxHelpers';
 import { PluginSlotHost } from '../plugins/slot-registry';
 import type {
@@ -60,6 +60,7 @@ import type {
   BackupSchedulerStatusDto,
   BootstrapData,
   BranchRecord,
+  DelegatedPermissionRecordDto,
   NavRoute,
   ProposalRecord,
   VerticalPreset,
@@ -225,6 +226,7 @@ export function SettingsPage(props: {
     props.user.role_code === 'owner' ||
     props.user.role_code === 'accountant' ||
     props.user.role_code === 'manager';
+  const isOwnerUser = props.user.role_code === 'owner';
   const [auditEntries, setAuditEntries] = useState<
     Awaited<ReturnType<typeof fetchAuditLogsApi>>['entries']
   >([]);
@@ -232,6 +234,17 @@ export function SettingsPage(props: {
   const [auditLoading, setAuditLoading] = useState<boolean>(false);
   const [auditActionFilter, setAuditActionFilter] = useState<string>('');
   const [auditActorFilter, setAuditActorFilter] = useState<string>('');
+
+  // Phase 13: Owner-Only Delegated Access Management
+  const delegatableStaff = props.bootstrap.users.filter(
+    (u) => u.role_code !== 'owner' && u.role_code !== 'ai_agent',
+  );
+  const [delegations, setDelegations] = useState<DelegatedPermissionRecordDto[]>([]);
+  const [delegationsLoading, setDelegationsLoading] = useState<boolean>(false);
+  const [delegationBusyKey, setDelegationBusyKey] = useState<string | null>(null);
+  const [selectedDelegateUserId, setSelectedDelegateUserId] = useState<string>(
+    delegatableStaff[0]?.id ?? '',
+  );
 
   const activeBranchId = props.bootstrap.active_branch_id;
   const activeDeviceId =
@@ -335,6 +348,70 @@ export function SettingsPage(props: {
       props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
     } finally {
       setAuditLoading(false);
+    }
+  };
+
+  const loadDelegatedPermissions = async (): Promise<void> => {
+    if (!isOwnerUser) return;
+    setDelegationsLoading(true);
+    try {
+      const res = await callKernelAction<{
+        capabilities: readonly string[];
+        delegations: DelegatedPermissionRecordDto[];
+      }>({
+        action: 'core.permission.listDelegated',
+        payload: {},
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setDelegations(res.delegations ?? []);
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setDelegationsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'staff' && isOwnerUser) {
+      void loadDelegatedPermissions();
+    }
+  }, [tab, isOwnerUser, props.bootstrap.users.length]);
+
+  useEffect(() => {
+    if (!selectedDelegateUserId && delegatableStaff[0]) {
+      setSelectedDelegateUserId(delegatableStaff[0].id);
+    }
+  }, [delegatableStaff.length, selectedDelegateUserId]);
+
+  const handleToggleDelegatedCapability = async (
+    userId: string,
+    permissionCode: string,
+    currentlyActive: boolean,
+  ): Promise<void> => {
+    const busyKey = `${userId}:${permissionCode}`;
+    setDelegationBusyKey(busyKey);
+    try {
+      await callKernelAction({
+        action: currentlyActive ? 'core.permission.revoke' : 'core.permission.grant',
+        payload: {
+          user_id: userId,
+          permission_code: permissionCode,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      props.notify(
+        'success',
+        currentlyActive
+          ? tx('تم سحب الصلاحية بنجاح.', 'Access revoked.')
+          : tx('تم تفويض الصلاحية بنجاح.', 'Access granted.'),
+      );
+      await loadDelegatedPermissions();
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setDelegationBusyKey(null);
     }
   };
 
@@ -975,74 +1052,198 @@ export function SettingsPage(props: {
       ) : null}
 
       {tab === 'staff' ? (
-        <Card className="overflow-hidden">
-          <div className="flex items-center justify-between border-b border-[var(--outline-subtle)] px-5 py-3.5">
-            <h3 className="text-sm font-bold text-[var(--ink-primary)]">
-              {tx('فريق العمل والصلاحيات', 'Team & Permissions')}
-            </h3>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setStaffBranchId(activeBranchId);
-                setStaffDrawerOpen(true);
-              }}
-              icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
-            >
-              {tx('إضافة موظف', 'Add Staff')}
-            </Button>
-          </div>
-          <table className="w-full text-right text-xs">
-            <thead className="border-b border-[var(--outline-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
-              <tr>
-                <th className="px-4 py-3 font-semibold">{tx('الاسم', 'Name')}</th>
-                <th className="px-4 py-3 font-semibold">{tx('الدور', 'Role')}</th>
-                <th className="px-4 py-3 font-semibold">{tx('حد الخصم', 'Discount Limit')}</th>
-                <th className="px-4 py-3 font-semibold">{tx('الأمان', 'Security')}</th>
-                <th className="px-4 py-3 font-semibold">{t('actions')}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--outline-subtle)]">
-              {props.bootstrap.users.map((u) => (
-                <tr key={u.id} className="hover:bg-[var(--surface-subtle)]">
-                  <td className="px-4 py-3 font-bold text-[var(--ink-primary)]">{u.name}</td>
-                  <td className="px-4 py-3">
-                    <Badge
-                      tone={u.role_code === 'owner' || u.role_code === 'manager' ? 'info' : 'neutral'}
-                    >
-                      {ROLE_AR[u.role_code] ?? u.role_name}
-                    </Badge>
-                  </td>
-                  <td className="px-4 py-3 tabular-nums">
-                    {(u.max_order_discount_bps / 100).toFixed(0)}%
-                  </td>
-                  <td className="px-4 py-3 font-semibold text-[var(--tone-success-ink)]">
-                    {tx('رمز PIN محمي', 'Protected PIN')}
-                  </td>
-                  <td className="px-4 py-3">
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => {
-                        setEditingUser(u);
-                        setEditUserName(u.name);
-                        setEditUserRoleId(u.role_id ?? `role_${u.role_code}`);
-                        setEditUserBranchId(u.branch_id ?? activeBranchId);
-                        setEditUserPin('');
-                        setEditUserActive(true);
-                      }}
-                      icon={<Edit3 className="h-3.5 w-3.5" />}
-                    >
-                      {t('edit')}
-                    </Button>
-                  </td>
+        <div className="space-y-6">
+          <Card className="overflow-hidden">
+            <div className="flex items-center justify-between border-b border-[var(--outline-subtle)] px-5 py-3.5">
+              <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                {tx('فريق العمل والصلاحيات', 'Team & Permissions')}
+              </h3>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setStaffBranchId(activeBranchId);
+                  setStaffDrawerOpen(true);
+                }}
+                icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+              >
+                {tx('إضافة موظف', 'Add Staff')}
+              </Button>
+            </div>
+            <table className="w-full text-right text-xs">
+              <thead className="border-b border-[var(--outline-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">{tx('الاسم', 'Name')}</th>
+                  <th className="px-4 py-3 font-semibold">{tx('الدور', 'Role')}</th>
+                  <th className="px-4 py-3 font-semibold">{tx('حد الخصم', 'Discount Limit')}</th>
+                  <th className="px-4 py-3 font-semibold">{tx('الأمان', 'Security')}</th>
+                  <th className="px-4 py-3 font-semibold">{t('actions')}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </Card>
+              </thead>
+              <tbody className="divide-y divide-[var(--outline-subtle)]">
+                {props.bootstrap.users.map((u) => (
+                  <tr key={u.id} className="hover:bg-[var(--surface-subtle)]">
+                    <td className="px-4 py-3 font-bold text-[var(--ink-primary)]">{u.name}</td>
+                    <td className="px-4 py-3">
+                      <Badge
+                        tone={u.role_code === 'owner' || u.role_code === 'manager' ? 'info' : 'neutral'}
+                      >
+                        {ROLE_AR[u.role_code] ?? u.role_name}
+                      </Badge>
+                    </td>
+                    <td className="px-4 py-3 tabular-nums">
+                      {(u.max_order_discount_bps / 100).toFixed(0)}%
+                    </td>
+                    <td className="px-4 py-3 font-semibold text-[var(--tone-success-ink)]">
+                      {tx('رمز PIN محمي', 'Protected PIN')}
+                    </td>
+                    <td className="px-4 py-3">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setEditingUser(u);
+                          setEditUserName(u.name);
+                          setEditUserRoleId(u.role_id ?? `role_${u.role_code}`);
+                          setEditUserBranchId(u.branch_id ?? activeBranchId);
+                          setEditUserPin('');
+                          setEditUserActive(true);
+                        }}
+                        icon={<Edit3 className="h-3.5 w-3.5" />}
+                      >
+                        {t('edit')}
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Card>
+
+          {isOwnerUser ? (
+            <Card className="p-5">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+                  <div>
+                    <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                      {tx('تفويض الصلاحيات', 'Delegated Access')}
+                    </h3>
+                    <p className="text-xs text-[var(--ink-muted)]">
+                      {tx(
+                        'منح أو سحب صلاحيات العمليات المحاسبية والمخزنية الحساسة لأي موظف نشط بضغطة واحدة',
+                        'Grant or revoke sensitive ERP capabilities to any active employee with 1 click',
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label={tx('اختر الموظف للتفويض', 'Select Employee')}
+                    value={selectedDelegateUserId}
+                    onChange={(e) => setSelectedDelegateUserId(e.target.value)}
+                    className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)]"
+                  >
+                    {delegatableStaff.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.name} ({ROLE_AR[emp.role_code] ?? emp.role_name})
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void loadDelegatedPermissions()}
+                    icon={<RefreshCw className={`h-3.5 w-3.5 ${delegationsLoading ? 'animate-spin' : ''}`} />}
+                  >
+                    {t('refresh')}
+                  </Button>
+                </div>
+              </div>
+
+              {delegatableStaff.length === 0 ? (
+                <div className="rounded-[var(--radius-card)] bg-[var(--surface-subtle)] p-4 text-center text-xs text-[var(--ink-muted)]">
+                  {tx('لا يوجد موظفون متاحون للتفويض حالياً.', 'No eligible staff members available.')}
+                </div>
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {PHASE13_CAPABILITY_ITEMS.map((cap) => {
+                    const activeGrant = delegations.find(
+                      (d) =>
+                        d.active &&
+                        d.user_id === selectedDelegateUserId &&
+                        d.permission_code === cap.code,
+                    );
+                    const isGranted = Boolean(activeGrant);
+                    const busy = delegationBusyKey === `${selectedDelegateUserId}:${cap.code}`;
+                    return (
+                      <div
+                        key={cap.code}
+                        className={`flex flex-col justify-between gap-3 rounded-[var(--radius-card)] border p-3.5 text-xs ${
+                          isGranted
+                            ? 'border-[var(--tone-success-border)] bg-[var(--tone-success-bg)]'
+                            : 'border-[var(--outline-subtle)] bg-[var(--surface-base)]'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-bold text-[var(--ink-primary)]">
+                            {tx(cap.ar, cap.en)}
+                          </span>
+                          <Badge tone={isGranted ? 'success' : 'neutral'}>
+                            {isGranted ? tx('مفوض', 'Active') : tx('للمالك', 'Owner')}
+                          </Badge>
+                        </div>
+                        <Button
+                          type="button"
+                          variant={isGranted ? 'danger' : 'primary'}
+                          size="sm"
+                          disabled={busy || !selectedDelegateUserId}
+                          loading={busy}
+                          onClick={() =>
+                            void handleToggleDelegatedCapability(
+                              selectedDelegateUserId,
+                              cap.code,
+                              isGranted,
+                            )
+                          }
+                        >
+                          {isGranted
+                            ? tx('سحب الصلاحية', 'Revoke')
+                            : tx('تفويض صلاحية', 'Grant Access')}
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {delegations.filter((d) => d.active).length > 0 ? (
+                <div className="mt-4 border-t border-[var(--outline-subtle)] pt-3.5 text-xs">
+                  <div className="mb-2 font-bold text-[var(--ink-secondary)]">
+                    {tx('التفويضات النشطة حالياً', 'Active Delegations')}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {delegations
+                      .filter((d) => d.active)
+                      .map((d) => {
+                        const meta = PHASE13_CAPABILITY_ITEMS.find(
+                          (c) => c.code === d.permission_code,
+                        );
+                        return (
+                          <Badge key={d.id} tone="info">
+                            {d.user_name}: {meta ? tx(meta.ar, meta.en) : d.permission_code}
+                          </Badge>
+                        );
+                      })}
+                  </div>
+                </div>
+              ) : null}
+            </Card>
+          ) : null}
+        </div>
       ) : null}
 
       {tab === 'printing' ? (

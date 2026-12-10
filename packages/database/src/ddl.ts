@@ -1395,6 +1395,21 @@ export function dropAllSchemaObjects(db: DatabaseSync): void {
     for (const trigger of ALL_TRIGGER_NAMES) {
       db.exec(`DROP TRIGGER IF EXISTS ${trigger};`);
     }
+    const v26Tables = [
+      'period_closing_vouchers',
+      'fiscal_years',
+      'warehouse_item_costs',
+      'stock_transfer_lines',
+      'stock_transfers',
+      'payment_entry_references',
+      'payment_entries',
+      'journal_vouchers',
+      'cost_centers',
+      'user_delegated_permissions',
+    ];
+    for (const table of v26Tables) {
+      db.exec(`DROP TABLE IF EXISTS ${table};`);
+    }
     for (const table of ALL_TABLE_NAMES_DROP_ORDER) {
       db.exec(`DROP TABLE IF EXISTS ${table};`);
     }
