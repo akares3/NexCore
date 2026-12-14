@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { isV26SchemaApplied } from '@nexcore/database';
 
 function asNonEmptyString(raw: unknown): string | null {
   return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
@@ -171,6 +172,14 @@ function resolveBranchIdFromPayloadDepth(
 
   const transferId = asNonEmptyString(obj['transfer_id']);
   if (transferId) {
+    if (isV26SchemaApplied(db)) {
+      const sqlTrf = db
+        .prepare('SELECT from_branch_id FROM stock_transfers WHERE id = ?')
+        .get(transferId) as { from_branch_id: string } | undefined;
+      if (sqlTrf?.from_branch_id) {
+        return sqlTrf.from_branch_id;
+      }
+    }
     const row = db
       .prepare('SELECT branch_id FROM settings WHERE key = ?')
       .get(`stock_transfer:${transferId}`) as { branch_id: string } | undefined;
@@ -186,6 +195,73 @@ function resolveBranchIdFromPayloadDepth(
       .get(purchaseInvoiceId) as { branch_id: string } | undefined;
     if (inv?.branch_id) {
       return inv.branch_id;
+    }
+  }
+
+  const expenseId = asNonEmptyString(obj['expense_id']);
+  if (expenseId) {
+    const exp = db
+      .prepare('SELECT branch_id FROM expenses WHERE id = ?')
+      .get(expenseId) as { branch_id: string } | undefined;
+    if (exp?.branch_id) {
+      return exp.branch_id;
+    }
+  }
+
+  const stockCountId = asNonEmptyString(obj['stock_count_id']);
+  if (stockCountId) {
+    const sc = db
+      .prepare(
+        `SELECT w.branch_id
+         FROM stock_counts sc
+         JOIN warehouses w ON w.id = sc.warehouse_id
+         WHERE sc.id = ?`,
+      )
+      .get(stockCountId) as { branch_id: string } | undefined;
+    if (sc?.branch_id) {
+      return sc.branch_id;
+    }
+  }
+
+  const periodId = asNonEmptyString(obj['period_id']);
+  if (periodId) {
+    const per = db
+      .prepare('SELECT branch_id FROM accounting_periods WHERE id = ?')
+      .get(periodId) as { branch_id: string } | undefined;
+    if (per?.branch_id) {
+      return per.branch_id;
+    }
+  }
+
+  if (isV26SchemaApplied(db)) {
+    const journalVoucherId = asNonEmptyString(obj['journal_voucher_id']);
+    if (journalVoucherId) {
+      const jv = db
+        .prepare('SELECT branch_id FROM journal_vouchers WHERE id = ?')
+        .get(journalVoucherId) as { branch_id: string } | undefined;
+      if (jv?.branch_id) {
+        return jv.branch_id;
+      }
+    }
+
+    const paymentEntryId = asNonEmptyString(obj['payment_entry_id']);
+    if (paymentEntryId) {
+      const pe = db
+        .prepare('SELECT branch_id FROM payment_entries WHERE id = ?')
+        .get(paymentEntryId) as { branch_id: string } | undefined;
+      if (pe?.branch_id) {
+        return pe.branch_id;
+      }
+    }
+
+    const pcvId = asNonEmptyString(obj['period_closing_voucher_id']);
+    if (pcvId) {
+      const pcv = db
+        .prepare('SELECT branch_id FROM period_closing_vouchers WHERE id = ?')
+        .get(pcvId) as { branch_id: string } | undefined;
+      if (pcv?.branch_id) {
+        return pcv.branch_id;
+      }
     }
   }
 

@@ -9,6 +9,7 @@ import {
   executeRegisteredAction,
   hashPinOrPassword,
   listRegisteredActions,
+  resolveBranchIdFromPayload,
 } from '@nexcore/core';
 import {
   ALL_TRIGGER_NAMES,
@@ -62,7 +63,7 @@ import {
   type TransferSubmitOutput,
   type WarehouseCostListOutput,
 } from '@nexcore/inventory';
-import '@nexcore/pos';
+import { computeShiftExpectedTotals } from '@nexcore/pos';
 import {
   NexCorePluginHarness,
   type AgingReportOutput,
@@ -872,7 +873,7 @@ describe('Phase 13-Core — ERPNext-Aligned Accounting & Inventory Foundations (
           shift_id: shift.shift_id,
           category_id: 'expcat_maint',
           amount_piasters: 12_000,
-          paid_from_account_role: 'main_safe',
+          paid_from_account_role: 'cash_drawer',
           entry_date: today,
           save_as_draft: true,
           notes: 'مسودة مصروف صيانة',
@@ -881,6 +882,14 @@ describe('Phase 13-Core — ERPNext-Aligned Accounting & Inventory Foundations (
       ).data as ExpenseRecordOutput;
       expect(draftExp.docstatus).toBe(0);
       expect(draftExp.journal_entry_id).toBeNull();
+      // Draft cash_drawer expense MUST NOT deduct from expected shift cash or fail outbox reconciliation
+      expect(computeShiftExpectedTotals(db, shift.shift_id).drawer_expenses_piasters).toBe(0);
+      const reconcileWithDraft = executeRegisteredAction(
+        'accounting.reconcile.outbox',
+        { branch_id: 'branch_br1', shift_id: shift.shift_id },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+      ).data as { unposted_expenses_count: number };
+      expect(reconcileWithDraft.unposted_expenses_count).toBe(0);
 
       const subExp = executeRegisteredAction(
         'accounting.expense.submit',
@@ -889,6 +898,7 @@ describe('Phase 13-Core — ERPNext-Aligned Accounting & Inventory Foundations (
       ).data as ExpenseSubmitOutput;
       expect(subExp.docstatus).toBe(1);
       expect(subExp.journal_entry_id).toBeTruthy();
+      expect(computeShiftExpectedTotals(db, shift.shift_id).drawer_expenses_piasters).toBe(12_000);
       assertZeroParity();
 
       const canExp = executeRegisteredAction(
@@ -898,6 +908,8 @@ describe('Phase 13-Core — ERPNext-Aligned Accounting & Inventory Foundations (
       ).data as ExpenseCancelOutput;
       expect(canExp.docstatus).toBe(2);
       expect(canExp.reversal_journal_entry_id).toBeTruthy();
+      // Cancelled cash_drawer expense MUST NOT remain deducted from expected shift cash
+      expect(computeShiftExpectedTotals(db, shift.shift_id).drawer_expenses_piasters).toBe(0);
       assertZeroParity();
 
       const amendExp = executeRegisteredAction(
@@ -1668,6 +1680,92 @@ describe('Phase 13-Core — ERPNext-Aligned Accounting & Inventory Foundations (
         { db, actorType: 'user', actorId: accountantId, deviceId: 'device_srv_br1' },
       ).data as WarehouseCostListOutput;
       expect(accountantCosts.costs.find((c) => c.warehouse_id === whB.warehouse_id)?.avg_cost_milli_piasters).toBe(553_846);
+
+      // POS ready_item sale in Wh A uses Wh A's independent per-warehouse moving average (NOT blended global avg)
+      const bottle = executeRegisteredAction(
+        'inventory.item.create',
+        {
+          sku: 'P13-T06-WATER',
+          name: 'مياه معدنية',
+          category_id: 'cat_default',
+          item_type: 'ready_item',
+          base_unit: 'piece',
+          purchase_unit_name: 'زجاجة',
+          conversion_to_base: 1,
+          sale_price_piasters: 3_000,
+          vat_applicable: 0,
+        },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+      ).data as { id: string };
+
+      // Wh A (default prep warehouse for branch_br1) buys 10 pcs @ 1,000 piasters = 10,000 piasters
+      executeRegisteredAction(
+        'inventory.purchase.recordWithGl',
+        {
+          branch_id: 'branch_br1',
+          warehouse_id: 'wh_br1_main',
+          supplier_id: supplier.id,
+          invoice_number: 'P13-T06-WAT-A',
+          invoice_date: today,
+          lines: [{ item_id: bottle.id, purchase_qty: 10, line_net_piasters: 10_000, line_vat_piasters: 0 }],
+        },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+      );
+
+      // Wh B buys 10 pcs @ 2,000 piasters = 20,000 piasters (global blended avg would be 1,500 piasters!)
+      executeRegisteredAction(
+        'inventory.purchase.recordWithGl',
+        {
+          branch_id: 'branch_br1',
+          warehouse_id: whB.warehouse_id,
+          supplier_id: supplier.id,
+          invoice_number: 'P13-T06-WAT-B',
+          invoice_date: today,
+          lines: [{ item_id: bottle.id, purchase_qty: 10, line_net_piasters: 20_000, line_vat_piasters: 0 }],
+        },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+      );
+
+      const posShift = executeRegisteredAction(
+        'pos.shift.open',
+        {
+          branch_id: 'branch_br1',
+          device_id: 'device_srv_br1',
+          cashier_user_id: 'user_owner_default',
+          tax_policy_id: 'tax_policy_br1_v1',
+          opening_float_piasters: 10_000,
+        },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+      ).data as { shift_id: string };
+      const posOrd = executeRegisteredAction(
+        'pos.order.create',
+        { branch_id: 'branch_br1', device_id: 'device_srv_br1', shift_id: posShift.shift_id, order_type: 'takeaway' },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+      ).data as { order_id: string };
+      executeRegisteredAction(
+        'pos.order.addItems',
+        { order_id: posOrd.order_id, items: [{ item_id: bottle.id, quantity: 4 }] },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+      );
+      executeRegisteredAction(
+        'pos.order.payAndComplete',
+        {
+          order_id: posOrd.order_id,
+          payments: [{ payment_method: 'cash', amount_piasters: 12_000, cash_tendered_piasters: 12_000 }],
+        },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: 'device_srv_br1' },
+      );
+
+      // Wh A MUST have booked exact 4 * 1,000 = 4,000 COGS (NOT 6,000), updated warehouse_item_costs to qty=6 & val=6,000!
+      const whABottleCost = getWarehouseItemCost(db, 'wh_br1_main', bottle.id);
+      expect(whABottleCost.qtyBaseUnits).toBe(6);
+      expect(whABottleCost.avgCostMilliPiasters).toBe(1_000_000);
+      expect(whABottleCost.totalValuationPiasters).toBe(6_000);
+      const whBBottleCost = getWarehouseItemCost(db, whB.warehouse_id, bottle.id);
+      expect(whBBottleCost.qtyBaseUnits).toBe(10);
+      expect(whBBottleCost.avgCostMilliPiasters).toBe(2_000_000);
+      expect(whBBottleCost.totalValuationPiasters).toBe(20_000);
+      expect(computeStockVsGlParity(db, { branchId: 'branch_br1' }).variance_piasters).toBe(0);
     } finally {
       db.close();
     }
@@ -2170,6 +2268,55 @@ describe('Phase 13-Core — ERPNext-Aligned Accounting & Inventory Foundations (
           { db, actorType: 'user', actorId: br1AccountantId, deviceId: 'device_srv_br1' },
         ),
       ).toThrow(/RBAC_DENIED/);
+
+      // 2c. resolveBranchIdFromPayload & explicit_only entitlement guard block Phase 13 actions when NexBooks is disabled ONLY on target branch_br2
+      const br2DraftJv = executeRegisteredAction(
+        'accounting.journalVoucher.create',
+        {
+          branch_id: branch2Setup.branch_id,
+          entry_date: todayIso,
+          description: 'مسودة فرع 2 لاختبار resolveBranchIdFromPayload',
+          save_as_draft: true,
+          lines: [
+            { account_id: 'acc_6030', debit_piasters: 3_000, credit_piasters: 0 },
+            { account_id: 'acc_1020', debit_piasters: 0, credit_piasters: 3_000 },
+          ],
+        },
+        { db, actorType: 'user', actorId: 'user_owner_default', deviceId: branch2Setup.device_id },
+      ).data as JournalVoucherCreateOutput;
+      expect(resolveBranchIdFromPayload(db, { journal_voucher_id: br2DraftJv.journal_voucher_id })).toBe(
+        branch2Setup.branch_id,
+      );
+
+      const harnessBr2 = new NexCorePluginHarness();
+      for (const depPlugin of [
+        'nexcore.plugin.nexpulse',
+        'nexcore.plugin.nexreports',
+        'nexcore.plugin.nexcash',
+        'nexcore.plugin.nexbooks',
+      ]) {
+        if (harnessBr2.isPluginEnabled(db, branch2Setup.branch_id, depPlugin)) {
+          harnessBr2.setPluginEnabled(db, branch2Setup.branch_id, depPlugin, false, {
+            actorId: 'user_owner_default',
+            deviceId: branch2Setup.device_id,
+          });
+        }
+      }
+      // Unscoped call (branchId: null, enforcePluginEntitlements: 'explicit_only') MUST still resolve branch_br2 and throw PLUGIN_DISABLED!
+      expect(() =>
+        executeRegisteredAction(
+          'accounting.journalVoucher.submit',
+          { journal_voucher_id: br2DraftJv.journal_voucher_id },
+          {
+            db,
+            actorType: 'user',
+            actorId: 'user_owner_default',
+            deviceId: branch2Setup.device_id,
+            branchId: null,
+            enforcePluginEntitlements: 'explicit_only',
+          },
+        ),
+      ).toThrow(/PLUGIN_DISABLED/);
 
       // 3. Disabling nexcore.plugin.nexbooks (after its dependent plugins) returns 403 PLUGIN_DISABLED for Phase 13 accounting actions
       const harness = new NexCorePluginHarness();

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { isV26SchemaApplied } from '@nexcore/database';
 import { computeShiftExpectedTotals } from '@nexcore/pos';
 import type {
   CourierSettlementSyncPayload,
@@ -223,13 +224,14 @@ export function computeLocalOwnerBranchSummary(
     summary.tip_payments_total_piasters -
     summary.refund_payments_total_piasters;
 
+  const v26Active = isV26SchemaApplied(db);
   const expRow = db
     .prepare(
       `SELECT
          COALESCE(SUM(amount_piasters), 0) AS total_expenses,
          COALESCE(SUM(CASE WHEN paid_from_account_role = 'cash_drawer' THEN amount_piasters ELSE 0 END), 0) AS drawer_expenses
        FROM expenses
-       WHERE branch_id = ?`,
+       WHERE branch_id = ?${v26Active ? ' AND docstatus = 1' : ''}`,
     )
     .get(branchId) as unknown as LocalExpenseSumRow | undefined;
 

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { isV26SchemaApplied } from '@nexcore/database';
 
 export interface ShiftExpectedTotals {
   shift_id: string;
@@ -75,11 +76,13 @@ export function computeShiftExpectedTotals(
     .get(shiftId) as { total: number } | undefined;
   const cashTipPayouts = Number(tipPayoutRow?.total ?? 0);
 
+  const v26Active = isV26SchemaApplied(db);
   const drawerExpenseRow = db
     .prepare(
       `SELECT COALESCE(SUM(amount_piasters), 0) AS total
        FROM expenses
-       WHERE shift_id = ? AND paid_from_account_role = 'cash_drawer'`,
+       WHERE shift_id = ?
+         AND paid_from_account_role = 'cash_drawer'${v26Active ? ' AND docstatus = 1' : ''}`,
     )
     .get(shiftId) as { total: number } | undefined;
   const drawerExpenses = Number(drawerExpenseRow?.total ?? 0);

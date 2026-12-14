@@ -1481,12 +1481,13 @@ export const accountingReconcileOutboxAction = defineAction<
       return Number(row?.cnt ?? 0);
     };
 
+    const v26Active = isV26SchemaApplied(ctx.db);
     const unpostedExpenses = Number(
       (
         ctx.db
           .prepare(
             `SELECT COUNT(*) AS cnt FROM expenses
-             WHERE branch_id = ? AND shift_id = ? AND accounting_status <> 'posted'`,
+             WHERE branch_id = ? AND shift_id = ? AND accounting_status <> 'posted'${v26Active ? ' AND docstatus <> 0' : ''}`,
           )
           .get(input.branch_id, input.shift_id) as { cnt: number } | undefined
       )?.cnt ?? 0,
@@ -2424,10 +2425,13 @@ export const accountingOverviewReadAction = defineAction<
       month: input.month,
     });
 
+    const v26Overview = isV26SchemaApplied(ctx.db);
     const expenses = ctx.db
       .prepare(
         `SELECT e.id, e.category_id, ec.name AS category_name, e.amount_piasters,
-                e.paid_from_account_role, e.notes, e.journal_entry_id, e.created_at,
+                e.paid_from_account_role, e.notes, e.journal_entry_id, e.created_at,${
+                  v26Overview ? '\n                e.docstatus, e.reversal_journal_entry_id,' : ''
+                }
                 u.name AS created_by_name, app.name AS approved_by_name
          FROM expenses e
          JOIN expense_categories ec ON ec.id = e.category_id

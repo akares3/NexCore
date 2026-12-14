@@ -4405,6 +4405,25 @@ export const accountingPeriodClosingCancelAction = defineAction<
       );
     }
 
+    const endYm = parseIsoYearMonth(pcv.period_end_date);
+    const endYmKey = endYm.year * 100 + endYm.month;
+    const laterClosedPeriod = ctx.db
+      .prepare(
+        `SELECT id, year, month
+         FROM accounting_periods
+         WHERE branch_id = ?
+           AND status = 'closed'
+           AND (year * 100 + month) > ?
+         ORDER BY year ASC, month ASC
+         LIMIT 1`,
+      )
+      .get(pcv.branch_id, endYmKey) as { id: string; year: number; month: number } | undefined;
+    if (laterClosedPeriod) {
+      throw new Error(
+        `FUTURE_PERIOD_OR_PCV_CLOSED: cannot cancel '${pcv.voucher_number}' while later period ${String(laterClosedPeriod.year)}-${String(laterClosedPeriod.month).padStart(2, '0')} (${laterClosedPeriod.id}) is closed`,
+      );
+    }
+
     const nowIso = new Date().toISOString();
     const actorId = ctx.actorId ?? 'user_owner_default';
     const months = enumerateYearMonthsInRange(pcv.period_start_date, pcv.period_end_date);

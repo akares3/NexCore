@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { assertPathWithinAllowedRoots } from '@nexcore/core';
+import { isV26SchemaApplied } from '@nexcore/database';
 import type { NexCorePluginHarness } from './plugin-registry.js';
 import type {
   CustomReportAggregation,
@@ -823,6 +824,7 @@ function queryDatasetRows(
   }
 
   if (dataset === 'expenses') {
+    const v26Active = isV26SchemaApplied(db);
     return db
       .prepare(
         `SELECT substr(e.created_at, 1, 10) AS entry_date,
@@ -837,7 +839,7 @@ function queryDatasetRows(
            AND (? IS NULL OR substr(e.created_at, 1, 10) <= ?)
            AND (? IS NULL OR e.branch_id = ?)
            AND (? IS NULL OR e.category_id = ?)
-           AND (? IS NULL OR lower(ec.name || ' ' || COALESCE(e.notes, '')) LIKE ?)
+           AND (? IS NULL OR lower(ec.name || ' ' || COALESCE(e.notes, '')) LIKE ?)${v26Active ? '\n           AND e.docstatus = 1' : ''}
          ORDER BY e.created_at DESC`,
       )
       .all(

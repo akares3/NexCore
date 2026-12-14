@@ -15,6 +15,7 @@ import {
 import {
   calculateRecipeCostAndRequirements,
   deductOrderRecipeStock,
+  getWarehouseItemCost,
   rebuildItemCostProjection,
 } from '@nexcore/inventory';
 import {
@@ -609,7 +610,20 @@ export const posOrderAddItemsAction = defineAction<OrderAddItemsInput, OrderAddI
         );
       }
 
-      let lineFoodCostMilli = itemRow.avg_cost_milli_piasters * lineInput.quantity;
+      const prepWhRow = ctx.db
+        .prepare(
+          `SELECT id
+           FROM warehouses
+           WHERE branch_id = ? AND is_active = 1
+           ORDER BY is_default_prep_warehouse DESC, created_at ASC
+           LIMIT 1`,
+        )
+        .get(order.branch_id) as { id: string } | undefined;
+      const warehouseUnitCostMilli = prepWhRow
+        ? getWarehouseItemCost(ctx.db, prepWhRow.id, itemRow.id).avgCostMilliPiasters
+        : itemRow.avg_cost_milli_piasters;
+
+      let lineFoodCostMilli = warehouseUnitCostMilli * lineInput.quantity;
       if (itemRow.item_type === 'recipe_item') {
         const hasRecipe = ctx.db
           .prepare('SELECT id FROM recipes WHERE parent_item_id = ? LIMIT 1')
@@ -640,6 +654,7 @@ export const posOrderAddItemsAction = defineAction<OrderAddItemsInput, OrderAddI
           lineInput.quantity,
           variantKey,
           lineInput.modifier_ids ?? [],
+          prepWhRow?.id,
         );
         lineFoodCostMilli = Math.round(recipeCalc.totalExactCostMilliPiasters);
       }
@@ -1914,8 +1929,10 @@ function deductReadyItemInventory(
     auto_86_on_zero_stock: number;
   };
 
-  const exactCostMilli = itemRow.avg_cost_milli_piasters * params.quantity;
-  const accumulatedMilli = exactCostMilli + itemRow.cost_remainder_milli_piasters;
+  const whCost = getWarehouseItemCost(db, params.warehouseId, params.itemId);
+  const unitCostMilli = whCost.avgCostMilliPiasters;
+  const exactCostMilli = unitCostMilli * params.quantity;
+  const accumulatedMilli = exactCostMilli + whCost.costRemainderMilliPiasters;
   const bookedCostPiasters = Math.max(0, Math.round(accumulatedMilli / 1000));
   const newRemainder = accumulatedMilli - bookedCostPiasters * 1000;
   const nowIso = new Date().toISOString();
@@ -1932,7 +1949,7 @@ function deductReadyItemInventory(
     params.warehouseId,
     params.itemId,
     -params.quantity,
-    itemRow.avg_cost_milli_piasters,
+    unitCostMilli,
     bookedCostPiasters,
     newRemainder,
     params.orderId,
@@ -1945,6 +1962,7 @@ function deductReadyItemInventory(
     newRemainder,
     params.itemId,
   );
+  rebuildItemCostProjection(db, params.itemId, params.warehouseId);
 
   if (itemRow.auto_86_on_zero_stock === 1) {
     const balanceRow = db
