@@ -396,14 +396,24 @@ export function formatEscPosDocument(
           readNumberField(item, 'line_total_piasters') ??
           readNumberField(item, 'unit_price_piasters');
         const notes = readStringField(item, 'notes');
+        const modsRaw = item['modifiers'];
+        const mods = Array.isArray(modsRaw)
+          ? modsRaw.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+          : [];
         const left = `${qty}x ${name}`;
         if (job.document_type === 'prep_ticket' || lineTotal === null) {
           lines.push(...wrapLine(left, cols));
+          if (mods.length > 0) {
+            lines.push(...wrapLine(`  + ${mods.join(', ')}`, cols));
+          }
           if (notes) {
             lines.push(...wrapLine(`  * ${notes}`, cols));
           }
         } else {
           lines.push(...formatTwoColumns(left, formatPiasters(lineTotal), cols));
+          if (mods.length > 0) {
+            lines.push(...wrapLine(`  + ${mods.join(', ')}`, cols));
+          }
         }
       }
       structuredRendered = true;
@@ -426,7 +436,14 @@ export function formatEscPosDocument(
               readStringField(item, 'item_name') ?? readStringField(item, 'name') ?? 'Item';
             const qty = readNumberField(item, 'quantity') ?? 1;
             const notes = readStringField(item, 'notes');
+            const modsRaw = item['modifiers'];
+            const mods = Array.isArray(modsRaw)
+              ? modsRaw.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+              : [];
             lines.push(...wrapLine(`${qty}x ${name}`, cols));
+            if (mods.length > 0) {
+              lines.push(...wrapLine(`  + ${mods.join(', ')}`, cols));
+            }
             if (notes) {
               lines.push(...wrapLine(`  * ${notes}`, cols));
             }

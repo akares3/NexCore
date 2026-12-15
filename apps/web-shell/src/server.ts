@@ -998,6 +998,7 @@ function buildBootstrapState(
     stock_matrix: matrixResult,
     item_metadata: metaByItemId,
     item_swatches: itemSwatches,
+    item_modifiers: {},
     open_shift: null,
     tax_policy: activeTaxPolicy ?? {
       id: activeTaxPolicyId,

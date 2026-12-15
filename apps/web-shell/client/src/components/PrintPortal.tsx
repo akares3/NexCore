@@ -13,6 +13,8 @@ export interface PrintableOrderItem {
   quantity: number;
   unit_price_piasters: number;
   line_total_piasters: number;
+  modifiers?: string[];
+  notes?: string | null;
   voided_at?: string | null;
 }
 
@@ -44,6 +46,7 @@ export interface PrintableOrderData {
   items: PrintableOrderItem[];
   payments?: PrintableOrderPayment[];
   is_reprint?: boolean;
+  is_precheck?: boolean;
 }
 
 export interface PrintableDailyCloseData {
@@ -62,6 +65,18 @@ export interface PrintableDailyCloseData {
   expected_cash_piasters: number | null;
   variance_cash_piasters: number | null;
   discrepancy_resolution?: string | null;
+  channel_totals?: {
+    dine_in_piasters: number | null;
+    takeaway_piasters: number | null;
+    delivery_piasters: number | null;
+    aggregator_piasters: number | null;
+    delivery_fees_piasters: number | null;
+    service_charge_piasters: number | null;
+    discounts_piasters: number | null;
+    paid_orders_count: number | null;
+    voided_orders_count: number | null;
+    open_orders_count: number | null;
+  } | null;
 }
 
 export interface PrintJobSpec {
@@ -192,7 +207,7 @@ export function ReceiptPreviewSurface(props: {
       {/* Document Title Banner */}
       <div className="my-2 border-y border-black py-1 text-center">
         <div className={isKitchen ? 'text-base font-black' : 'text-xs font-extrabold'}>
-          {docTitle}
+          {order?.is_precheck ? 'شيك مبدئي — غير مدفوع' : docTitle}
           {order?.is_reprint ? ' (نسخة معادة)' : ''}
         </div>
       </div>
@@ -263,7 +278,13 @@ export function ReceiptPreviewSurface(props: {
             {activeItems.map((it, idx) => (
               <tr key={`${it.item_name}-${idx}`} className="border-b border-dotted border-neutral-400">
                 <td className={`py-1.5 ${isKitchen ? 'text-sm font-extrabold' : 'font-semibold'}`}>
-                  {it.item_name}
+                  <div>{it.item_name}</div>
+                  {it.modifiers && it.modifiers.length > 0 ? (
+                    <div className="text-[10px] font-bold">+ {it.modifiers.join('، ')}</div>
+                  ) : null}
+                  {it.notes ? (
+                    <div className="text-[10px] font-bold">* {it.notes}</div>
+                  ) : null}
                 </td>
                 <td
                   className={`py-1.5 text-center tabular-nums ${
@@ -433,6 +454,62 @@ export function ReceiptPreviewSurface(props: {
               </div>
             ) : null}
           </div>
+          {dailyClose.channel_totals && dailyClose.channel_totals.paid_orders_count !== null ? (
+            <div className="my-1.5 border-t border-dashed border-black pt-1.5 space-y-1">
+              <div className="flex justify-between">
+                <span>صالة:</span>
+                <span className="tabular-nums">
+                  {formatEgp(dailyClose.channel_totals.dine_in_piasters ?? 0, 'ar')}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>تيك أواي:</span>
+                <span className="tabular-nums">
+                  {formatEgp(dailyClose.channel_totals.takeaway_piasters ?? 0, 'ar')}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>دليفري:</span>
+                <span className="tabular-nums">
+                  {formatEgp(dailyClose.channel_totals.delivery_piasters ?? 0, 'ar')}
+                </span>
+              </div>
+              {(dailyClose.channel_totals.delivery_fees_piasters ?? 0) > 0 ? (
+                <div className="flex justify-between">
+                  <span>رسوم التوصيل:</span>
+                  <span className="tabular-nums">
+                    {formatEgp(dailyClose.channel_totals.delivery_fees_piasters ?? 0, 'ar')}
+                  </span>
+                </div>
+              ) : null}
+              {(dailyClose.channel_totals.service_charge_piasters ?? 0) > 0 ? (
+                <div className="flex justify-between">
+                  <span>خدمة الصالة:</span>
+                  <span className="tabular-nums">
+                    {formatEgp(dailyClose.channel_totals.service_charge_piasters ?? 0, 'ar')}
+                  </span>
+                </div>
+              ) : null}
+              {(dailyClose.channel_totals.discounts_piasters ?? 0) > 0 ? (
+                <div className="flex justify-between">
+                  <span>الخصومات:</span>
+                  <span className="tabular-nums">
+                    -{formatEgp(dailyClose.channel_totals.discounts_piasters ?? 0, 'ar')}
+                  </span>
+                </div>
+              ) : null}
+              <div className="flex justify-between">
+                <span>فواتير ملغاة / مرتجعة:</span>
+                <span className="tabular-nums">{dailyClose.channel_totals.voided_orders_count ?? 0}</span>
+              </div>
+              {(dailyClose.channel_totals.open_orders_count ?? 0) > 0 ? (
+                <div className="flex justify-between">
+                  <span>أوردرات مفتوحة:</span>
+                  <span className="tabular-nums">{dailyClose.channel_totals.open_orders_count ?? 0}</span>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
 

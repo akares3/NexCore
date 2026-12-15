@@ -244,6 +244,24 @@ export function AccountingPage(props: {
   const [reopenReason, setReopenReason] = useState<string>('');
   const [reopenBusy, setReopenBusy] = useState<boolean>(false);
 
+  // Station 3: Optional Cost Centers on Expenses/Payments/Journals + Journal Vouchers lifecycle
+  const [expCostCenterId, setExpCostCenterId] = useState<string>('');
+  const [peCostCenterId, setPeCostCenterId] = useState<string>('');
+  const [jeCostCenterId, setJeCostCenterId] = useState<string>('');
+  const [journalVouchers, setJournalVouchers] = useState<
+    Array<{
+      id: string;
+      voucher_number: string;
+      entry_date: string;
+      description: string;
+      docstatus: 0 | 1 | 2;
+      amended_from: string | null;
+      journal_entry_id: string | null;
+      cost_center_id: string | null;
+    }>
+  >([]);
+  const [jvLifecycleBusyId, setJvLifecycleBusyId] = useState<string | null>(null);
+
   const reportsPluginEnabled = isBootstrapPluginEnabled(
     props.bootstrap,
     'nexcore.plugin.nexreports',
@@ -336,7 +354,7 @@ export function AccountingPage(props: {
   const loadPhase13Operations = async (): Promise<void> => {
     setPeLoading(true);
     try {
-      const [peRes, fyRes, pcvRes] = await Promise.all([
+      const [peRes, fyRes, pcvRes, jvRes] = await Promise.all([
         callKernelAction<{ payment_entries: PaymentEntryRecordDto[] }>({
           action: 'accounting.paymentEntry.list',
           payload: { branch_id: activeBranchId, limit: 25 },
@@ -355,9 +373,27 @@ export function AccountingPage(props: {
           actorId: props.user.id,
           deviceId: activeDeviceId,
         }),
+        callKernelAction<{
+          journal_vouchers: Array<{
+            id: string;
+            voucher_number: string;
+            entry_date: string;
+            description: string;
+            docstatus: 0 | 1 | 2;
+            amended_from: string | null;
+            journal_entry_id: string | null;
+            cost_center_id: string | null;
+          }>;
+        }>({
+          action: 'accounting.journalVoucher.list',
+          payload: { branch_id: activeBranchId, limit: 25 },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        }),
       ]);
       setPaymentEntries(peRes.payment_entries ?? []);
       setFiscalYears(fyRes.fiscal_years ?? []);
+      setJournalVouchers(jvRes.journal_vouchers ?? []);
       if (!pcvFiscalYearId && (fyRes.fiscal_years?.length ?? 0) > 0) {
         setPcvFiscalYearId(fyRes.fiscal_years[0]?.id ?? '');
       }
@@ -522,6 +558,7 @@ export function AccountingPage(props: {
           category_id: expCategoryId || props.bootstrap.expense_categories[0]?.id,
           amount_piasters: amtPiasters,
           paid_from_account_role: expPaidFrom,
+          cost_center_id: expCostCenterId || undefined,
           approved_by_user_id: approval?.approverUserId,
           notes: expNotes.trim() || undefined,
           entry_date: todayStr,
@@ -714,6 +751,7 @@ export function AccountingPage(props: {
           payment_account_role: peAccountRole,
           paid_amount_piasters: paidPiasters,
           posting_date: peDate || todayStr,
+          cost_center_id: peCostCenterId || undefined,
           notes: peNotes.trim() || undefined,
           save_as_draft: saveAsDraft,
           references,
@@ -883,20 +921,23 @@ export function AccountingPage(props: {
     }
   };
 
-  const buildManualJournalPayload = (): Record<string, unknown> => ({
+  const buildManualJournalPayload = (saveAsDraft = false): Record<string, unknown> => ({
     branch_id: activeBranchId,
     entry_date: jeDate || todayStr,
     description: jeDescription.trim() || tx('قيد يومي يدوي', 'Manual Journal Entry'),
+    cost_center_id: jeCostCenterId || undefined,
+    save_as_draft: saveAsDraft,
     lines: jeLines.map((line) => ({
       account_id: line.account_id,
       debit_piasters: parseEgpToPiasters(line.debit_egp),
       credit_piasters: parseEgpToPiasters(line.credit_egp),
+      cost_center_id: jeCostCenterId || undefined,
       memo: line.memo.trim() || null,
     })),
   });
 
-  const handlePostManualJournal = async (e: FormEvent): Promise<void> => {
-    e.preventDefault();
+  const handlePostManualJournal = async (e?: FormEvent, saveAsDraft = false): Promise<void> => {
+    e?.preventDefault();
     if (!canPostJournals) {
       props.notify('error', tx('الصلاحية للمالك أو المحاسب فقط.', 'Owner or accountant only.'));
       return;
@@ -904,8 +945,8 @@ export function AccountingPage(props: {
     setJeBusy(true);
     try {
       await callKernelAction({
-        action: 'accounting.journal.post',
-        payload: buildManualJournalPayload(),
+        action: 'accounting.journalVoucher.create',
+        payload: buildManualJournalPayload(saveAsDraft),
         actorId: props.user.id,
         deviceId: activeDeviceId,
       });
@@ -914,12 +955,56 @@ export function AccountingPage(props: {
         { account_id: 'acc_1020', debit_egp: '', credit_egp: '', memo: '' },
         { account_id: 'acc_3010', debit_egp: '', credit_egp: '', memo: '' },
       ]);
-      props.notify('success', tx('تم ترحيل القيد بنجاح.', 'Journal entry posted.'));
-      await Promise.all([loadOverview(), props.onRefresh()]);
+      props.notify(
+        'success',
+        saveAsDraft
+          ? tx('تم حفظ سند القيد كمسودة.', 'Journal voucher saved as draft.')
+          : tx('تم اعتماد وترحيل سند القيد بنجاح.', 'Journal voucher submitted and posted.'),
+      );
+      await Promise.all([loadOverview(), loadPhase13Operations(), props.onRefresh()]);
     } catch (err: unknown) {
       props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
     } finally {
       setJeBusy(false);
+    }
+  };
+
+  const handleJournalVoucherAction = async (
+    voucherId: string,
+    op: 'submit' | 'cancel' | 'amend',
+  ): Promise<void> => {
+    setJvLifecycleBusyId(voucherId);
+    try {
+      if (op === 'submit') {
+        await callKernelAction({
+          action: 'accounting.journalVoucher.submit',
+          payload: { journal_voucher_id: voucherId },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        });
+        props.notify('success', tx('تم اعتماد القيد وترحيله للدفتر.', 'Journal voucher submitted.'));
+      } else if (op === 'cancel') {
+        await callKernelAction({
+          action: 'accounting.journalVoucher.cancel',
+          payload: { journal_voucher_id: voucherId, reason: 'إلغاء سند قيد يدوي' },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        });
+        props.notify('success', tx('تم إلغاء سند القيد بقيد عكسي.', 'Journal voucher cancelled with reversal.'));
+      } else {
+        await callKernelAction({
+          action: 'accounting.journalVoucher.amend',
+          payload: { journal_voucher_id: voucherId },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        });
+        props.notify('success', tx('تم إنشاء مسودة معدّلة من سند القيد.', 'Amended draft voucher created.'));
+      }
+      await Promise.all([loadOverview(), loadPhase13Operations(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setJvLifecycleBusyId(null);
     }
   };
 
@@ -1402,7 +1487,13 @@ export function AccountingPage(props: {
                 `Expenses (${overview?.expenses.length ?? 0})`,
               ),
             },
-            { id: 'trial', label: tx('ميزان المراجعة (35 حساب)', 'Trial Balance (35)') },
+            {
+              id: 'trial',
+              label: tx(
+                `ميزان المراجعة (${overview?.balances.accounts.length ?? leafAccounts.length} حساب)`,
+                `Trial Balance (${overview?.balances.accounts.length ?? leafAccounts.length})`,
+              ),
+            },
             { id: 'journals', label: tx('سجل القيود والفترات', 'Journals & Periods') },
             { id: 'operations', label: tx('عمليات محاسبية', 'Accounting Ops') },
           ] as const
@@ -1875,7 +1966,7 @@ export function AccountingPage(props: {
                 }}
                 className="space-y-3 text-xs"
               >
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-3 sm:grid-cols-3">
                   <div>
                     <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
                       {tx('تاريخ القيد', 'Entry Date')}
@@ -1899,6 +1990,23 @@ export function AccountingPage(props: {
                       className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
                       required
                     />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                      {tx('مركز التكلفة (اختياري)', 'Cost Center (Optional)')}
+                    </label>
+                    <select
+                      value={jeCostCenterId}
+                      onChange={(e) => setJeCostCenterId(e.target.value)}
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-semibold"
+                    >
+                      <option value="">{tx('افتراضي الفرع', 'Branch Default')}</option>
+                      {leafCostCenters.map((cc) => (
+                        <option key={cc.id} value={cc.id}>
+                          {cc.code} — {cc.name}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
 
@@ -1989,18 +2097,27 @@ export function AccountingPage(props: {
                   >
                     {tx('إضافة سطر', 'Add Line')}
                   </Button>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
                       variant="secondary"
                       size="sm"
                       disabled={previewBusy}
                       onClick={() =>
-                        void runLedgerPreview('accounting.journal.post', buildManualJournalPayload())
+                        void runLedgerPreview('accounting.journal.post', buildManualJournalPayload(false))
                       }
                       icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
                     >
                       {tx('معاينة القيد', 'Preview Ledger')}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={jeBusy || !canPostJournals}
+                      onClick={() => void handlePostManualJournal(undefined, true)}
+                    >
+                      {tx('حفظ كمسودة', 'Save Draft')}
                     </Button>
                     <Button
                       type="submit"
@@ -2013,6 +2130,80 @@ export function AccountingPage(props: {
                     </Button>
                   </div>
                 </div>
+                {journalVouchers.length > 0 ? (
+                  <div className="mt-4 space-y-2 border-t border-[var(--outline-subtle)] pt-3">
+                    <div className="font-bold text-[var(--ink-primary)]">
+                      {tx('سندات القيود اليدوية', 'Manual Journal Vouchers')} ({journalVouchers.length})
+                    </div>
+                    <div className="max-h-48 space-y-1.5 overflow-y-auto">
+                      {journalVouchers.map((jv) => (
+                        <div
+                          key={jv.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-2.5 py-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 font-bold text-[var(--ink-primary)]">
+                              <span className="tabular-nums">{jv.voucher_number}</span>
+                              <Badge
+                                tone={
+                                  jv.docstatus === 1
+                                    ? 'success'
+                                    : jv.docstatus === 2
+                                      ? 'danger'
+                                      : 'warning'
+                                }
+                              >
+                                {jv.docstatus === 1
+                                  ? tx('معتمد', 'Submitted')
+                                  : jv.docstatus === 2
+                                    ? tx('ملغي', 'Cancelled')
+                                    : tx('مسودة', 'Draft')}
+                              </Badge>
+                            </div>
+                            <div className="truncate text-[11px] text-[var(--ink-muted)]">
+                              {jv.entry_date} · {jv.description}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {jv.docstatus === 0 ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="primary"
+                                loading={jvLifecycleBusyId === jv.id}
+                                onClick={() => void handleJournalVoucherAction(jv.id, 'submit')}
+                              >
+                                {tx('اعتماد', 'Submit')}
+                              </Button>
+                            ) : null}
+                            {jv.docstatus === 1 ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="danger"
+                                loading={jvLifecycleBusyId === jv.id}
+                                onClick={() => void handleJournalVoucherAction(jv.id, 'cancel')}
+                              >
+                                {tx('إلغاء', 'Cancel')}
+                              </Button>
+                            ) : null}
+                            {jv.docstatus === 2 ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                loading={jvLifecycleBusyId === jv.id}
+                                onClick={() => void handleJournalVoucherAction(jv.id, 'amend')}
+                              >
+                                {tx('تعديل', 'Amend')}
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </form>
             </Card>
 
@@ -2131,6 +2322,80 @@ export function AccountingPage(props: {
                     {tx('تحويل المبلغ', 'Transfer Funds')}
                   </Button>
                 </div>
+                {journalVouchers.length > 0 ? (
+                  <div className="mt-4 space-y-2 border-t border-[var(--outline-subtle)] pt-3">
+                    <div className="font-bold text-[var(--ink-primary)]">
+                      {tx('سندات القيود اليدوية', 'Manual Journal Vouchers')} ({journalVouchers.length})
+                    </div>
+                    <div className="max-h-48 space-y-1.5 overflow-y-auto">
+                      {journalVouchers.map((jv) => (
+                        <div
+                          key={jv.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-2.5 py-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 font-bold text-[var(--ink-primary)]">
+                              <span className="tabular-nums">{jv.voucher_number}</span>
+                              <Badge
+                                tone={
+                                  jv.docstatus === 1
+                                    ? 'success'
+                                    : jv.docstatus === 2
+                                      ? 'danger'
+                                      : 'warning'
+                                }
+                              >
+                                {jv.docstatus === 1
+                                  ? tx('معتمد', 'Submitted')
+                                  : jv.docstatus === 2
+                                    ? tx('ملغي', 'Cancelled')
+                                    : tx('مسودة', 'Draft')}
+                              </Badge>
+                            </div>
+                            <div className="truncate text-[11px] text-[var(--ink-muted)]">
+                              {jv.entry_date} · {jv.description}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {jv.docstatus === 0 ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="primary"
+                                loading={jvLifecycleBusyId === jv.id}
+                                onClick={() => void handleJournalVoucherAction(jv.id, 'submit')}
+                              >
+                                {tx('اعتماد', 'Submit')}
+                              </Button>
+                            ) : null}
+                            {jv.docstatus === 1 ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="danger"
+                                loading={jvLifecycleBusyId === jv.id}
+                                onClick={() => void handleJournalVoucherAction(jv.id, 'cancel')}
+                              >
+                                {tx('إلغاء', 'Cancel')}
+                              </Button>
+                            ) : null}
+                            {jv.docstatus === 2 ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                loading={jvLifecycleBusyId === jv.id}
+                                onClick={() => void handleJournalVoucherAction(jv.id, 'amend')}
+                              >
+                                {tx('تعديل', 'Amend')}
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </form>
             </Card>
           </div>
@@ -2710,6 +2975,26 @@ export function AccountingPage(props: {
             </select>
           </div>
 
+          {leafCostCenters.length > 0 ? (
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('مركز التكلفة (اختياري)', 'Cost Center (Optional)')}
+              </label>
+              <select
+                value={expCostCenterId}
+                onChange={(e) => setExpCostCenterId(e.target.value)}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
+              >
+                <option value="">{tx('افتراضي الفرع', 'Branch Default')}</option>
+                {leafCostCenters.map((cc) => (
+                  <option key={cc.id} value={cc.id}>
+                    {cc.code} — {cc.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
           <div>
             <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
               البيان / ملاحظات
@@ -3159,6 +3444,26 @@ export function AccountingPage(props: {
                   />
                 </div>
               ))}
+            </div>
+          ) : null}
+
+          {leafCostCenters.length > 0 ? (
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('مركز التكلفة (اختياري)', 'Cost Center (Optional)')}
+              </label>
+              <select
+                value={peCostCenterId}
+                onChange={(e) => setPeCostCenterId(e.target.value)}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
+              >
+                <option value="">{tx('افتراضي الفرع', 'Branch Default')}</option>
+                {leafCostCenters.map((cc) => (
+                  <option key={cc.id} value={cc.id}>
+                    {cc.code} — {cc.name}
+                  </option>
+                ))}
+              </select>
             </div>
           ) : null}
 

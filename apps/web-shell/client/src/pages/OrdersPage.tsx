@@ -113,12 +113,14 @@ export function OrdersPage(props: {
   const [contextLoading, setContextLoading] = useState<boolean>(false);
   const [contextError, setContextError] = useState<string | null>(null);
 
-  // Refund drawer subform
+  // Refund & Void Open Order drawer subform
   const [refundAmountEgp, setRefundAmountEgp] = useState<string>('');
   const [refundRestock, setRefundRestock] = useState<boolean>(true);
   const [refundReason, setRefundReason] = useState<string>('مرتجع عميل بالفاتورة');
   const [pinModalOpen, setPinModalOpen] = useState<boolean>(false);
   const [refundBusy, setRefundBusy] = useState<boolean>(false);
+  const [voidReason, setVoidReason] = useState<string>('');
+  const [voidBusy, setVoidBusy] = useState<boolean>(false);
 
   const activeBranchId = props.bootstrap.active_branch_id;
   const activeDeviceId =
@@ -974,7 +976,17 @@ export function OrdersPage(props: {
                     {selectedOrder.items.map((it) => (
                       <tr key={it.id} className={it.voided_at ? 'line-through opacity-45' : ''}>
                         <td className="px-3 py-2 font-semibold text-[var(--ink-primary)]">
-                          {it.item_name}
+                          <div>{it.item_name}</div>
+                          {it.modifiers && it.modifiers.length > 0 ? (
+                            <div className="text-[11px] text-[var(--tone-info-ink)]">
+                              + {it.modifiers.join('، ')}
+                            </div>
+                          ) : null}
+                          {it.notes ? (
+                            <div className="text-[11px] text-[var(--tone-warning-ink)]">
+                              * {it.notes}
+                            </div>
+                          ) : null}
                         </td>
                         <td className="px-3 py-2 tabular-nums">{it.quantity}</td>
                         <td className="px-3 py-2 tabular-nums">
@@ -1170,6 +1182,66 @@ export function OrdersPage(props: {
                 {t('posReprintA4')}
               </Button>
             </div>
+
+            {/* Void Open Order Section */}
+            {selectedOrder.status === 'open' || selectedOrder.status === 'on_hold' ? (
+              <div className="space-y-3 rounded-[var(--radius-card)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-4">
+                <div className="flex items-center gap-2 font-bold text-[var(--tone-warning-ink)]">
+                  <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                  <span>{tx('إلغاء الطلب المفتوح', 'Cancel Open Order')}</span>
+                </div>
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="min-w-[200px] flex-1">
+                    <label className="mb-1 block font-semibold text-[var(--ink-primary)]">
+                      {tx('سبب الإلغاء', 'Cancellation Reason')}
+                    </label>
+                    <input
+                      type="text"
+                      value={voidReason}
+                      onChange={(e) => setVoidReason(e.target.value)}
+                      placeholder={tx('مثال: تراجع العميل عن الطلب', 'e.g. Customer changed mind')}
+                      className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="danger"
+                    size="sm"
+                    loading={voidBusy}
+                    onClick={() => {
+                      const reason = voidReason.trim();
+                      if (!reason) {
+                        props.notify('error', tx('اكتب سبب إلغاء الطلب أولاً.', 'Enter cancellation reason first.'));
+                        return;
+                      }
+                      setVoidBusy(true);
+                      void callKernelAction({
+                        action: 'pos.order.voidOrder',
+                        payload: {
+                          order_id: selectedOrder.id,
+                          reason,
+                          approved_by_user_id: props.user.id,
+                        },
+                        actorId: props.user.id,
+                        deviceId: activeDeviceId,
+                      })
+                        .then(async () => {
+                          setVoidReason('');
+                          closeOrderDrawer();
+                          props.notify('success', tx('تم إلغاء الطلب وتحرير الطاولة بنجاح.', 'Open order cancelled cleanly.'));
+                          await Promise.all([loadOrders(), props.onRefresh()]);
+                        })
+                        .catch((err: unknown) => {
+                          props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+                        })
+                        .finally(() => setVoidBusy(false));
+                    }}
+                  >
+                    {tx('إلغاء الطلب', 'Cancel Order')}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
 
             {/* Refund Section for completed orders */}
             {selectedOrder.status === 'completed' ? (

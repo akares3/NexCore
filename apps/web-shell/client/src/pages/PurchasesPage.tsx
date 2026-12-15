@@ -1361,11 +1361,10 @@ export function PurchasesPage(props: {
               <div>
                 <div>
                   {tx(
-                    'تنبيه: توجد فاتورة مسجلة بنفس الرقم أو نفس المبلغ لهذا المورد!',
-                    'Warning: a matching or identical supplier invoice already exists.',
+                    'تنبيه: توجد فاتورة مسجلة بنفس الرقم أو بنفس المبلغ لهذا المورد مؤخراً — يرجى المراجعة قبل الاعتماد.',
+                    'Warning: a matching or similar supplier invoice already exists recently — please review before posting.',
                   )}
                 </div>
-                <div className="mt-0.5 text-[11px] opacity-80">{dupPurchaseWarnings.join(' • ')}</div>
               </div>
             </div>
           ) : null}

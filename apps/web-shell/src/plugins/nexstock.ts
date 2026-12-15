@@ -19,8 +19,58 @@ export const nexstockServerPlugin: RuntimePluginDefinition = {
       if (!enabled) {
         enrichCtx.payload['suppliers'] = [];
         enrichCtx.payload['transfers'] = [];
+        enrichCtx.payload['item_modifiers'] = {};
         return;
       }
+      const modRes = executeRegisteredAction(
+        'inventory.modifier.list',
+        {},
+        { db: enrichCtx.db, actorType: 'system', branchId: enrichCtx.branchId },
+      ).data as {
+        groups: Array<{
+          id: string;
+          name: string;
+          min_select: number;
+          max_select: number;
+          modifiers: Array<{
+            id: string;
+            name: string;
+            modifier_behavior: 'add' | 'free_note' | 'exclude';
+            price_piasters: number;
+          }>;
+          linked_items: Array<{ item_id: string; sort_order: number }>;
+        }>;
+      };
+      const itemModifiers: Record<
+        string,
+        Array<{
+          id: string;
+          name: string;
+          min_select: number;
+          max_select: number;
+          modifiers: Array<{
+            id: string;
+            name: string;
+            modifier_behavior: 'add' | 'free_note' | 'exclude';
+            price_piasters: number;
+          }>;
+        }>
+      > = {};
+      for (const grp of modRes.groups ?? []) {
+        for (const link of grp.linked_items ?? []) {
+          const list = itemModifiers[link.item_id] ?? [];
+          list.push({
+            id: grp.id,
+            name: grp.name,
+            min_select: grp.min_select,
+            max_select: grp.max_select,
+            modifiers: grp.modifiers,
+          });
+          itemModifiers[link.item_id] = list;
+        }
+      }
+      enrichCtx.payload['item_modifiers'] = itemModifiers;
+
       const supRes = executeRegisteredAction(
         'inventory.supplier.list',
         {},

@@ -2022,6 +2022,7 @@ export interface BranchLetterheadConfig {
   tax_id: string;
   footer_note: string;
   default_paper_width: PrintPaperWidth;
+  default_delivery_fee_piasters?: number;
 }
 
 export interface ReceiptTemplateDefinition {
@@ -2150,6 +2151,7 @@ function loadPrintConfigForBranch(db: DatabaseSync, branchId: string): PrintTemp
     tax_id: '',
     footer_note: 'شكراً لتعاملكم معنا',
     default_paper_width: '80mm',
+    default_delivery_fee_piasters: 0,
   };
 
   const lhRow = db
@@ -2277,9 +2279,15 @@ export const corePrintTemplateSaveAction = defineAction<
     const current = loadPrintConfigForBranch(ctx.db, input.branch_id);
 
     if (input.letterhead) {
+      const rawFee = input.letterhead.default_delivery_fee_piasters;
+      const sanitizedFee =
+        typeof rawFee === 'number' && Number.isInteger(rawFee) && rawFee >= 0
+          ? rawFee
+          : (current.letterhead.default_delivery_fee_piasters ?? 0);
       const nextLh: BranchLetterheadConfig = {
         ...current.letterhead,
         ...input.letterhead,
+        default_delivery_fee_piasters: sanitizedFee,
         branch_id: input.branch_id,
       };
       ctx.db

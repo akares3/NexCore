@@ -154,15 +154,61 @@ export function PosPage(props: {
   const [overrideReason, setOverrideReason] = useState<string>('تعديل سعر خاص بالعميل');
   const [allowBelowCost, setAllowBelowCost] = useState<boolean>(false);
 
-  // Quick discount modal
+  // Open dine-in table order state
+  interface ActiveOpenTableOrder {
+    id: string;
+    order_number: string;
+    table_id: string;
+    table_code: string;
+    section_name: string;
+    subtotal_piasters: number;
+    discount_piasters: number;
+    service_charge_piasters: number;
+    tax_piasters: number;
+    total_piasters: number;
+    items: Array<{
+      id: string;
+      item_id: string;
+      item_name: string;
+      quantity: number;
+      unit_price_piasters: number;
+      line_total_piasters: number;
+      modifiers?: string[];
+      notes?: string | null;
+      voided_at: string | null;
+    }>;
+  }
+  const [activeOpenOrder, setActiveOpenOrder] = useState<ActiveOpenTableOrder | null>(null);
+  const [loadingOpenOrder, setLoadingOpenOrder] = useState<boolean>(false);
+  const [voidModalOpen, setVoidModalOpen] = useState<boolean>(false);
+  const [voidOrderReason, setVoidOrderReason] = useState<string>('');
+  const [voidOrderBusy, setVoidOrderBusy] = useState<boolean>(false);
+
+  // Modifiers & Kitchen Note modals
+  const [modifierModalItem, setModifierModalItem] = useState<StockMatrixItem | null>(null);
+  const [selectedModIds, setSelectedModIds] = useState<string[]>([]);
+  const [modalKitchenNote, setModalKitchenNote] = useState<string>('');
+  const [noteModalLineKey, setNoteModalLineKey] = useState<string | null>(null);
+  const [noteModalText, setNoteModalText] = useState<string>('');
+
+  // Delivery phone auto-lookup matches
+  const [deliveryMatches, setDeliveryMatches] = useState<
+    Array<{ id: string; name: string; phone_display: string; address: string | null; is_vip: boolean; loyalty_points: number }>
+  >([]);
+
+  // Quick discount modal (supports both % and fixed EGP amount)
   const [discountModalOpen, setDiscountModalOpen] = useState<boolean>(false);
+  const [discountMode, setDiscountMode] = useState<'percent' | 'amount'>('percent');
   const [discountPercent, setDiscountPercent] = useState<string>('0');
+  const [discountAmountEgp, setDiscountAmountEgp] = useState<string>('0');
   const [discountApproverId, setDiscountApproverId] = useState<string>('');
   const [discountPin, setDiscountPin] = useState<string>('');
   const [discountReason, setDiscountReason] = useState<string>('خصم ترويجي للعميل');
   const [discountModalError, setDiscountModalError] = useState<string | null>(null);
   const [appliedDiscount, setAppliedDiscount] = useState<{
+    type: 'percent' | 'amount';
     percent: number;
+    amountPiasters: number;
     approverId?: string;
     pin?: string;
     reason: string;
@@ -253,22 +299,41 @@ export function PosPage(props: {
       .reduce((sum, c) => sum + c.on_hand_base_units, 0);
   };
 
-  const addItemToCart = (item: StockMatrixItem): void => {
-    const meta = props.bootstrap.item_metadata[item.item_id];
-    if (meta && !meta.is_available) {
-      props.notify('error', `الصنف "${item.name}" موقوف حالياً (86) في هذا الفرع.`);
-      return;
-    }
+  const makeCartLineKey = (itemId: string, modifierIds?: string[], notes?: string): string => {
+    const sortedMods = [...(modifierIds ?? [])].sort().join(',');
+    const cleanNote = (notes ?? '').trim();
+    return `${itemId}|${sortedMods}|${cleanNote}`;
+  };
+
+  const getCartLineKey = (line: CartLineWithLock): string =>
+    line.line_key ?? makeCartLineKey(line.item_id, line.modifier_ids, line.notes);
+
+  const pushConfiguredItemToCart = (
+    item: StockMatrixItem,
+    opts?: {
+      modifierIds?: string[];
+      modifierNames?: string[];
+      modifiersTotalPiasters?: number;
+      notes?: string;
+    },
+  ): void => {
+    const modIds = opts?.modifierIds ?? [];
+    const modNames = opts?.modifierNames ?? [];
+    const modTotal = opts?.modifiersTotalPiasters ?? 0;
+    const cleanNote = (opts?.notes ?? '').trim();
+    const key = makeCartLineKey(item.item_id, modIds, cleanNote);
+
     setCart((prev) => {
-      const existing = prev.find((c) => c.item_id === item.item_id);
+      const existing = prev.find((c) => getCartLineKey(c) === key);
       if (existing) {
         return prev.map((c) =>
-          c.item_id === item.item_id ? { ...c, quantity: c.quantity + 1 } : c,
+          getCartLineKey(c) === key ? { ...c, quantity: c.quantity + 1 } : c,
         );
       }
       return [
         ...prev,
         {
+          line_key: key,
           item_id: item.item_id,
           sku: item.sku,
           name: item.name,
@@ -277,10 +342,151 @@ export function PosPage(props: {
           avg_cost_milli_piasters: item.avg_cost_milli_piasters,
           quantity: 1,
           swatch: props.bootstrap.item_swatches[item.item_id],
+          modifier_ids: modIds.length > 0 ? modIds : undefined,
+          modifier_names: modNames.length > 0 ? modNames : undefined,
+          modifiers_total_piasters: modTotal > 0 ? modTotal : undefined,
+          notes: cleanNote || undefined,
         },
       ];
     });
   };
+
+  const addItemToCart = (item: StockMatrixItem): void => {
+    const meta = props.bootstrap.item_metadata[item.item_id];
+    if (meta && !meta.is_available) {
+      props.notify('error', `الصنف "${item.name}" موقوف حالياً (86) في هذا الفرع.`);
+      return;
+    }
+    const groups = props.bootstrap.item_modifiers?.[item.item_id] ?? [];
+    if (groups.length > 0) {
+      setModifierModalItem(item);
+      setSelectedModIds([]);
+      setModalKitchenNote('');
+      return;
+    }
+    pushConfiguredItemToCart(item);
+  };
+
+  const loadOpenTableOrder = useCallback(
+    async (tableId: string, explicitOrderId?: string): Promise<void> => {
+      const tbl = props.bootstrap.tables.find((tb) => tb.id === tableId);
+      const targetOrderId = explicitOrderId ?? tbl?.current_order_id ?? null;
+      if (!tbl && !targetOrderId) {
+        setActiveOpenOrder(null);
+        return;
+      }
+      setLoadingOpenOrder(true);
+      try {
+        const res = await callKernelAction<{
+          orders: Array<{
+            id: string;
+            order_number: string;
+            table_id?: string | null;
+            table_code?: string | null;
+            subtotal_piasters: number;
+            discount_piasters: number;
+            service_charge_piasters: number;
+            tax_piasters: number;
+            total_piasters: number;
+            items: ActiveOpenTableOrder['items'];
+          }>;
+        }>({
+          action: 'pos.order.list',
+          payload: { branch_id: activeBranchId, status: 'open', limit: 100 },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        });
+        const found = targetOrderId
+          ? res.orders.find((o) => o.id === targetOrderId)
+          : res.orders.find((o) => o.table_id === tableId);
+        if (!found) {
+          setActiveOpenOrder(null);
+          return;
+        }
+        setOrderType('dine_in');
+        setSelectedTableId(tbl?.id ?? tableId);
+        setActiveOpenOrder({
+          id: found.id,
+          order_number: found.order_number,
+          table_id: tbl?.id ?? tableId,
+          table_code: tbl?.table_code ?? found.table_code ?? tableId,
+          section_name: tbl?.section_name ?? '',
+          subtotal_piasters: found.subtotal_piasters,
+          discount_piasters: found.discount_piasters,
+          service_charge_piasters: found.service_charge_piasters,
+          tax_piasters: found.tax_piasters,
+          total_piasters: found.total_piasters,
+          items: found.items.filter((it) => !it.voided_at),
+        });
+      } catch (err: unknown) {
+        props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+      } finally {
+        setLoadingOpenOrder(false);
+      }
+    },
+    [props, activeBranchId, activeDeviceId, lang],
+  );
+
+  // Auto-load occupied table when arriving from KDS Floor Plan "Open in POS"
+  useEffect(() => {
+    if (typeof window === 'undefined' || !kitchenMode) return;
+    try {
+      const pendingTableId = window.sessionStorage.getItem('nexcore.pos.openTableId');
+      if (pendingTableId) {
+        window.sessionStorage.removeItem('nexcore.pos.openTableId');
+        void loadOpenTableOrder(pendingTableId);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [kitchenMode, loadOpenTableOrder]);
+
+  // Debounced NexCRM lookup while typing delivery phone (3+ digits)
+  const crmEnabled = props.bootstrap.plugins.some(
+    (p) => p.manifest.id === 'nexcore.plugin.nexcrm' && p.is_enabled,
+  );
+  useEffect(() => {
+    if (orderType !== 'delivery' || !crmEnabled) {
+      setDeliveryMatches([]);
+      return;
+    }
+    const digits = deliveryPhone.trim();
+    if (digits.length < 3) {
+      setDeliveryMatches([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void callKernelAction<{
+        matches: Array<{
+          customer_id: string;
+          name: string;
+          phone_display: string;
+          address: string | null;
+          is_vip: boolean;
+          loyalty_points: number;
+        }>;
+      }>({
+        action: 'crm.customer.lookup',
+        payload: { query: digits },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      })
+        .then((res) => {
+          setDeliveryMatches(
+            res.matches.slice(0, 5).map((m) => ({
+              id: m.customer_id,
+              name: m.name,
+              phone_display: m.phone_display,
+              address: m.address ?? null,
+              is_vip: m.is_vip,
+              loyalty_points: m.loyalty_points,
+            })),
+          );
+        })
+        .catch(() => setDeliveryMatches([]));
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [orderType, deliveryPhone, crmEnabled, props.user.id, activeDeviceId]);
 
   const handleBarcodeSubmit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
@@ -447,7 +653,7 @@ export function PosPage(props: {
 
     setCart((prev) =>
       prev.map((c) =>
-        c.item_id === priceModalItem.item_id
+        getCartLineKey(c) === getCartLineKey(priceModalItem)
           ? {
               ...c,
               unit_price_piasters: newPricePiasters,
@@ -539,13 +745,15 @@ export function PosPage(props: {
     netTotalPiasters,
   } = computePosCartTotals({
     cart,
-    discountPercent: appliedDiscount?.percent ?? 0,
+    discountPercent: appliedDiscount?.type === 'percent' ? appliedDiscount.percent : 0,
+    discountAmountPiasters: appliedDiscount?.type === 'amount' ? appliedDiscount.amountPiasters : 0,
     kitchenMode,
     orderType,
     taxPolicy: props.bootstrap.tax_policy,
     itemVatMap,
   });
 
+  const combinedBaseSubtotal = (activeOpenOrder?.subtotal_piasters ?? 0) + subtotalPiasters;
   const cashierMaxDiscountBps = Math.max(0, props.user.max_order_discount_bps ?? 0);
   const shiftMaxDiscountPiasters = activeBranch?.cashier_max_shift_discount_piasters ?? 0;
   const shiftUsedDiscountPiasters = props.bootstrap.open_shift?.used_discount_piasters ?? 0;
@@ -554,13 +762,22 @@ export function PosPage(props: {
     shiftMaxDiscountPiasters - shiftUsedDiscountPiasters,
   );
   const modalDiscPct = Number.parseFloat(discountPercent) || 0;
-  const modalDiscBps = Math.round(Math.max(0, Math.min(100, modalDiscPct)) * 100);
-  const modalDiscPiasters = Math.round((subtotalPiasters * modalDiscBps) / 10000);
+  const modalDiscAmountPiasters = parseEgpToPiasters(discountAmountEgp);
+  const modalDiscPiasters =
+    discountMode === 'amount'
+      ? Math.min(modalDiscAmountPiasters, combinedBaseSubtotal)
+      : Math.round((combinedBaseSubtotal * Math.round(Math.max(0, Math.min(100, modalDiscPct)) * 100)) / 10000);
+  const modalDiscBps =
+    discountMode === 'amount'
+      ? combinedBaseSubtotal > 0
+        ? Math.round((modalDiscPiasters * 10000) / combinedBaseSubtotal)
+        : 0
+      : Math.round(Math.max(0, Math.min(100, modalDiscPct)) * 100);
   const isPrivilegedRole =
     props.user.role_code === 'owner' || props.user.role_code === 'manager';
   const discountNeedsApproval =
     !isPrivilegedRole &&
-    modalDiscPct > 0 &&
+    modalDiscPiasters > 0 &&
     (modalDiscBps > cashierMaxDiscountBps || modalDiscPiasters > remainingShiftDiscountPiasters);
 
   const hasPrepItems =
@@ -572,7 +789,9 @@ export function PosPage(props: {
 
   const deliveryFeePiasters =
     orderType === 'delivery' ? parseEgpToPiasters(deliveryFeeEgp) : 0;
-  const grandTotalPiasters = netTotalPiasters + deliveryFeePiasters;
+  const grandTotalPiasters =
+    (activeOpenOrder ? activeOpenOrder.total_piasters + netTotalPiasters : netTotalPiasters) +
+    deliveryFeePiasters;
 
   const splitAllocatedPiasters = splitPayments.reduce(
     (sum, r) => sum + parseEgpToPiasters(r.amountEgp),
@@ -626,7 +845,7 @@ export function PosPage(props: {
       props.notify('error', tx('افتح الوردية أولاً لإتمام البيع.', 'Open a shift first.'));
       return;
     }
-    if (cart.length === 0) {
+    if (cart.length === 0 && !activeOpenOrder) {
       props.notify('error', tx('السلة فارغة — أضف أصنافاً أولاً.', 'Cart is empty.'));
       return;
     }
@@ -648,115 +867,155 @@ export function PosPage(props: {
 
     setCheckoutBusy(true);
     setCheckoutError(null);
-    let createdOrderId: string | null = null;
+    let createdOrderId: string | null = activeOpenOrder?.id ?? null;
     try {
       const effectiveOrderType: 'takeaway' | 'dine_in' | 'delivery' =
-        orderType === 'dine_in' && !kitchenMode ? 'takeaway' : orderType;
+        activeOpenOrder ? 'dine_in' : orderType === 'dine_in' && !kitchenMode ? 'takeaway' : orderType;
 
-      // 1. Create Order (with optional delivery fields)
-      const createdOrder = await callKernelAction<{
-        order_id: string;
-        order_number: string;
-      }>({
-        action: 'pos.order.create',
-        payload: {
-          branch_id: activeBranchId,
-          shift_id: openShift.id,
-          order_type: effectiveOrderType,
-          table_id: effectiveOrderType === 'dine_in' && selectedTableId ? selectedTableId : undefined,
-          customer_id: attachedCustomer?.id,
-          customer_name:
-            effectiveOrderType === 'delivery' && deliveryName.trim()
-              ? deliveryName.trim()
-              : attachedCustomer?.name,
-          customer_phone:
-            effectiveOrderType === 'delivery' && deliveryPhone.trim()
-              ? deliveryPhone.trim()
-              : attachedCustomer?.phone,
-          delivery_address:
-            effectiveOrderType === 'delivery' && deliveryAddress.trim()
-              ? deliveryAddress.trim()
-              : undefined,
-          delivery_fee_piasters: effectiveOrderType === 'delivery' ? deliveryFeePiasters : 0,
-          device_id: activeDeviceId,
-        },
-        actorId: props.user.id,
-        deviceId: activeDeviceId,
-      });
-      createdOrderId = createdOrder.order_id;
-
-      // 2. Add Items at catalog unit price
-      const addRes = await callKernelAction<{
-        added_order_item_ids: string[];
-        total_piasters: number;
-      }>({
-        action: 'pos.order.addItems',
-        payload: {
-          order_id: createdOrder.order_id,
-          items: cart.map((c) => ({
-            item_id: c.item_id,
-            quantity: c.quantity,
-          })),
-        },
-        actorId: props.user.id,
-        deviceId: activeDeviceId,
-      });
-
-      let latestTotal = addRes.total_piasters;
-
-      // 2b. Auto-dispatch KDS kitchen/bar tickets on checkout when NexKitchen is enabled
-      if (kitchenMode) {
-        const prepOrderItemIds = cart
-          .map((c, idx) => {
-            const st = props.bootstrap.item_metadata[c.item_id]?.prep_station;
-            return st === 'bar' || st === 'kitchen' ? addRes.added_order_item_ids[idx] : undefined;
-          })
-          .filter((id): id is string => Boolean(id));
-        if (prepOrderItemIds.length > 0) {
-          await callKernelAction({
-            action: 'pos.order.fireItems',
+      // Auto-save/update delivery customer in NexCRM when phone & name are provided
+      let resolvedCustomerId = attachedCustomer?.id;
+      if (
+        effectiveOrderType === 'delivery' &&
+        crmEnabled &&
+        deliveryPhone.trim().length >= 6 &&
+        deliveryName.trim().length > 0
+      ) {
+        try {
+          const savedCust = await callKernelAction<{ customer_id: string }>({
+            action: 'crm.customer.upsert',
             payload: {
-              order_id: createdOrder.order_id,
-              order_item_ids: prepOrderItemIds,
+              name: deliveryName.trim(),
+              phone: deliveryPhone.trim(),
+              address: deliveryAddress.trim() || undefined,
             },
             actorId: props.user.id,
             deviceId: activeDeviceId,
           });
+          resolvedCustomerId = savedCust.customer_id;
+        } catch {
+          // Never block checkout if customer auto-save fails
         }
       }
 
-      // 3. Apply per-line Price Lock overrides cleanly via protected Kernel action
-      for (let i = 0; i < cart.length; i += 1) {
-        const line = cart[i];
-        const orderItemId = addRes.added_order_item_ids[i];
-        if (!line || !orderItemId) continue;
-        if (line.unit_price_piasters !== line.default_price_piasters) {
-          const ov = await callKernelAction<{ total_piasters: number }>({
-            action: 'pos.order.overrideItemPrice',
-            payload: {
-              order_id: createdOrder.order_id,
-              order_item_id: orderItemId,
-              new_unit_price_piasters: line.unit_price_piasters,
-              reason: line.approval?.reason ?? 'تعديل سعر بالكاشير',
-              approved_by: line.approval?.approverUserId ?? props.user.id,
-              approver_pin: line.approval?.pin,
-              allow_below_cost: line.approval?.allowBelowCost ?? false,
-            },
-            actorId: props.user.id,
-            deviceId: activeDeviceId,
-          });
-          latestTotal = ov.total_piasters;
+      // 1. Reuse Active Open Table Order OR Create New Order
+      let targetOrderId = activeOpenOrder?.id ?? '';
+      let targetOrderNumber = activeOpenOrder?.order_number ?? '';
+      let latestTotal = activeOpenOrder?.total_piasters ?? 0;
+
+      if (!targetOrderId) {
+        const createdOrder = await callKernelAction<{
+          order_id: string;
+          order_number: string;
+        }>({
+          action: 'pos.order.create',
+          payload: {
+            branch_id: activeBranchId,
+            shift_id: openShift.id,
+            order_type: effectiveOrderType,
+            table_id: effectiveOrderType === 'dine_in' && selectedTableId ? selectedTableId : undefined,
+            customer_id: resolvedCustomerId,
+            customer_name:
+              effectiveOrderType === 'delivery' && deliveryName.trim()
+                ? deliveryName.trim()
+                : attachedCustomer?.name,
+            customer_phone:
+              effectiveOrderType === 'delivery' && deliveryPhone.trim()
+                ? deliveryPhone.trim()
+                : attachedCustomer?.phone,
+            delivery_address:
+              effectiveOrderType === 'delivery' && deliveryAddress.trim()
+                ? deliveryAddress.trim()
+                : undefined,
+            delivery_fee_piasters: effectiveOrderType === 'delivery' ? deliveryFeePiasters : 0,
+            device_id: activeDeviceId,
+          },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        });
+        targetOrderId = createdOrder.order_id;
+        targetOrderNumber = createdOrder.order_number;
+        createdOrderId = targetOrderId;
+      }
+
+      // 2. Add New Items (if any) with modifiers & kitchen notes
+      if (cart.length > 0) {
+        const addRes = await callKernelAction<{
+          added_order_item_ids: string[];
+          total_piasters: number;
+        }>({
+          action: 'pos.order.addItems',
+          payload: {
+            order_id: targetOrderId,
+            items: cart.map((c) => ({
+              item_id: c.item_id,
+              quantity: c.quantity,
+              ...(c.modifier_ids && c.modifier_ids.length > 0 ? { modifier_ids: c.modifier_ids } : {}),
+              ...(c.notes ? { notes: c.notes } : {}),
+            })),
+          },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        });
+
+        latestTotal = addRes.total_piasters;
+
+        // 2b. Auto-dispatch KDS kitchen/bar tickets on checkout when NexKitchen is enabled
+        if (kitchenMode) {
+          const prepOrderItemIds = cart
+            .map((c, idx) => {
+              const st = props.bootstrap.item_metadata[c.item_id]?.prep_station;
+              return st === 'bar' || st === 'kitchen' ? addRes.added_order_item_ids[idx] : undefined;
+            })
+            .filter((id): id is string => Boolean(id));
+          if (prepOrderItemIds.length > 0) {
+            await callKernelAction({
+              action: 'pos.order.fireItems',
+              payload: {
+                order_id: targetOrderId,
+                order_item_ids: prepOrderItemIds,
+              },
+              actorId: props.user.id,
+              deviceId: activeDeviceId,
+            });
+          }
+        }
+
+        // 3. Apply per-line Price Lock overrides cleanly via protected Kernel action
+        for (let i = 0; i < cart.length; i += 1) {
+          const line = cart[i];
+          const orderItemId = addRes.added_order_item_ids[i];
+          if (!line || !orderItemId) continue;
+          if (line.unit_price_piasters !== line.default_price_piasters) {
+            const ov = await callKernelAction<{ total_piasters: number }>({
+              action: 'pos.order.overrideItemPrice',
+              payload: {
+                order_id: targetOrderId,
+                order_item_id: orderItemId,
+                new_unit_price_piasters: line.unit_price_piasters,
+                reason: line.approval?.reason ?? 'تعديل سعر بالكاشير',
+                approved_by: line.approval?.approverUserId ?? props.user.id,
+                approver_pin: line.approval?.pin,
+                allow_below_cost: line.approval?.allowBelowCost ?? false,
+              },
+              actorId: props.user.id,
+              deviceId: activeDeviceId,
+            });
+            latestTotal = ov.total_piasters;
+          }
         }
       }
 
-      // 4. Apply Order Discount if configured
-      if (appliedDiscount && appliedDiscount.percent > 0) {
+      // 4. Apply Order Discount if configured (supports percent OR fixed EGP amount)
+      if (appliedDiscount && (appliedDiscount.percent > 0 || appliedDiscount.amountPiasters > 0)) {
         const discRes = await callKernelAction<{ total_piasters: number }>({
           action: 'pos.order.applyDiscount',
           payload: {
-            order_id: createdOrder.order_id,
-            discount_type: 'percent',
-            value: Math.round(appliedDiscount.percent * 100),
+            order_id: targetOrderId,
+            discount_type: appliedDiscount.type,
+            value:
+              appliedDiscount.type === 'amount'
+                ? appliedDiscount.amountPiasters
+                : Math.round(appliedDiscount.percent * 100),
             reason: appliedDiscount.reason,
             approved_by: appliedDiscount.approverId,
             approver_pin: appliedDiscount.pin,
@@ -795,7 +1054,7 @@ export function PosPage(props: {
       await callKernelAction({
         action: 'pos.order.payAndComplete',
         payload: {
-          order_id: createdOrder.order_id,
+          order_id: targetOrderId,
           payments: paymentsPayload,
         },
         actorId: props.user.id,
@@ -803,13 +1062,34 @@ export function PosPage(props: {
       });
 
       const tableObj = props.bootstrap.tables.find((tbl) => tbl.id === selectedTableId);
+      const mergedItems = [
+        ...(activeOpenOrder?.items ?? []).map((it) => ({
+          item_name: it.item_name,
+          quantity: it.quantity,
+          unit_price_piasters: it.unit_price_piasters,
+          line_total_piasters: it.line_total_piasters,
+          modifiers: it.modifiers,
+          notes: it.notes,
+        })),
+        ...cart.map((c) => ({
+          item_name: c.name,
+          quantity: c.quantity,
+          unit_price_piasters: c.unit_price_piasters + (c.modifiers_total_piasters ?? 0),
+          line_total_piasters: (c.unit_price_piasters + (c.modifiers_total_piasters ?? 0)) * c.quantity,
+          modifiers: c.modifier_names,
+          notes: c.notes,
+        })),
+      ];
+      const mergedSub = (activeOpenOrder?.subtotal_piasters ?? 0) + subtotalPiasters;
+      const mergedDisc = (activeOpenOrder?.discount_piasters ?? 0) + discountPiasters;
+      const mergedSvc = (activeOpenOrder?.service_charge_piasters ?? 0) + serviceChargeEstimatePiasters;
       const printableOrder: PrintableOrderData = {
-        order_number: createdOrder.order_number,
+        order_number: targetOrderNumber,
         order_type: effectiveOrderType,
         status: 'completed',
         created_at: new Date().toISOString(),
         cashier_name: props.user.name,
-        table_code: tableObj?.table_code ?? null,
+        table_code: activeOpenOrder?.table_code ?? tableObj?.table_code ?? null,
         customer_name:
           effectiveOrderType === 'delivery' && deliveryName.trim()
             ? deliveryName.trim()
@@ -822,30 +1102,25 @@ export function PosPage(props: {
           effectiveOrderType === 'delivery' && deliveryAddress.trim()
             ? deliveryAddress.trim()
             : null,
-        subtotal_piasters: subtotalPiasters,
-        discount_piasters: discountPiasters,
-        service_charge_piasters: serviceChargeEstimatePiasters,
+        subtotal_piasters: mergedSub,
+        discount_piasters: mergedDisc,
+        service_charge_piasters: mergedSvc,
         delivery_fee_piasters: effectiveOrderType === 'delivery' ? deliveryFeePiasters : 0,
         tax_piasters: Math.max(
           0,
           latestTotal -
-            subtotalPiasters +
-            discountPiasters -
-            serviceChargeEstimatePiasters -
+            mergedSub +
+            mergedDisc -
+            mergedSvc -
             (effectiveOrderType === 'delivery' ? deliveryFeePiasters : 0),
         ),
         total_piasters: latestTotal,
         paid_piasters: latestTotal,
-        items: cart.map((c) => ({
-          item_name: c.name,
-          quantity: c.quantity,
-          unit_price_piasters: c.unit_price_piasters,
-          line_total_piasters: c.unit_price_piasters * c.quantity,
-        })),
+        items: mergedItems,
         payments: paymentsPayload,
       };
 
-      setLastOrder({ orderId: createdOrder.order_id, data: printableOrder });
+      setLastOrder({ orderId: targetOrderId, data: printableOrder });
 
       if (autoPrint) {
         setPrintJob({
@@ -856,6 +1131,7 @@ export function PosPage(props: {
       }
 
       // Reset cart immediately for zero-friction rush-hour speed!
+      setActiveOpenOrder(null);
       setCart([]);
       setAppliedDiscount(null);
       setCashTenderedEgp('');
@@ -865,13 +1141,14 @@ export function PosPage(props: {
       setDeliveryPhone('');
       setDeliveryName('');
       setDeliveryAddress('');
+      setDeliveryMatches([]);
       setDeliveryFeeEgp('0');
 
       props.notify(
         'success',
         tx(
-          `تم إتمام الفاتورة ${createdOrder.order_number}`,
-          `Invoice ${createdOrder.order_number} completed`,
+          `تم إتمام الفاتورة ${targetOrderNumber}`,
+          `Invoice ${targetOrderNumber} completed`,
         ),
       );
       await props.onRefresh();
@@ -889,6 +1166,8 @@ export function PosPage(props: {
   }, [
     props,
     cart,
+    activeOpenOrder,
+    crmEnabled,
     splitMode,
     splitPayments,
     splitAllocatedPiasters,
@@ -921,40 +1200,50 @@ export function PosPage(props: {
       props.notify('error', tx('افتح الوردية أولاً.', 'Open a shift first.'));
       return;
     }
-    if (!kitchenMode || !hasPrepItems || cart.length === 0) {
+    if (!kitchenMode || cart.length === 0) {
       return;
     }
     setCheckoutBusy(true);
     setCheckoutError(null);
     try {
       const effectiveOrderType: 'takeaway' | 'dine_in' | 'delivery' =
-        orderType === 'dine_in' || orderType === 'delivery' ? orderType : 'takeaway';
-      const createdOrder = await callKernelAction<{
-        order_id: string;
-        order_number: string;
-      }>({
-        action: 'pos.order.create',
-        payload: {
-          branch_id: activeBranchId,
-          shift_id: openShift.id,
-          order_type: effectiveOrderType,
-          table_id: effectiveOrderType === 'dine_in' && selectedTableId ? selectedTableId : undefined,
-          customer_id: attachedCustomer?.id,
-          device_id: activeDeviceId,
-        },
-        actorId: props.user.id,
-        deviceId: activeDeviceId,
-      });
+        activeOpenOrder ? 'dine_in' : orderType === 'dine_in' || orderType === 'delivery' ? orderType : 'takeaway';
+
+      let targetOrderId = activeOpenOrder?.id ?? '';
+      let targetOrderNumber = activeOpenOrder?.order_number ?? '';
+
+      if (!targetOrderId) {
+        const createdOrder = await callKernelAction<{
+          order_id: string;
+          order_number: string;
+        }>({
+          action: 'pos.order.create',
+          payload: {
+            branch_id: activeBranchId,
+            shift_id: openShift.id,
+            order_type: effectiveOrderType,
+            table_id: effectiveOrderType === 'dine_in' && selectedTableId ? selectedTableId : undefined,
+            customer_id: attachedCustomer?.id,
+            device_id: activeDeviceId,
+          },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        });
+        targetOrderId = createdOrder.order_id;
+        targetOrderNumber = createdOrder.order_number;
+      }
 
       const addRes = await callKernelAction<{
         added_order_item_ids: string[];
       }>({
         action: 'pos.order.addItems',
         payload: {
-          order_id: createdOrder.order_id,
+          order_id: targetOrderId,
           items: cart.map((c) => ({
             item_id: c.item_id,
             quantity: c.quantity,
+            ...(c.modifier_ids && c.modifier_ids.length > 0 ? { modifier_ids: c.modifier_ids } : {}),
+            ...(c.notes ? { notes: c.notes } : {}),
           })),
         },
         actorId: props.user.id,
@@ -972,7 +1261,7 @@ export function PosPage(props: {
         await callKernelAction({
           action: 'pos.order.fireItems',
           payload: {
-            order_id: createdOrder.order_id,
+            order_id: targetOrderId,
             order_item_ids: prepIds,
           },
           actorId: props.user.id,
@@ -980,16 +1269,20 @@ export function PosPage(props: {
         });
       }
 
+      const reloadTableId = activeOpenOrder?.table_id ?? (effectiveOrderType === 'dine_in' ? selectedTableId : '');
       setCart([]);
       setAppliedDiscount(null);
       props.notify(
         'success',
         tx(
-          `تم إرسال الطلب ${createdOrder.order_number} إلى شاشة المطبخ`,
-          `Order ${createdOrder.order_number} sent to kitchen`,
+          `تم إرسال الطلب ${targetOrderNumber} إلى شاشة المطبخ`,
+          `Order ${targetOrderNumber} sent to kitchen`,
         ),
       );
       await props.onRefresh();
+      if (reloadTableId) {
+        await loadOpenTableOrder(reloadTableId, targetOrderId);
+      }
     } catch (err: unknown) {
       const msg = translateError(err instanceof Error ? err.message : String(err), lang);
       setCheckoutError(msg);
@@ -1000,7 +1293,7 @@ export function PosPage(props: {
   }, [
     props,
     kitchenMode,
-    hasPrepItems,
+    activeOpenOrder,
     orderType,
     activeBranchId,
     selectedTableId,
@@ -1009,7 +1302,82 @@ export function PosPage(props: {
     cart,
     tx,
     lang,
+    loadOpenTableOrder,
   ]);
+
+  const handlePrintPreCheck = (): void => {
+    if (!activeOpenOrder) return;
+    const mergedItems = [
+      ...activeOpenOrder.items.map((it) => ({
+        item_name: it.item_name,
+        quantity: it.quantity,
+        unit_price_piasters: it.unit_price_piasters,
+        line_total_piasters: it.line_total_piasters,
+        modifiers: it.modifiers,
+        notes: it.notes,
+      })),
+      ...cart.map((c) => ({
+        item_name: c.name,
+        quantity: c.quantity,
+        unit_price_piasters: c.unit_price_piasters + (c.modifiers_total_piasters ?? 0),
+        line_total_piasters: (c.unit_price_piasters + (c.modifiers_total_piasters ?? 0)) * c.quantity,
+        modifiers: c.modifier_names,
+        notes: c.notes,
+      })),
+    ];
+    setPrintJob({
+      templateId: 'thermal_80_customer',
+      order: {
+        order_number: activeOpenOrder.order_number,
+        order_type: 'dine_in',
+        status: 'open',
+        created_at: new Date().toISOString(),
+        cashier_name: props.user.name,
+        table_code: activeOpenOrder.table_code,
+        subtotal_piasters: activeOpenOrder.subtotal_piasters + subtotalPiasters,
+        discount_piasters: activeOpenOrder.discount_piasters + discountPiasters,
+        service_charge_piasters: activeOpenOrder.service_charge_piasters + serviceChargeEstimatePiasters,
+        tax_piasters: activeOpenOrder.tax_piasters + taxEstimatePiasters,
+        total_piasters: grandTotalPiasters,
+        items: mergedItems,
+        is_precheck: true,
+      },
+    });
+  };
+
+  const handleVoidActiveOpenOrder = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    if (!activeOpenOrder) return;
+    const reason = voidOrderReason.trim();
+    if (!reason) {
+      props.notify('error', tx('اكتب سبب إلغاء الطلب أولاً.', 'Enter cancellation reason first.'));
+      return;
+    }
+    setVoidOrderBusy(true);
+    try {
+      await callKernelAction({
+        action: 'pos.order.voidOrder',
+        payload: {
+          order_id: activeOpenOrder.id,
+          reason,
+          approved_by_user_id: props.user.id,
+        },
+        actorId: props.user.id,
+        deviceId: activeDeviceId,
+      });
+      setVoidModalOpen(false);
+      setVoidOrderReason('');
+      setActiveOpenOrder(null);
+      setCart([]);
+      setAppliedDiscount(null);
+      props.notify('success', tx('تم إلغاء الطلب وتحرير الطاولة بنجاح.', 'Open order cancelled cleanly.'));
+      await props.onRefresh();
+    } catch (err: unknown) {
+      props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
+    } finally {
+      setVoidOrderBusy(false);
+    }
+  };
 
   // POS Keyboard Shortcuts (F2, F4, F9, Ctrl+Enter, Ctrl+P, Esc)
   useEffect(() => {
@@ -1455,7 +1823,15 @@ export function PosPage(props: {
                     type="button"
                     onClick={() => {
                       setOrderType(opt.id);
+                      if (opt.id !== 'dine_in') {
+                        setActiveOpenOrder(null);
+                      }
                       if (opt.id === 'delivery') {
+                        const defFee =
+                          props.bootstrap.print_config?.letterhead.default_delivery_fee_piasters ?? 0;
+                        if (defFee > 0 && (deliveryFeeEgp === '' || deliveryFeeEgp === '0')) {
+                          setDeliveryFeeEgp(formatPiastersInput(defFee));
+                        }
                         window.setTimeout(() => deliveryPhoneRef.current?.focus(), 40);
                       }
                     }}
@@ -1472,7 +1848,16 @@ export function PosPage(props: {
               {orderType === 'dine_in' && kitchenMode ? (
                 <select
                   value={selectedTableId}
-                  onChange={(e) => setSelectedTableId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedTableId(nextId);
+                    const picked = props.bootstrap.tables.find((tb) => tb.id === nextId);
+                    if (picked?.status === 'occupied' && picked.current_order_id) {
+                      void loadOpenTableOrder(picked.id);
+                    } else {
+                      setActiveOpenOrder(null);
+                    }
+                  }}
                   aria-label={tx('اختيار الطاولة', 'Select table')}
                   className="ms-auto h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 text-xs font-semibold text-[var(--ink-primary)]"
                 >
@@ -1480,73 +1865,136 @@ export function PosPage(props: {
                   {props.bootstrap.tables.map((tbl) => (
                     <option key={tbl.id} value={tbl.id}>
                       {tbl.table_code} — {tbl.section_name}
+                      {tbl.status === 'occupied' ? ` (${tx('مشغولة', 'Occupied')})` : ''}
                     </option>
                   ))}
                 </select>
               ) : null}
             </div>
 
-            {/* Inline Delivery Details with Smooth Enter-Advance */}
+            {/* Occupied Tables Quick Resume Strip */}
+            {kitchenMode && props.bootstrap.tables.some((tb) => tb.status === 'occupied' && tb.current_order_id) ? (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold text-[var(--tone-warning-ink)]">
+                  {tx('طاولات مفتوحة:', 'Open Tables:')}
+                </span>
+                {props.bootstrap.tables
+                  .filter((tb) => tb.status === 'occupied' && tb.current_order_id)
+                  .map((tb) => (
+                    <button
+                      key={tb.id}
+                      type="button"
+                      disabled={loadingOpenOrder}
+                      onClick={() => void loadOpenTableOrder(tb.id)}
+                      className={`inline-flex items-center gap-1 rounded-[var(--radius-control)] border px-2 py-1 text-[11px] font-bold transition ${
+                        activeOpenOrder?.table_id === tb.id
+                          ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+                          : 'border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)] hover:opacity-85'
+                      }`}
+                    >
+                      <span>{tb.table_code}</span>
+                      {typeof tb.order_total_piasters === 'number' ? (
+                        <span className="tabular-nums">· {formatEgp(tb.order_total_piasters, lang)}</span>
+                      ) : null}
+                    </button>
+                  ))}
+              </div>
+            ) : null}
+
+            {/* Inline Delivery Details with Auto-Lookup & Smooth Enter-Advance */}
             {orderType === 'delivery' ? (
-              <div className="mt-2.5 grid grid-cols-2 gap-1.5">
-                <input
-                  ref={deliveryPhoneRef}
-                  type="tel"
-                  value={deliveryPhone}
-                  onChange={(e) => setDeliveryPhone(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      deliveryNameRef.current?.focus();
-                    }
-                  }}
-                  placeholder={t('posDeliveryPhone')}
-                  className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)] tabular-nums"
-                />
-                <input
-                  ref={deliveryNameRef}
-                  type="text"
-                  value={deliveryName}
-                  onChange={(e) => setDeliveryName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      deliveryAddressRef.current?.focus();
-                    }
-                  }}
-                  placeholder={t('posDeliveryName')}
-                  className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
-                />
-                <input
-                  ref={deliveryAddressRef}
-                  type="text"
-                  value={deliveryAddress}
-                  onChange={(e) => setDeliveryAddress(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      deliveryFeeRef.current?.focus();
-                    }
-                  }}
-                  placeholder={t('posDeliveryAddress')}
-                  className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
-                />
-                <input
-                  ref={deliveryFeeRef}
-                  type="number"
-                  min="0"
-                  step="1"
-                  value={deliveryFeeEgp}
-                  onChange={(e) => setDeliveryFeeEgp(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && cart.length > 0 && props.bootstrap.open_shift) {
-                      e.preventDefault();
-                      void handleCheckout();
-                    }
-                  }}
-                  placeholder={t('posDeliveryFee')}
-                  className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs font-semibold text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)] tabular-nums"
-                />
+              <div className="mt-2.5 space-y-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input
+                    ref={deliveryPhoneRef}
+                    type="tel"
+                    value={deliveryPhone}
+                    onChange={(e) => setDeliveryPhone(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        deliveryNameRef.current?.focus();
+                      }
+                    }}
+                    placeholder={t('posDeliveryPhone')}
+                    className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)] tabular-nums"
+                  />
+                  <input
+                    ref={deliveryNameRef}
+                    type="text"
+                    value={deliveryName}
+                    onChange={(e) => setDeliveryName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        deliveryAddressRef.current?.focus();
+                      }
+                    }}
+                    placeholder={t('posDeliveryName')}
+                    className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
+                  />
+                  <input
+                    ref={deliveryAddressRef}
+                    type="text"
+                    value={deliveryAddress}
+                    onChange={(e) => setDeliveryAddress(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        deliveryFeeRef.current?.focus();
+                      }
+                    }}
+                    placeholder={t('posDeliveryAddress')}
+                    className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
+                  />
+                  <input
+                    ref={deliveryFeeRef}
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={deliveryFeeEgp}
+                    onChange={(e) => setDeliveryFeeEgp(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && cart.length > 0 && props.bootstrap.open_shift) {
+                        e.preventDefault();
+                        void handleCheckout();
+                      }
+                    }}
+                    placeholder={t('posDeliveryFee')}
+                    className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs font-semibold text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)] tabular-nums"
+                  />
+                </div>
+                {deliveryMatches.length > 0 ? (
+                  <div className="max-h-24 space-y-1 overflow-y-auto rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-1.5">
+                    {deliveryMatches.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setDeliveryPhone(m.phone_display);
+                          setDeliveryName(m.name);
+                          setDeliveryAddress(m.address ?? '');
+                          setAttachedCustomer({
+                            id: m.id,
+                            name: m.name,
+                            phone: m.phone_display,
+                            isVip: m.is_vip,
+                            points: m.loyalty_points,
+                          });
+                          setDeliveryMatches([]);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] bg-[var(--surface-base)] px-2 py-1 text-[11px] hover:bg-[var(--surface-hover)]"
+                      >
+                        <span className="truncate font-bold text-[var(--ink-primary)]">
+                          {m.name} {m.address ? `· ${m.address}` : ''}
+                        </span>
+                        <span className="shrink-0 text-[var(--ink-secondary)] tabular-nums">
+                          {m.phone_display}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -1637,29 +2085,116 @@ export function PosPage(props: {
             )}
           </div>
 
+          {/* Active Open Dine-In Table Banner */}
+          {activeOpenOrder ? (
+            <div className="border-b border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-4 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-extrabold text-[var(--tone-warning-ink)]">
+                  {tx('طاولة مفتوحة:', 'Open Table:')} {activeOpenOrder.table_code} ({activeOpenOrder.order_number})
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handlePrintPreCheck}
+                    className="rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 text-[11px] font-bold text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                  >
+                    {tx('شيك مبدئي', 'Pre-Check')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVoidModalOpen(true)}
+                    className="rounded-[var(--radius-control)] border border-[var(--tone-danger-border)] bg-[var(--surface-base)] px-2 py-1 text-[11px] font-bold text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-bg)]"
+                  >
+                    {tx('إلغاء الطلب', 'Void Order')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveOpenOrder(null);
+                      setSelectedTableId('');
+                      setCart([]);
+                      setAppliedDiscount(null);
+                    }}
+                    className="rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 text-[11px] font-semibold text-[var(--ink-secondary)]"
+                  >
+                    {tx('طلب جديد', 'New Order')}
+                  </button>
+                </div>
+              </div>
+              {activeOpenOrder.items.length > 0 ? (
+                <div className="mt-2 max-h-28 space-y-1 overflow-y-auto rounded-[var(--radius-control)] bg-[var(--surface-base)] p-2 text-[11px]">
+                  <div className="font-bold text-[var(--ink-muted)]">
+                    {tx('أصناف مسجلة على الطاولة:', 'Already Ordered on Table:')}
+                  </div>
+                  {activeOpenOrder.items.map((it) => (
+                    <div key={it.id} className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-[var(--ink-primary)]">
+                          {it.quantity}× {it.item_name}
+                        </span>
+                        {it.modifiers && it.modifiers.length > 0 ? (
+                          <span className="mr-1.5 text-[10px] text-[var(--tone-info-ink)]">
+                            (+ {it.modifiers.join('، ')})
+                          </span>
+                        ) : null}
+                        {it.notes ? (
+                          <span className="mr-1.5 text-[10px] text-[var(--tone-warning-ink)]">
+                            * {it.notes}
+                          </span>
+                        ) : null}
+                      </div>
+                      <span className="shrink-0 font-bold tabular-nums">
+                        {formatEgp(it.line_total_piasters, lang)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           {/* Cart Items */}
           <div className="max-h-72 flex-1 divide-y divide-[var(--outline-subtle)] overflow-y-auto px-4">
             {cart.length === 0 ? (
               <div className="py-10 text-center text-xs text-[var(--ink-muted)]">
-                اضغط على أي صنف لإضافته إلى الفاتورة
+                {activeOpenOrder
+                  ? tx('أضف أصنافاً جديدة للطاولة أو اضغط «إتمام الدفع» لإغلاق الحساب', 'Add more items to table or click Complete Sale to settle')
+                  : tx('اضغط على أي صنف لإضافته إلى الفاتورة', 'Tap any item to add to cart')}
               </div>
             ) : (
-              cart.map((line) => (
-                <div key={line.item_id} className="py-3">
+              cart.map((line) => {
+                const lineKey = getCartLineKey(line);
+                const effectiveUnit = line.unit_price_piasters + (line.modifiers_total_piasters ?? 0);
+                return (
+                <div key={lineKey} className="py-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="truncate text-xs font-bold text-[var(--ink-primary)]">
                         {line.name}
                       </div>
+                      {line.modifier_names && line.modifier_names.length > 0 ? (
+                        <div className="mt-0.5 flex flex-wrap gap-1">
+                          {line.modifier_names.map((mn, mIdx) => (
+                            <Badge key={`${lineKey}-m-${mIdx}`} tone="info">
+                              + {mn}
+                            </Badge>
+                          ))}
+                        </div>
+                      ) : null}
+                      {line.notes ? (
+                        <div className="mt-0.5 text-[11px] font-semibold text-[var(--tone-warning-ink)]">
+                          * {line.notes}
+                        </div>
+                      ) : null}
                       <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--ink-secondary)] tabular-nums">
-                        <span>{formatEgp(line.unit_price_piasters)} / وحدة</span>
+                        <span>{formatEgp(effectiveUnit, lang)} / {tx('وحدة', 'unit')}</span>
                         {line.unit_price_piasters !== line.default_price_piasters ? (
-                          <Badge tone="warning">سعر معدّل</Badge>
+                          <Badge tone="warning">{tx('سعر معدّل', 'Price Override')}</Badge>
                         ) : null}
                       </div>
                     </div>
                     <span className="text-xs font-extrabold text-[var(--ink-primary)] tabular-nums">
-                      {formatEgp(line.unit_price_piasters * line.quantity)}
+                      {formatEgp(effectiveUnit * line.quantity, lang)}
                     </span>
                   </div>
 
@@ -1672,7 +2207,7 @@ export function PosPage(props: {
                           setCart((prev) =>
                             prev
                               .map((c) =>
-                                c.item_id === line.item_id
+                                getCartLineKey(c) === lineKey
                                   ? { ...c, quantity: c.quantity - 1 }
                                   : c,
                               )
@@ -1692,7 +2227,7 @@ export function PosPage(props: {
                         onClick={() =>
                           setCart((prev) =>
                             prev.map((c) =>
-                              c.item_id === line.item_id
+                              getCartLineKey(c) === lineKey
                                 ? { ...c, quantity: c.quantity + 1 }
                                 : c,
                             ),
@@ -1704,7 +2239,17 @@ export function PosPage(props: {
                       </button>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNoteModalLineKey(lineKey);
+                          setNoteModalText(line.notes ?? '');
+                        }}
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 py-1 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                      >
+                        <span>{tx('ملاحظة', 'Note')}</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -1715,12 +2260,12 @@ export function PosPage(props: {
                         className="inline-flex min-h-[34px] items-center gap-1 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
                       >
                         <Lock className="h-3 w-3 text-[var(--tone-warning-ink)]" aria-hidden="true" />
-                        <span>تعديل السعر</span>
+                        <span>{tx('تعديل السعر', 'Price')}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() =>
-                          setCart((prev) => prev.filter((c) => c.item_id !== line.item_id))
+                          setCart((prev) => prev.filter((c) => getCartLineKey(c) !== lineKey))
                         }
                         aria-label={`حذف ${line.name}`}
                         className="rounded-[var(--radius-control)] p-1.5 text-[var(--ink-muted)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)]"
@@ -1730,7 +2275,8 @@ export function PosPage(props: {
                     </div>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
 
@@ -1746,7 +2292,7 @@ export function PosPage(props: {
               <div className="flex items-center justify-between text-[var(--ink-secondary)]">
                 <button
                   type="button"
-                  disabled={cart.length === 0}
+                  disabled={cart.length === 0 && !activeOpenOrder}
                   onClick={() => {
                     setDiscountApproverId(approvers[0]?.id ?? '');
                     setDiscountModalOpen(true);
@@ -1756,8 +2302,10 @@ export function PosPage(props: {
                   <Percent className="h-3 w-3" aria-hidden="true" />
                   <span>
                     {appliedDiscount
-                      ? `خصم (${appliedDiscount.percent}%) — تعديل`
-                      : 'إضافة خصم على الفاتورة'}
+                      ? appliedDiscount.type === 'amount'
+                        ? tx(`خصم (${formatEgp(appliedDiscount.amountPiasters, lang)}) — تعديل`, `Discount (${formatEgp(appliedDiscount.amountPiasters, lang)})`)
+                        : tx(`خصم (${appliedDiscount.percent}%) — تعديل`, `Discount (${appliedDiscount.percent}%)`)
+                      : tx('إضافة خصم على الفاتورة', 'Add Discount')}
                   </span>
                 </button>
                 <span className="font-semibold text-[var(--tone-danger-ink)] tabular-nums">
@@ -2032,7 +2580,7 @@ export function PosPage(props: {
               >
                 {t('posHoldCart')}
               </Button>
-              {hasPrepItems ? (
+              {hasPrepItems || (kitchenMode && orderType === 'dine_in' && cart.length > 0) ? (
                 <Button
                   type="button"
                   variant="secondary"
@@ -2040,13 +2588,13 @@ export function PosPage(props: {
                   onClick={() => void handleSendToKitchen()}
                   icon={<ChefHat className="h-4 w-4" aria-hidden="true" />}
                 >
-                  {tx('إرسال للمطبخ', 'Send Kitchen')}
+                  {activeOpenOrder ? tx('إضافة للمطبخ', 'Add to Kitchen') : tx('إرسال للمطبخ', 'Send Kitchen')}
                 </Button>
               ) : null}
               <Button
                 type="button"
                 variant="primary"
-                disabled={checkoutBusy || cart.length === 0 || !props.bootstrap.open_shift}
+                disabled={checkoutBusy || (cart.length === 0 && !activeOpenOrder) || !props.bootstrap.open_shift}
                 loading={checkoutBusy}
                 onClick={() => void handleCheckout()}
                 icon={<CheckCircle2 className="h-4 w-4" aria-hidden="true" />}
@@ -2156,7 +2704,7 @@ export function PosPage(props: {
         ) : null}
       </Modal>
 
-      {/* Discount Modal */}
+      {/* Discount Modal (% or Fixed EGP) */}
       <Modal
         open={discountModalOpen}
         title={tx('تطبيق خصم على الفاتورة', 'Apply Invoice Discount')}
@@ -2168,6 +2716,37 @@ export function PosPage(props: {
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            if (discountMode === 'amount') {
+              const amtPiasters = parseEgpToPiasters(discountAmountEgp);
+              if (!Number.isFinite(amtPiasters) || amtPiasters < 0 || amtPiasters > combinedBaseSubtotal) {
+                setDiscountModalError(
+                  tx('أدخل مبلغ خصم صحيح لا يتجاوز إجمالي الفاتورة.', 'Enter a valid discount amount within subtotal.'),
+                );
+                return;
+              }
+              if (amtPiasters > 0 && discountNeedsApproval && !discountPin.trim()) {
+                setDiscountModalError(
+                  tx('هذا الخصم يتجاوز حد الكاشير — أدخل PIN المدير للاعتماد.', 'Exceeds cashier limit — manager PIN is required.'),
+                );
+                return;
+              }
+              setDiscountModalError(null);
+              if (amtPiasters === 0) {
+                setAppliedDiscount(null);
+              } else {
+                setAppliedDiscount({
+                  type: 'amount',
+                  percent: 0,
+                  amountPiasters: amtPiasters,
+                  approverId: discountNeedsApproval ? discountApproverId || undefined : undefined,
+                  pin: discountNeedsApproval ? discountPin.trim() || undefined : undefined,
+                  reason: discountReason.trim() || 'خصم على الفاتورة',
+                });
+              }
+              setDiscountModalOpen(false);
+              return;
+            }
+
             const pct = Number.parseFloat(discountPercent);
             if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
               setDiscountModalError(tx('أدخل نسبة خصم صحيحة بين 0 و 100.', 'Enter a valid percent between 0 and 100.'));
@@ -2184,7 +2763,9 @@ export function PosPage(props: {
               setAppliedDiscount(null);
             } else {
               setAppliedDiscount({
+                type: 'percent',
                 percent: pct,
+                amountPiasters: 0,
                 approverId: discountNeedsApproval ? discountApproverId || undefined : undefined,
                 pin: discountNeedsApproval ? discountPin.trim() || undefined : undefined,
                 reason: discountReason.trim() || 'خصم على الفاتورة',
@@ -2194,27 +2775,68 @@ export function PosPage(props: {
           }}
           className="space-y-3.5"
         >
+          <div className="flex gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant={discountMode === 'percent' ? 'primary' : 'secondary'}
+              onClick={() => {
+                setDiscountMode('percent');
+                setDiscountModalError(null);
+              }}
+            >
+              {tx('نسبة (%)', 'Percent (%)')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={discountMode === 'amount' ? 'primary' : 'secondary'}
+              onClick={() => {
+                setDiscountMode('amount');
+                setDiscountModalError(null);
+              }}
+            >
+              {tx('مبلغ (ج.م)', 'Fixed (EGP)')}
+            </Button>
+          </div>
           <div>
             <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
-              {tx('نسبة الخصم (%) — حد الكاشير:', 'Discount (%) — Cashier limit:')}{' '}
+              {discountMode === 'amount'
+                ? tx('قيمة الخصم (ج.م) — حد الكاشير:', 'Discount Amount (EGP) — Cashier limit:')
+                : tx('نسبة الخصم (%) — حد الكاشير:', 'Discount (%) — Cashier limit:')}{' '}
               {(cashierMaxDiscountBps / 100).toFixed(0)}%
               {' · '}
               {tx('المتاح بالوردية:', 'Shift remaining:')}{' '}
               {formatEgp(remainingShiftDiscountPiasters, lang)}
             </label>
-            <input
-              type="number"
-              min="0"
-              max="100"
-              step="1"
-              value={discountPercent}
-              onChange={(e) => {
-                setDiscountPercent(e.target.value);
-                setDiscountModalError(null);
-              }}
-              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm font-bold text-[var(--ink-primary)] tabular-nums"
-              required
-            />
+            {discountMode === 'amount' ? (
+              <input
+                type="number"
+                min="0"
+                step="0.5"
+                value={discountAmountEgp}
+                onChange={(e) => {
+                  setDiscountAmountEgp(e.target.value);
+                  setDiscountModalError(null);
+                }}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm font-bold text-[var(--ink-primary)] tabular-nums"
+                required
+              />
+            ) : (
+              <input
+                type="number"
+                min="0"
+                max="100"
+                step="1"
+                value={discountPercent}
+                onChange={(e) => {
+                  setDiscountPercent(e.target.value);
+                  setDiscountModalError(null);
+                }}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm font-bold text-[var(--ink-primary)] tabular-nums"
+                required
+              />
+            )}
           </div>
           {discountNeedsApproval ? (
             <div className="grid gap-3 sm:grid-cols-2">
@@ -2337,6 +2959,187 @@ export function PosPage(props: {
             </Button>
             <Button type="submit" variant="primary" size="sm">
               حفظ وربط بالفاتورة
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Touch Modifiers & Kitchen Note Modal */}
+      <Modal
+        open={modifierModalItem !== null}
+        title={modifierModalItem ? `${tx('تعديلات:', 'Options:')} ${modifierModalItem.name}` : ''}
+        onClose={() => setModifierModalItem(null)}
+      >
+        {modifierModalItem ? (
+          <div className="space-y-4 text-xs">
+            {(props.bootstrap.item_modifiers?.[modifierModalItem.item_id] ?? []).map((grp) => (
+              <div key={grp.id} className="space-y-2">
+                <div className="flex items-center justify-between font-bold text-[var(--ink-primary)]">
+                  <span>{grp.name}</span>
+                  <span className="text-[11px] text-[var(--ink-muted)]">
+                    {grp.min_select > 0
+                      ? tx(`إجباري (${grp.min_select}–${grp.max_select})`, `Required (${grp.min_select}-${grp.max_select})`)
+                      : tx(`اختياري (حتى ${grp.max_select})`, `Optional (max ${grp.max_select})`)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {grp.modifiers.map((mod) => {
+                    const active = selectedModIds.includes(mod.id);
+                    return (
+                      <button
+                        key={mod.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedModIds((prev) => {
+                            if (prev.includes(mod.id)) {
+                              return prev.filter((id) => id !== mod.id);
+                            }
+                            const groupIds = new Set(grp.modifiers.map((m) => m.id));
+                            const selectedInGroup = prev.filter((id) => groupIds.has(id));
+                            if (grp.max_select === 1) {
+                              return [...prev.filter((id) => !groupIds.has(id)), mod.id];
+                            }
+                            if (selectedInGroup.length >= grp.max_select) {
+                              return prev;
+                            }
+                            return [...prev, mod.id];
+                          });
+                        }}
+                        className={`min-h-[var(--control-height)] rounded-[var(--radius-control)] border px-3 py-1.5 font-bold transition ${
+                          active
+                            ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-[var(--ink-on-accent)]'
+                            : 'border-[var(--outline-strong)] bg-[var(--surface-base)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]'
+                        }`}
+                      >
+                        {mod.name}
+                        {mod.price_piasters > 0 ? ` (+${formatEgp(mod.price_piasters, lang)})` : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('ملاحظة للمطبخ / البار', 'Kitchen / Bar Note')}
+              </label>
+              <input
+                type="text"
+                value={modalKitchenNote}
+                onChange={(e) => setModalKitchenNote(e.target.value)}
+                placeholder={tx('مثال: سكر زيادة، بدون بصل، ثلج خفيف...', 'e.g. extra sugar, no onions...')}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="secondary" size="sm" onClick={() => setModifierModalItem(null)}>
+                {tx('إلغاء', 'Cancel')}
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  const groups = props.bootstrap.item_modifiers?.[modifierModalItem.item_id] ?? [];
+                  for (const grp of groups) {
+                    if (grp.min_select > 0) {
+                      const grpIds = new Set(grp.modifiers.map((m) => m.id));
+                      const count = selectedModIds.filter((id) => grpIds.has(id)).length;
+                      if (count < grp.min_select) {
+                        props.notify('error', tx(`يرجى اختيار "${grp.name}" أولاً.`, `Please select "${grp.name}".`));
+                        return;
+                      }
+                    }
+                  }
+                  const allMods = groups.flatMap((g) => g.modifiers);
+                  const chosen = allMods.filter((m) => selectedModIds.includes(m.id));
+                  pushConfiguredItemToCart(modifierModalItem, {
+                    modifierIds: chosen.map((m) => m.id),
+                    modifierNames: chosen.map((m) => m.name),
+                    modifiersTotalPiasters: chosen.reduce((s, m) => s + m.price_piasters, 0),
+                    notes: modalKitchenNote,
+                  });
+                  setModifierModalItem(null);
+                }}
+              >
+                {tx('إضافة للسلة', 'Add to Cart')}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
+
+      {/* Line Kitchen Note Modal */}
+      <Modal
+        open={noteModalLineKey !== null}
+        title={tx('ملاحظة للمطبخ', 'Kitchen Note')}
+        onClose={() => setNoteModalLineKey(null)}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!noteModalLineKey) return;
+            const clean = noteModalText.trim();
+            setCart((prev) =>
+              prev.map((c) =>
+                getCartLineKey(c) === noteModalLineKey
+                  ? {
+                      ...c,
+                      notes: clean || undefined,
+                      line_key: makeCartLineKey(c.item_id, c.modifier_ids, clean),
+                    }
+                  : c,
+              ),
+            );
+            setNoteModalLineKey(null);
+          }}
+          className="space-y-3"
+        >
+          <input
+            type="text"
+            value={noteModalText}
+            onChange={(e) => setNoteModalText(e.target.value)}
+            placeholder={tx('اكتب ملاحظة للبار أو المطبخ...', 'Enter note for kitchen or bar...')}
+            className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+            autoFocus
+          />
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setNoteModalLineKey(null)}>
+              {tx('إلغاء', 'Cancel')}
+            </Button>
+            <Button type="submit" variant="primary" size="sm">
+              {tx('حفظ الملاحظة', 'Save Note')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Void Open Table Order Modal */}
+      <Modal
+        open={voidModalOpen}
+        title={tx('إلغاء الطلب المفتوح', 'Void Open Order')}
+        onClose={() => setVoidModalOpen(false)}
+      >
+        <form onSubmit={(e) => void handleVoidActiveOpenOrder(e)} className="space-y-3 text-xs">
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('سبب إلغاء الطلب', 'Cancellation Reason')}
+            </label>
+            <input
+              type="text"
+              value={voidOrderReason}
+              onChange={(e) => setVoidOrderReason(e.target.value)}
+              placeholder={tx('مثال: تراجع العميل عن الطلب', 'e.g. Customer cancelled')}
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setVoidModalOpen(false)}>
+              {tx('تراجع', 'Cancel')}
+            </Button>
+            <Button type="submit" variant="danger" size="sm" loading={voidOrderBusy}>
+              {tx('تأكيد الإلغاء', 'Confirm Void')}
             </Button>
           </div>
         </form>

@@ -8,7 +8,7 @@ import {
   savePrintHardwareConfigApi,
   testPrintHardwareApi,
 } from '../lib/api';
-import { formatNumber, translateError } from '../lib/format';
+import { formatNumber, formatPiastersInput, parseEgpToPiasters, translateError } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import type {
   AuthUser,
@@ -71,6 +71,9 @@ export function PrintSettingsPanel(props: {
   const [lhAddress, setLhAddress] = useState<string>(printConfig?.letterhead.address ?? '');
   const [lhTaxId, setLhTaxId] = useState<string>(printConfig?.letterhead.tax_id ?? '');
   const [lhFooterNote, setLhFooterNote] = useState<string>(printConfig?.letterhead.footer_note ?? '');
+  const [lhDeliveryFeeEgp, setLhDeliveryFeeEgp] = useState<string>(
+    formatPiastersInput(printConfig?.letterhead.default_delivery_fee_piasters ?? 0),
+  );
   const [lhShowLogo, setLhShowLogo] = useState<boolean>(printConfig?.letterhead.show_logo ?? true);
   const [lhPaper, setLhPaper] = useState<PrintPaperWidth>(
     printConfig?.letterhead.default_paper_width ?? '80mm',
@@ -250,6 +253,7 @@ export function PrintSettingsPanel(props: {
     setLhAddress(printConfig.letterhead.address);
     setLhTaxId(printConfig.letterhead.tax_id);
     setLhFooterNote(printConfig.letterhead.footer_note);
+    setLhDeliveryFeeEgp(formatPiastersInput(printConfig.letterhead.default_delivery_fee_piasters ?? 0));
     setLhShowLogo(printConfig.letterhead.show_logo);
     setLhPaper(printConfig.letterhead.default_paper_width);
   }, [printConfig]);
@@ -278,6 +282,7 @@ export function PrintSettingsPanel(props: {
         address: lhAddress.trim(),
         tax_id: lhTaxId.trim(),
         footer_note: lhFooterNote.trim(),
+        default_delivery_fee_piasters: Math.max(0, parseEgpToPiasters(lhDeliveryFeeEgp)),
         show_logo: lhShowLogo,
         default_paper_width: lhPaper,
       };
@@ -764,6 +769,19 @@ export function PrintSettingsPanel(props: {
               value={lhFooterNote}
               onChange={(e) => setLhFooterNote(e.target.value)}
               className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)]"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('رسوم التوصيل الافتراضية (ج.م)', 'Default Delivery Fee (EGP)')}
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              value={lhDeliveryFeeEgp}
+              onChange={(e) => setLhDeliveryFeeEgp(e.target.value)}
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs font-semibold text-[var(--ink-primary)] tabular-nums"
             />
           </div>
           <div className="flex items-center justify-between sm:col-span-2 lg:col-span-3 pt-1">

@@ -215,6 +215,21 @@ export interface ProposalRecord {
   executed_audit_id: string | null;
 }
 
+export interface ItemModifierOption {
+  id: string;
+  name: string;
+  modifier_behavior: 'add' | 'free_note' | 'exclude';
+  price_piasters: number;
+}
+
+export interface ItemModifierGroup {
+  id: string;
+  name: string;
+  min_select: number;
+  max_select: number;
+  modifiers: ItemModifierOption[];
+}
+
 export interface DiningTableRecord {
   id: string;
   branch_id: string;
@@ -223,6 +238,17 @@ export interface DiningTableRecord {
   capacity: number;
   status: 'available' | 'occupied';
   current_order_id: string | null;
+  order_number?: string | null;
+  order_total_piasters?: number | null;
+  amount_due_piasters?: number | null;
+  item_count?: number;
+  items?: Array<{
+    order_item_id: string;
+    item_id: string;
+    item_name: string;
+    quantity: number;
+    line_total_piasters: number;
+  }>;
 }
 
 export interface OpenShiftRecord {
@@ -429,6 +455,7 @@ export interface BranchLetterheadConfig {
   tax_id: string;
   footer_note: string;
   default_paper_width: PrintPaperWidth;
+  default_delivery_fee_piasters?: number;
 }
 
 export interface ReceiptTemplateDefinition {
@@ -611,6 +638,7 @@ export interface BootstrapData {
   };
   item_metadata: Record<string, ItemMetadataRecord>;
   item_swatches: Record<string, string>;
+  item_modifiers?: Record<string, ItemModifierGroup[]>;
   open_shift: OpenShiftRecord | null;
   tax_policy?: {
     id: string;
@@ -658,7 +686,11 @@ export interface OrderItemLine {
   sku: string;
   quantity: number;
   unit_price_piasters: number;
+  modifiers_total_piasters?: number;
   line_total_piasters: number;
+  notes?: string | null;
+  modifiers?: string[];
+  sent_to_prep?: number;
   voided_at: string | null;
 }
 
@@ -690,9 +722,13 @@ export interface OrderRecord {
   order_number: string;
   order_type: string;
   status: string;
+  table_id?: string | null;
+  table_code?: string | null;
   customer_id: string | null;
   customer_name: string | null;
   customer_phone: string | null;
+  delivery_address?: string | null;
+  delivery_fee_piasters?: number;
   cashier_name: string | null;
   subtotal_piasters: number;
   discount_piasters: number;
@@ -974,6 +1010,7 @@ export interface KdsTicketView {
     item_name?: string;
     quantity?: number;
     notes?: string | null;
+    modifiers?: string[];
     status: 'queued' | 'firing' | 'ready' | 'served' | 'voided';
     fired_at: string;
     ready_at: string | null;
@@ -981,6 +1018,7 @@ export interface KdsTicketView {
 }
 
 export interface CartItem {
+  line_key?: string;
   item_id: string;
   sku: string;
   name: string;
@@ -989,4 +1027,8 @@ export interface CartItem {
   avg_cost_milli_piasters: number;
   quantity: number;
   swatch?: string;
+  modifier_ids?: string[];
+  modifier_names?: string[];
+  modifiers_total_piasters?: number;
+  notes?: string;
 }

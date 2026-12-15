@@ -130,6 +130,7 @@ export interface PosCartTaxPolicyInput {
 export function computePosCartTotals(params: {
   cart: readonly CartItem[];
   discountPercent: number;
+  discountAmountPiasters?: number;
   kitchenMode: boolean;
   orderType: 'takeaway' | 'dine_in' | 'delivery';
   taxPolicy?: PosCartTaxPolicyInput;
@@ -144,15 +145,20 @@ export function computePosCartTotals(params: {
   netTotalPiasters: number;
 } {
   const grossSubtotalPiasters = params.cart.reduce(
-    (sum, item) => sum + item.unit_price_piasters * item.quantity,
+    (sum, item) =>
+      sum + (item.unit_price_piasters + (item.modifiers_total_piasters ?? 0)) * item.quantity,
     0,
   );
 
+  const explicitAmount = Math.max(0, Math.round(params.discountAmountPiasters ?? 0));
+
   if (!params.taxPolicy) {
     const discountPiasters =
-      params.discountPercent > 0
-        ? Math.round((grossSubtotalPiasters * Math.min(100, params.discountPercent) * 100) / 10000)
-        : 0;
+      explicitAmount > 0
+        ? Math.min(explicitAmount, grossSubtotalPiasters)
+        : params.discountPercent > 0
+          ? Math.round((grossSubtotalPiasters * Math.min(100, params.discountPercent) * 100) / 10000)
+          : 0;
     const afterDiscountPiasters = Math.max(0, grossSubtotalPiasters - discountPiasters);
     const serviceChargeEstimatePiasters =
       params.kitchenMode && params.orderType === 'dine_in'
@@ -179,7 +185,8 @@ export function computePosCartTotals(params: {
       : 0;
 
   const lineNets = params.cart.map((item) => {
-    const lineTotal = item.unit_price_piasters * item.quantity;
+    const lineTotal =
+      (item.unit_price_piasters + (item.modifiers_total_piasters ?? 0)) * item.quantity;
     const vatApplicable = (params.itemVatMap?.[item.item_id] ?? 1) === 1;
     if (priceIncludesTax && vatApplicable && taxRateBps > 0) {
       return {
@@ -192,9 +199,11 @@ export function computePosCartTotals(params: {
 
   const subtotalPiasters = lineNets.reduce((s, l) => s + l.net, 0);
   const discountPiasters =
-    params.discountPercent > 0
-      ? Math.round((subtotalPiasters * Math.min(100, params.discountPercent) * 100) / 10000)
-      : 0;
+    explicitAmount > 0
+      ? Math.min(explicitAmount, subtotalPiasters)
+      : params.discountPercent > 0
+        ? Math.round((subtotalPiasters * Math.min(100, params.discountPercent) * 100) / 10000)
+        : 0;
 
   let remainingDiscount = Math.min(discountPiasters, subtotalPiasters);
   let serviceChargeEstimatePiasters = 0;

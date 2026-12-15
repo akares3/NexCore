@@ -95,6 +95,8 @@ function fireKdsPrepStations(
       name: string;
       quantity: number;
       prep_station: 'bar' | 'kitchen' | 'none';
+      notes?: string | null;
+      modifiers?: string[];
     }>;
     actorId: string;
     idempotencyKey: string;
@@ -106,7 +108,13 @@ function fireKdsPrepStations(
 ): { ticketIds: string[]; printJobId: string | null; firedCount: number } {
   const byStation = new Map<
     'bar' | 'kitchen',
-    Array<{ order_item_id: string; name: string; quantity: number }>
+    Array<{
+      order_item_id: string;
+      name: string;
+      quantity: number;
+      notes?: string;
+      modifiers?: string[];
+    }>
   >();
 
   let firedCount = 0;
@@ -116,7 +124,13 @@ function fireKdsPrepStations(
     }
     firedCount += 1;
     const bucket = byStation.get(line.prep_station) ?? [];
-    bucket.push({ order_item_id: line.id, name: line.name, quantity: line.quantity });
+    bucket.push({
+      order_item_id: line.id,
+      name: line.name,
+      quantity: line.quantity,
+      ...(line.notes ? { notes: line.notes } : {}),
+      ...(line.modifiers && line.modifiers.length > 0 ? { modifiers: line.modifiers } : {}),
+    });
     byStation.set(line.prep_station, bucket);
 
     db.prepare('UPDATE order_items SET sent_to_prep = 1, round_number = ? WHERE id = ?').run(
@@ -129,13 +143,21 @@ function fireKdsPrepStations(
   const stationsSummary: Array<{
     station: 'bar' | 'kitchen';
     ticket_id: string;
-    items: Array<{ order_item_id: string; name: string; quantity: number }>;
+    items: Array<{
+      order_item_id: string;
+      name: string;
+      quantity: number;
+      notes?: string;
+      modifiers?: string[];
+    }>;
   }> = [];
   const allItems: Array<{
     order_item_id: string;
     name: string;
     quantity: number;
     station: 'bar' | 'kitchen';
+    notes?: string;
+    modifiers?: string[];
   }> = [];
 
   for (const [station, itemsForStation] of byStation.entries()) {
@@ -167,6 +189,8 @@ function fireKdsPrepStations(
         name: item.name,
         quantity: item.quantity,
         station,
+        ...(item.notes ? { notes: item.notes } : {}),
+        ...(item.modifiers && item.modifiers.length > 0 ? { modifiers: item.modifiers } : {}),
       });
     }
 
@@ -790,12 +814,22 @@ export const posOrderFireItemsAction = defineAction<OrderFireItemsInput, OrderFi
       name: string;
       quantity: number;
       prep_station: 'bar' | 'kitchen' | 'none';
+      notes: string | null;
+      modifiers: string[];
     }> = [];
+
+    const modStmt = ctx.db.prepare(
+      `SELECT m.name
+       FROM order_item_modifiers oim
+       JOIN modifiers m ON m.id = oim.modifier_id
+       WHERE oim.order_item_id = ?
+       ORDER BY oim.rowid ASC`,
+    );
 
     for (const orderItemId of input.order_item_ids) {
       const line = ctx.db
         .prepare(
-          `SELECT oi.id, oi.order_id, oi.voided_at, oi.quantity, i.name, i.prep_station
+          `SELECT oi.id, oi.order_id, oi.voided_at, oi.quantity, oi.notes, i.name, i.prep_station
            FROM order_items oi
            JOIN items i ON i.id = oi.item_id
            WHERE oi.id = ? AND oi.order_id = ?`,
@@ -806,6 +840,7 @@ export const posOrderFireItemsAction = defineAction<OrderFireItemsInput, OrderFi
             order_id: string;
             voided_at: string | null;
             quantity: number;
+            notes: string | null;
             name: string;
             prep_station: 'bar' | 'kitchen' | 'none';
           }
@@ -815,11 +850,14 @@ export const posOrderFireItemsAction = defineAction<OrderFireItemsInput, OrderFi
         throw new Error(`FIRE_ITEM_INVALID_OR_VOIDED: '${orderItemId}'`);
       }
 
+      const mods = (modStmt.all(line.id) as Array<{ name: string }>).map((m) => m.name);
       fetchedLines.push({
         id: line.id,
         name: line.name,
         quantity: line.quantity,
         prep_station: line.prep_station,
+        notes: line.notes,
+        modifiers: mods,
       });
     }
 
@@ -3742,13 +3780,15 @@ export const posOrderListAction = defineAction<OrderListInput, OrderListOutput>(
     const orderRows = ctx.db
       .prepare(
         `SELECT o.id, o.branch_id, o.shift_id, o.order_number, o.order_type, o.status,
-                o.customer_id, o.customer_name, o.customer_phone,
+                o.table_id, dt.table_code,
+                o.customer_id, o.customer_name, o.customer_phone, o.delivery_address,
                 o.subtotal_piasters, o.discount_piasters, o.service_charge_piasters,
                 o.delivery_fee_piasters, o.tax_piasters, o.total_piasters, o.rounding_piasters,
                 o.paid_piasters, o.amount_due_piasters, o.created_at, o.completed_at,
                 u.name AS cashier_name
          FROM orders o
          LEFT JOIN users u ON u.id = o.created_by
+         LEFT JOIN dining_tables dt ON dt.id = o.table_id
          ${whereSql}
          ORDER BY o.created_at DESC, o.rowid DESC
          LIMIT ? OFFSET ?`,
@@ -3757,11 +3797,19 @@ export const posOrderListAction = defineAction<OrderListInput, OrderListOutput>(
 
     const itemStmt = ctx.db.prepare(
       `SELECT oi.id, oi.item_id, i.name AS item_name, i.sku, oi.quantity,
-              oi.unit_price_piasters, oi.line_total_piasters, oi.voided_at
+              oi.unit_price_piasters, oi.modifiers_total_piasters, oi.line_total_piasters,
+              oi.notes, oi.sent_to_prep, oi.voided_at
        FROM order_items oi
        JOIN items i ON i.id = oi.item_id
        WHERE oi.order_id = ?
        ORDER BY oi.rowid ASC`,
+    );
+    const itemModStmt = ctx.db.prepare(
+      `SELECT m.name
+       FROM order_item_modifiers oim
+       JOIN modifiers m ON m.id = oim.modifier_id
+       WHERE oim.order_item_id = ?
+       ORDER BY oim.rowid ASC`,
     );
     const payStmt = ctx.db.prepare(
       `SELECT id, payment_method, payment_kind, amount_piasters, cash_tendered_piasters,
@@ -3779,9 +3827,14 @@ export const posOrderListAction = defineAction<OrderListInput, OrderListOutput>(
 
     const orders = orderRows.map((row) => {
       const orderId = String(row['id']);
+      const rawItems = itemStmt.all(orderId) as Array<Record<string, unknown>>;
+      const itemsWithMods = rawItems.map((it) => ({
+        ...it,
+        modifiers: (itemModStmt.all(String(it['id'])) as Array<{ name: string }>).map((m) => m.name),
+      }));
       return {
         ...row,
-        items: itemStmt.all(orderId),
+        items: itemsWithMods,
         payments: payStmt.all(orderId),
         voids: voidStmt.all(orderId),
       };

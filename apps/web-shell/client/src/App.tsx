@@ -69,6 +69,7 @@ const SETTINGS_TAB_EN: Record<string, string> = {
   pilot: 'NexPilot',
   audit: 'Audit Log',
   backups: 'Backups',
+  import: 'Data Import',
 };
 
 const ACCOUNTING_TAB_EN: Record<string, string> = {
@@ -87,6 +88,7 @@ const SETTINGS_TAB_AR: Record<string, string> = {
   pilot: 'NexPilot',
   audit: 'سجل الرقابة',
   backups: 'النسخ الاحتياطي',
+  import: 'استيراد البيانات',
 };
 
 const ACCOUNTING_TAB_AR: Record<string, string> = {

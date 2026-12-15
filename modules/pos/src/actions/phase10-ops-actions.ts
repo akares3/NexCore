@@ -343,6 +343,18 @@ export interface ShiftZReportSummaryOutput {
     refunds_piasters: number | null;
     tips_piasters: number | null;
   };
+  channel_totals: {
+    dine_in_piasters: number | null;
+    takeaway_piasters: number | null;
+    delivery_piasters: number | null;
+    aggregator_piasters: number | null;
+    delivery_fees_piasters: number | null;
+    service_charge_piasters: number | null;
+    discounts_piasters: number | null;
+    paid_orders_count: number | null;
+    voided_orders_count: number | null;
+    open_orders_count: number | null;
+  };
   deposits: Array<Record<string, unknown>>;
   tip_payouts: Array<Record<string, unknown>>;
   expenses: Array<Record<string, unknown>>;
@@ -510,10 +522,74 @@ export const posShiftZReportSummaryAction = defineAction<
       paymentTotals = acc;
     }
 
+    let channelTotals: ShiftZReportSummaryOutput['channel_totals'] = {
+      dine_in_piasters: null,
+      takeaway_piasters: null,
+      delivery_piasters: null,
+      aggregator_piasters: null,
+      delivery_fees_piasters: null,
+      service_charge_piasters: null,
+      discounts_piasters: null,
+      paid_orders_count: null,
+      voided_orders_count: null,
+      open_orders_count: null,
+    };
+
+    if (!blindMasked) {
+      const ordRows = ctx.db
+        .prepare(
+          `SELECT order_type, status, total_piasters, delivery_fee_piasters,
+                  service_charge_piasters, discount_piasters
+           FROM orders
+           WHERE shift_id = ?`,
+        )
+        .all(input.shift_id) as Array<{
+        order_type: string;
+        status: string;
+        total_piasters: number;
+        delivery_fee_piasters: number;
+        service_charge_piasters: number;
+        discount_piasters: number;
+      }>;
+      const ch = {
+        dine_in_piasters: 0,
+        takeaway_piasters: 0,
+        delivery_piasters: 0,
+        aggregator_piasters: 0,
+        delivery_fees_piasters: 0,
+        service_charge_piasters: 0,
+        discounts_piasters: 0,
+        paid_orders_count: 0,
+        voided_orders_count: 0,
+        open_orders_count: 0,
+      };
+      for (const o of ordRows) {
+        if (o.status === 'voided_before_prep' || o.status === 'voided_after_prep' || o.status === 'refunded') {
+          ch.voided_orders_count += 1;
+          continue;
+        }
+        if (o.status === 'open' || o.status === 'on_hold') {
+          ch.open_orders_count += 1;
+          continue;
+        }
+        ch.paid_orders_count += 1;
+        const tot = Number(o.total_piasters);
+        if (o.order_type === 'dine_in') ch.dine_in_piasters += tot;
+        else if (o.order_type === 'delivery') ch.delivery_piasters += tot;
+        else if (o.order_type === 'aggregator') ch.aggregator_piasters += tot;
+        else ch.takeaway_piasters += tot;
+        ch.delivery_fees_piasters += Number(o.delivery_fee_piasters);
+        ch.service_charge_piasters += Number(o.service_charge_piasters);
+        ch.discounts_piasters += Number(o.discount_piasters);
+      }
+      channelTotals = ch;
+    }
+
     return {
       shift: maskedShift,
       blind_masked: blindMasked,
       payment_totals: paymentTotals,
+      channel_totals: channelTotals,
       deposits,
       tip_payouts: tipPayouts,
       expenses,

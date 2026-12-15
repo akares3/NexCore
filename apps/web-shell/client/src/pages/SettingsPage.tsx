@@ -3,6 +3,7 @@ import {
   Building2,
   CheckCircle2,
   Database,
+  Download,
   Edit3,
   FileSearch,
   HardDriveDownload,
@@ -19,6 +20,7 @@ import {
   Warehouse,
 } from 'lucide-react';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
+import { DataImportPanel } from '../components/DataImportPanel';
 import { PrintSettingsPanel } from '../components/PrintSettingsPanel';
 import {
   Badge,
@@ -76,6 +78,7 @@ export type SettingsTabId =
   | 'plugins'
   | 'pilot'
   | 'backups'
+  | 'import'
   | 'audit';
 
 function normalizeSettingsTab(raw?: string): SettingsTabId {
@@ -86,6 +89,7 @@ function normalizeSettingsTab(raw?: string): SettingsTabId {
     raw === 'plugins' ||
     raw === 'pilot' ||
     raw === 'backups' ||
+    raw === 'import' ||
     raw === 'audit'
   ) {
     return raw;
@@ -801,6 +805,15 @@ export function SettingsPage(props: {
             { id: 'plugins', label: t('settingsTabPlugins'), icon: <Puzzle className="h-3.5 w-3.5" /> },
             { id: 'pilot', label: t('routePilot'), icon: <Sparkles className="h-3.5 w-3.5" /> },
             { id: 'backups', label: t('settingsTabBackups'), icon: <Database className="h-3.5 w-3.5" /> },
+            ...(props.user.role_code === 'owner'
+              ? [
+                  {
+                    id: 'import' as const,
+                    label: tx('استيراد البيانات', 'Data Import'),
+                    icon: <Download className="h-3.5 w-3.5" />,
+                  },
+                ]
+              : []),
             ...(canViewAudit
               ? [
                   {
@@ -1566,6 +1579,16 @@ export function SettingsPage(props: {
             </div>
           )}
         </Card>
+      ) : null}
+
+      {tab === 'import' ? (
+        <DataImportPanel
+          bootstrap={props.bootstrap}
+          user={props.user}
+          activeDeviceId={activeDeviceId}
+          onRefresh={props.onRefresh}
+          notify={props.notify}
+        />
       ) : null}
 
       {tab === 'backups' ? (

@@ -281,3 +281,39 @@ export type {
   PrinterTestPrintInput,
   PrinterTestPrintOutput,
 } from './actions/print-actions.js';
+export {
+  buildMultiSheetXlsxBuffer,
+  executeOnboardingImport,
+  generateOnboardingTemplateXlsx,
+  parseOnboardingWorkbook,
+  previewOnboardingImport,
+} from './onboarding/excel-importer.js';
+export type {
+  ExecuteOnboardingOptions,
+  MultiSheetSpec,
+  OnboardingCategoryRow,
+  OnboardingCellValue,
+  OnboardingCustomerRow,
+  OnboardingDataset,
+  OnboardingImportResult,
+  OnboardingItemRow,
+  OnboardingModifierRow,
+  OnboardingOpeningCashRow,
+  OnboardingOpeningStockRow,
+  OnboardingPreviewResult,
+  OnboardingRawIngredientRow,
+  OnboardingRecipeRow,
+  OnboardingSectionCount,
+  OnboardingSupplierRow,
+  OnboardingTableRow,
+} from './onboarding/excel-importer.js';
+export {
+  coreOnboardingImportAction,
+  coreOnboardingPreviewAction,
+  coreOnboardingTemplateAction,
+} from './actions/onboarding-actions.js';
+export type {
+  OnboardingImportInput,
+  OnboardingPreviewInput,
+  OnboardingTemplateOutput,
+} from './actions/onboarding-actions.js';

@@ -599,18 +599,30 @@ export const crmCustomerLookupAction = defineAction<CustomerLookupInput, Custome
           'SELECT id, name, phone_display, phone_last4, address, email, tax_id FROM customers WHERE phone_search_hmac = ?',
         )
         .all(hmac) as unknown as CustomerRow[];
+      if (rows.length === 0) {
+        rows = ctx.db
+          .prepare(
+            'SELECT id, name, phone_display, phone_last4, address, email, tax_id FROM customers WHERE phone_display LIKE ? ORDER BY created_at DESC LIMIT 20',
+          )
+          .all(`%${digitsOnly}%`) as unknown as CustomerRow[];
+      }
     } else if (digitsOnly.length === 4 && digitsOnly === q) {
       rows = ctx.db
         .prepare(
-          'SELECT id, name, phone_display, phone_last4, address, email, tax_id FROM customers WHERE phone_last4 = ? ORDER BY created_at DESC LIMIT 20',
+          'SELECT id, name, phone_display, phone_last4, address, email, tax_id FROM customers WHERE phone_last4 = ? OR phone_display LIKE ? ORDER BY created_at DESC LIMIT 20',
         )
-        .all(digitsOnly) as unknown as CustomerRow[];
+        .all(digitsOnly, `%${digitsOnly}%`) as unknown as CustomerRow[];
     } else {
       rows = ctx.db
         .prepare(
-          'SELECT id, name, phone_display, phone_last4, address, email, tax_id FROM customers WHERE lower(name) LIKE ? OR phone_last4 = ? ORDER BY created_at DESC LIMIT 20',
+          'SELECT id, name, phone_display, phone_last4, address, email, tax_id FROM customers WHERE lower(name) LIKE ? OR phone_last4 = ? OR (? <> \'\' AND phone_display LIKE ?) ORDER BY created_at DESC LIMIT 20',
         )
-        .all(`%${q.toLowerCase()}%`, digitsOnly) as unknown as CustomerRow[];
+        .all(
+          `%${q.toLowerCase()}%`,
+          digitsOnly,
+          digitsOnly.length >= 3 ? digitsOnly : '',
+          `%${digitsOnly}%`,
+        ) as unknown as CustomerRow[];
     }
 
     return {

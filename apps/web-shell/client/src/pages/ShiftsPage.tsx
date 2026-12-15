@@ -1012,18 +1012,63 @@ export function ShiftsPage(props: {
             </div>
 
             <div className="grid gap-2 sm:grid-cols-2">
-              {Object.entries(zReportData.payment_totals).map(([method, amount]) => (
-                <div
-                  key={method}
-                  className="flex items-center justify-between rounded-[var(--radius-control)] border border-[var(--outline-subtle)] px-3 py-2"
-                >
-                  <span className="font-semibold text-[var(--ink-secondary)]">{method}</span>
-                  <span className="font-bold tabular-nums text-[var(--ink-primary)]">
-                    {amount === null ? tx('مخفي (أعمى)', 'Hidden') : formatEgp(amount)}
-                  </span>
-                </div>
-              ))}
+              {(
+                [
+                  ['cash_piasters', tx('كاش', 'Cash')],
+                  ['card_piasters', tx('فيزا / كارت', 'Card')],
+                  ['wallet_piasters', tx('محفظة إلكترونية', 'Wallet')],
+                  ['instapay_piasters', tx('إنستاباي', 'InstaPay')],
+                  ['cod_piasters', tx('تحصيل مندوب (COD)', 'Courier COD')],
+                  ['aggregator_piasters', tx('تطبيقات توصيل', 'Aggregators')],
+                  ['refunds_piasters', tx('المرتجعات', 'Refunds')],
+                  ['tips_piasters', tx('البقشيش', 'Tips')],
+                ] as const
+              ).map(([key, label]) => {
+                const amount = zReportData.payment_totals[key] ?? null;
+                return (
+                  <div
+                    key={key}
+                    className="flex items-center justify-between rounded-[var(--radius-control)] border border-[var(--outline-subtle)] px-3 py-2"
+                  >
+                    <span className="font-semibold text-[var(--ink-secondary)]">{label}</span>
+                    <span className="font-bold tabular-nums text-[var(--ink-primary)]">
+                      {amount === null ? tx('مخفي (أعمى)', 'Hidden') : formatEgp(amount)}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
+
+            {!zReportData.blind_masked && zReportData.channel_totals ? (
+              <div className="grid gap-2 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-2.5 sm:grid-cols-3">
+                <div className="flex items-center justify-between sm:block">
+                  <div className="text-[11px] text-[var(--ink-muted)]">{tx('صالة', 'Dine-In')}</div>
+                  <div className="font-bold tabular-nums">{formatEgp(zReportData.channel_totals.dine_in_piasters ?? 0)}</div>
+                </div>
+                <div className="flex items-center justify-between sm:block">
+                  <div className="text-[11px] text-[var(--ink-muted)]">{tx('تيك أواي', 'Takeaway')}</div>
+                  <div className="font-bold tabular-nums">{formatEgp(zReportData.channel_totals.takeaway_piasters ?? 0)}</div>
+                </div>
+                <div className="flex items-center justify-between sm:block">
+                  <div className="text-[11px] text-[var(--ink-muted)]">{tx('دليفري', 'Delivery')}</div>
+                  <div className="font-bold tabular-nums">{formatEgp(zReportData.channel_totals.delivery_piasters ?? 0)}</div>
+                </div>
+                <div className="flex items-center justify-between sm:block">
+                  <div className="text-[11px] text-[var(--ink-muted)]">{tx('رسوم التوصيل', 'Delivery Fees')}</div>
+                  <div className="font-bold tabular-nums">{formatEgp(zReportData.channel_totals.delivery_fees_piasters ?? 0)}</div>
+                </div>
+                <div className="flex items-center justify-between sm:block">
+                  <div className="text-[11px] text-[var(--ink-muted)]">{tx('خدمة الصالة', 'Service Charge')}</div>
+                  <div className="font-bold tabular-nums">{formatEgp(zReportData.channel_totals.service_charge_piasters ?? 0)}</div>
+                </div>
+                <div className="flex items-center justify-between sm:block">
+                  <div className="text-[11px] text-[var(--ink-muted)]">{tx('الخصومات', 'Discounts')}</div>
+                  <div className="font-bold tabular-nums text-[var(--tone-danger-ink)]">
+                    -{formatEgp(zReportData.channel_totals.discounts_piasters ?? 0)}
+                  </div>
+                </div>
+              </div>
+            ) : null}
 
             <div className="grid grid-cols-3 gap-2 text-center">
               <div className="rounded-[var(--radius-control)] bg-[var(--surface-subtle)] p-2">
@@ -1071,6 +1116,7 @@ export function ShiftsPage(props: {
                         expected_cash_piasters: zReportShift.expected_cash_piasters,
                         variance_cash_piasters: zReportShift.variance_cash_piasters,
                         discrepancy_resolution: zReportShift.discrepancy_resolution,
+                        channel_totals: zReportData.channel_totals ?? null,
                       },
                     });
                     setZReportOpen(false);

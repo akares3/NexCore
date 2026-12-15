@@ -25,6 +25,7 @@ export function KdsPage(props: {
   bootstrap: BootstrapData;
   user: AuthUser;
   onRefresh: () => Promise<void>;
+  onNavigate?: (target: 'pos' | `/${string}`) => void;
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
   const { t, tx } = useI18n();
@@ -361,9 +362,41 @@ export function KdsPage(props: {
                       {tbl.section_name} · {tbl.capacity} {tx('كراسي', 'seats')}
                     </div>
                     {tbl.order_number ? (
-                      <div className="mt-1.5 flex items-center justify-between border-t border-[var(--outline-subtle)] pt-1 text-[11px] font-bold">
-                        <span>{tbl.order_number}</span>
-                        <span>{formatEgp(tbl.order_total_piasters ?? 0)}</span>
+                      <div className="mt-1.5 space-y-1.5 border-t border-[var(--outline-subtle)] pt-1 text-[11px] font-bold">
+                        <div className="flex items-center justify-between">
+                          <span>{tbl.order_number}</span>
+                          <span>{formatEgp(tbl.order_total_piasters ?? 0)}</span>
+                        </div>
+                        {props.onNavigate ? (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              try {
+                                window.sessionStorage.setItem('nexcore.pos.openTableId', tbl.id);
+                              } catch {
+                                // ignore storage errors
+                              }
+                              props.onNavigate?.('pos');
+                            }}
+                            onKeyDown={(ev) => {
+                              if (ev.key === 'Enter' || ev.key === ' ') {
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                try {
+                                  window.sessionStorage.setItem('nexcore.pos.openTableId', tbl.id);
+                                } catch {
+                                  // ignore
+                                }
+                                props.onNavigate?.('pos');
+                              }
+                            }}
+                            className="inline-flex w-full items-center justify-center rounded-[var(--radius-control)] bg-[var(--ink-primary)] px-2 py-1 text-[11px] font-bold text-[var(--ink-on-accent)] hover:opacity-90"
+                          >
+                            {tx('فتح بالكاشير', 'Open in POS')}
+                          </span>
+                        ) : null}
                       </div>
                     ) : null}
                   </button>
@@ -611,8 +644,19 @@ export function KdsPage(props: {
                           ×{it.quantity}
                         </span>
                       ) : null}
+                      {it.modifiers && it.modifiers.length > 0 ? (
+                        <div className="mt-0.5 flex flex-wrap gap-1">
+                          {it.modifiers.map((modName, mIdx) => (
+                            <Badge key={`${it.ticket_item_id}-m-${mIdx}`} tone="info">
+                              + {modName}
+                            </Badge>
+                          ))}
+                        </div>
+                      ) : null}
                       {it.notes ? (
-                        <div className="text-[11px] text-[var(--tone-warning-ink)]">{it.notes}</div>
+                        <div className="mt-0.5 text-[11px] font-semibold text-[var(--tone-warning-ink)]">
+                          * {it.notes}
+                        </div>
                       ) : null}
                       <div className="text-[11px] text-[var(--ink-muted)]">
                         {KDS_STATUS_AR[it.status] ?? it.status}

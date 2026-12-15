@@ -1287,11 +1287,26 @@ export const kdsTicketListAction = defineAction<KdsTicketListInput, KdsTicketLis
        WHERE kti.ticket_id = ?
        ORDER BY kti.rowid ASC`,
     );
+    const modStmt = ctx.db.prepare(
+      `SELECT m.name
+       FROM order_item_modifiers oim
+       JOIN modifiers m ON m.id = oim.modifier_id
+       WHERE oim.order_item_id = ?
+       ORDER BY oim.rowid ASC`,
+    );
 
-    const tickets: KdsTicketView[] = ticketRows.map((t) => ({
-      ...t,
-      items: itemStmt.all(t.ticket_id) as KdsTicketView['items'],
-    }));
+    const tickets: KdsTicketView[] = ticketRows.map((t) => {
+      const rawItems = itemStmt.all(t.ticket_id) as Array<
+        Omit<KdsTicketView['items'][number], 'modifiers'>
+      >;
+      return {
+        ...t,
+        items: rawItems.map((it) => ({
+          ...it,
+          modifiers: (modStmt.all(it.order_item_id) as Array<{ name: string }>).map((m) => m.name),
+        })),
+      };
+    });
 
     return {
       branch_id: input.branch_id,

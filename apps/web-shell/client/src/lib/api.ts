@@ -949,6 +949,18 @@ export async function fetchShiftZReportApi(shiftId: string): Promise<{
   shift: Record<string, unknown>;
   blind_masked: boolean;
   payment_totals: Record<string, number | null>;
+  channel_totals?: {
+    dine_in_piasters: number | null;
+    takeaway_piasters: number | null;
+    delivery_piasters: number | null;
+    aggregator_piasters: number | null;
+    delivery_fees_piasters: number | null;
+    service_charge_piasters: number | null;
+    discounts_piasters: number | null;
+    paid_orders_count: number | null;
+    voided_orders_count: number | null;
+    open_orders_count: number | null;
+  };
   deposits: Array<Record<string, unknown>>;
   tip_payouts: Array<Record<string, unknown>>;
   expenses: Array<Record<string, unknown>>;
@@ -960,6 +972,18 @@ export async function fetchShiftZReportApi(shiftId: string): Promise<{
     shift: Record<string, unknown>;
     blind_masked: boolean;
     payment_totals: Record<string, number | null>;
+    channel_totals?: {
+      dine_in_piasters: number | null;
+      takeaway_piasters: number | null;
+      delivery_piasters: number | null;
+      aggregator_piasters: number | null;
+      delivery_fees_piasters: number | null;
+      service_charge_piasters: number | null;
+      discounts_piasters: number | null;
+      paid_orders_count: number | null;
+      voided_orders_count: number | null;
+      open_orders_count: number | null;
+    };
     deposits: Array<Record<string, unknown>>;
     tip_payouts: Array<Record<string, unknown>>;
     expenses: Array<Record<string, unknown>>;
