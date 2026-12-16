@@ -99,6 +99,31 @@ const ACCOUNTING_TAB_AR: Record<string, string> = {
   operations: 'العمليات المتقدمة',
 };
 
+const ACTIVE_BRANCH_STORAGE_KEY = 'nexcore.activeBranchId';
+
+function readSavedBranchId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = window.sessionStorage.getItem(ACTIVE_BRANCH_STORAGE_KEY)?.trim();
+    return val ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedBranchId(branchId: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (branchId && branchId.trim()) {
+      window.sessionStorage.setItem(ACTIVE_BRANCH_STORAGE_KEY, branchId.trim());
+    } else {
+      window.sessionStorage.removeItem(ACTIVE_BRANCH_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function getInitialParsedRoute(): ParsedAppRoute {
   if (typeof window === 'undefined') {
     return { route: 'launcher' };
@@ -319,6 +344,12 @@ export function App(): JSX.Element {
     }, 4500);
   }, []);
 
+  const activeBranchIdRef = useRef<string>(activeBranchId);
+  activeBranchIdRef.current = activeBranchId;
+  const langRef = useRef(lang);
+  langRef.current = lang;
+  const bootstrapReqSeqRef = useRef<number>(0);
+
   const refreshLoginInfo = useCallback(async (branchIdOverride?: string): Promise<PublicLoginInfo | null> => {
     try {
       const info = await fetchPublicLoginInfo(branchIdOverride);
@@ -326,27 +357,32 @@ export function App(): JSX.Element {
       setBootError(null);
       return info;
     } catch (err: unknown) {
-      setBootError(translateError(err instanceof Error ? err.message : String(err), lang));
+      setBootError(translateError(err instanceof Error ? err.message : String(err), langRef.current));
       return null;
     }
-  }, [lang]);
+  }, []);
 
   const refreshBootstrap = useCallback(
     async (branchIdOverride?: string): Promise<void> => {
-      const targetBranch = branchIdOverride ?? activeBranchId;
+      const targetBranch = branchIdOverride ?? activeBranchIdRef.current;
+      const reqId = ++bootstrapReqSeqRef.current;
       setLoadingBoot(true);
       try {
         const data = await fetchBootstrap(targetBranch);
+        if (reqId !== bootstrapReqSeqRef.current) return;
         setBootstrap(data);
         setActiveBranchId(data.active_branch_id);
         setBootError(null);
       } catch (err: unknown) {
-        setBootError(translateError(err instanceof Error ? err.message : String(err), lang));
+        if (reqId !== bootstrapReqSeqRef.current) return;
+        setBootError(translateError(err instanceof Error ? err.message : String(err), langRef.current));
       } finally {
-        setLoadingBoot(false);
+        if (reqId === bootstrapReqSeqRef.current) {
+          setLoadingBoot(false);
+        }
       }
     },
-    [activeBranchId, lang],
+    [],
   );
 
   const initializeSession = useCallback(async (): Promise<void> => {
@@ -366,7 +402,12 @@ export function App(): JSX.Element {
         } else {
           setParsedRoute(parseAppUrl(currentPath));
         }
-        await refreshBootstrap(currentUser.branch_id ?? info?.active_branch_id ?? 'branch_br1');
+        const canSwitchBranches =
+          currentUser.role_code === 'owner' || currentUser.role_code === 'accountant';
+        const savedBranch = canSwitchBranches ? readSavedBranchId() : null;
+        const initialBranch =
+          savedBranch ?? currentUser.branch_id ?? info?.active_branch_id ?? 'branch_br1';
+        await refreshBootstrap(initialBranch);
       } else {
         updateScreenLocked(false);
         setUser(null);
@@ -398,12 +439,14 @@ export function App(): JSX.Element {
   }, [initializeSession, refreshLoginInfo, updateScreenLocked]);
 
   const handleBranchChange = (branchId: string): void => {
+    writeSavedBranchId(branchId);
     setActiveBranchId(branchId);
     void refreshBootstrap(branchId);
   };
 
   const handleLogout = async (): Promise<void> => {
     updateScreenLocked(false);
+    writeSavedBranchId(null);
     try {
       await logoutSession();
     } catch {
@@ -417,6 +460,7 @@ export function App(): JSX.Element {
 
   const handleResetComplete = (_nextBootstrap: BootstrapData | null, message: string): void => {
     updateScreenLocked(false);
+    writeSavedBranchId(null);
     setUser(null);
     setBootstrap(null);
     navigate('launcher', { replace: true });
@@ -642,6 +686,7 @@ export function App(): JSX.Element {
           loginInfo={loginInfo}
           onLoginSuccess={(loggedInUser) => {
             updateScreenLocked(false);
+            writeSavedBranchId(null);
             setUser(loggedInUser);
             const currentPath =
               typeof window !== 'undefined' ? window.location.pathname : '/';
@@ -820,9 +865,19 @@ export function App(): JSX.Element {
         user={user}
         branchId={activeBranchId}
         onUnlocked={(unlockedUser) => {
+          const sameUser = user !== null && unlockedUser.id === user.id;
+          const canSwitchBranches =
+            unlockedUser.role_code === 'owner' || unlockedUser.role_code === 'accountant';
+          const targetBranch =
+            sameUser && canSwitchBranches
+              ? activeBranchIdRef.current
+              : (unlockedUser.branch_id ?? activeBranchIdRef.current);
+          if (!sameUser) {
+            writeSavedBranchId(canSwitchBranches ? targetBranch : null);
+          }
           setUser(unlockedUser);
           updateScreenLocked(false);
-          void refreshBootstrap(unlockedUser.branch_id ?? activeBranchId);
+          void refreshBootstrap(targetBranch);
         }}
         onLogout={() => {
           updateScreenLocked(false);

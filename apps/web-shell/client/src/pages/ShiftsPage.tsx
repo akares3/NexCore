@@ -1028,10 +1028,12 @@ export function ShiftsPage(props: {
                 return (
                   <div
                     key={key}
-                    className="flex items-center justify-between rounded-[var(--radius-control)] border border-[var(--outline-subtle)] px-3 py-2"
+                    className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] px-3 py-2"
                   >
-                    <span className="font-semibold text-[var(--ink-secondary)]">{label}</span>
-                    <span className="font-bold tabular-nums text-[var(--ink-primary)]">
+                    <span className="truncate font-semibold text-[var(--ink-secondary)]">
+                      {label}
+                    </span>
+                    <span className="shrink-0 whitespace-nowrap font-bold tabular-nums text-[var(--ink-primary)]">
                       {amount === null ? tx('مخفي (أعمى)', 'Hidden') : formatEgp(amount)}
                     </span>
                   </div>

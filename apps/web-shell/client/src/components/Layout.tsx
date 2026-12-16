@@ -560,22 +560,29 @@ export function AppLayout(props: {
             {/* Compact Branch Switcher */}
             <div className="flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-2">
               <Building2 className="h-3.5 w-3.5 text-[var(--ink-muted)]" strokeWidth={1.5} aria-hidden="true" />
-              <select
-                aria-label={t('activeBranch')}
-                value={props.bootstrap.active_branch_id}
-                onChange={(e) => props.onBranchChange(e.target.value)}
-                className="max-w-[130px] bg-transparent text-xs font-semibold text-[var(--ink-primary)] outline-none"
-              >
-                {props.bootstrap.branches.map((b) => (
-                  <option
-                    key={b.id}
-                    value={b.id}
-                    className="bg-[var(--surface-base)] text-[var(--ink-primary)]"
-                  >
-                    {b.name}
-                  </option>
-                ))}
-              </select>
+              {props.user.role_code === 'owner' || props.user.role_code === 'accountant' ? (
+                <select
+                  aria-label={t('activeBranch')}
+                  value={props.bootstrap.active_branch_id}
+                  onChange={(e) => props.onBranchChange(e.target.value)}
+                  className="max-w-[140px] bg-transparent text-xs font-semibold text-[var(--ink-primary)] outline-none"
+                >
+                  {props.bootstrap.branches.map((b) => (
+                    <option
+                      key={b.id}
+                      value={b.id}
+                      className="bg-[var(--surface-base)] text-[var(--ink-primary)]"
+                    >
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="max-w-[140px] truncate text-xs font-semibold text-[var(--ink-primary)]">
+                  {props.bootstrap.branches.find((b) => b.id === props.bootstrap.active_branch_id)
+                    ?.name ?? props.bootstrap.active_branch_id}
+                </span>
+              )}
             </div>
 
             {/* Quick AR / EN Pill */}

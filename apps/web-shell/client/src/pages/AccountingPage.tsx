@@ -1750,7 +1750,7 @@ export function AccountingPage(props: {
               {
                 id: 'all',
                 label: tx('كل الحسابات', 'All Accounts'),
-                count: overview?.balances.accounts.length ?? 0,
+                count: overview?.balances.accounts.length ?? leafAccounts.length,
               },
               { id: 'active', label: tx('ذات الحركات', 'With Activity') },
             ]}
@@ -1771,6 +1771,8 @@ export function AccountingPage(props: {
               columns={trialColumns}
               rows={displayedAccounts}
               getRowKey={(a) => a.account_id}
+              loading={loading && !overview}
+              loadingText={tx('جاري تحميل ميزان المراجعة...', 'Loading Trial Balance...')}
               caption={tx('ميزان المراجعة', 'Trial Balance')}
             />
           ) : (

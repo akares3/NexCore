@@ -441,12 +441,19 @@ export function PosPage(props: {
     }
   }, [kitchenMode, loadOpenTableOrder]);
 
+  const suppressDeliveryLookupRef = useRef<boolean>(false);
+
   // Debounced NexCRM lookup while typing delivery phone (3+ digits)
   const crmEnabled = props.bootstrap.plugins.some(
     (p) => p.manifest.id === 'nexcore.plugin.nexcrm' && p.is_enabled,
   );
   useEffect(() => {
     if (orderType !== 'delivery' || !crmEnabled) {
+      setDeliveryMatches([]);
+      return;
+    }
+    if (suppressDeliveryLookupRef.current) {
+      suppressDeliveryLookupRef.current = false;
       setDeliveryMatches([]);
       return;
     }
@@ -1484,9 +1491,9 @@ export function PosPage(props: {
   }
 
   return (
-    <div className="grid gap-5 xl:grid-cols-12">
+    <div className="grid gap-5 lg:grid-cols-12">
       {/* Main Products Side (7 cols) */}
-      <div className="space-y-4 xl:col-span-7">
+      <div className="space-y-4 lg:col-span-7">
         {/* Search, Barcode & Keyboard Shortcuts Strip */}
         <Card className="p-[var(--card-pad)]">
           <div className="grid gap-[var(--touch-gap)] sm:grid-cols-2">
@@ -1682,7 +1689,7 @@ export function PosPage(props: {
       </div>
 
       {/* Cart & Payment Side (5 cols) */}
-      <div className="xl:col-span-5">
+      <div className="lg:col-span-5">
         <Card className="sticky top-4 flex flex-col overflow-hidden">
           {/* Open Shift Gate or Header */}
           {!props.bootstrap.open_shift ? (
@@ -1947,22 +1954,28 @@ export function PosPage(props: {
                     placeholder={t('posDeliveryAddress')}
                     className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
                   />
-                  <input
-                    ref={deliveryFeeRef}
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={deliveryFeeEgp}
-                    onChange={(e) => setDeliveryFeeEgp(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && cart.length > 0 && props.bootstrap.open_shift) {
-                        e.preventDefault();
-                        void handleCheckout();
-                      }
-                    }}
-                    placeholder={t('posDeliveryFee')}
-                    className="h-8 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 text-xs font-semibold text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)] tabular-nums"
-                  />
+                  <div className="flex h-8 items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2 focus-within:border-[var(--ink-primary)]">
+                    <span className="shrink-0 text-[10px] font-semibold text-[var(--ink-muted)]">
+                      {tx('التوصيل (ج.م)', 'Fee (EGP)')}
+                    </span>
+                    <input
+                      ref={deliveryFeeRef}
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={deliveryFeeEgp}
+                      onChange={(e) => setDeliveryFeeEgp(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && cart.length > 0 && props.bootstrap.open_shift) {
+                          e.preventDefault();
+                          void handleCheckout();
+                        }
+                      }}
+                      placeholder={t('posDeliveryFee')}
+                      aria-label={tx('رسوم التوصيل بالجنيه', 'Delivery fee in EGP')}
+                      className="min-w-0 flex-1 bg-transparent text-xs font-semibold text-[var(--ink-primary)] outline-none tabular-nums"
+                    />
+                  </div>
                 </div>
                 {deliveryMatches.length > 0 ? (
                   <div className="max-h-24 space-y-1 overflow-y-auto rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] p-1.5">
@@ -1971,6 +1984,7 @@ export function PosPage(props: {
                         key={m.id}
                         type="button"
                         onClick={() => {
+                          suppressDeliveryLookupRef.current = true;
                           setDeliveryPhone(m.phone_display);
                           setDeliveryName(m.name);
                           setDeliveryAddress(m.address ?? '');

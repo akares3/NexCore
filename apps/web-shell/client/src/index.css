@@ -20,6 +20,10 @@
 }
 
 @media print {
+  @page {
+    margin: 0;
+  }
+
   html,
   body {
     height: auto !important;
@@ -50,32 +54,37 @@
   }
 
   .nexcore-receipt-80mm {
-    width: 76mm !important;
-    max-width: 76mm !important;
+    box-sizing: border-box !important;
+    width: 72mm !important;
+    max-width: 100% !important;
     margin: 0 auto !important;
-    padding: 2mm !important;
+    padding: 2mm 2.5mm !important;
     font-size: 11px !important;
     line-height: 1.45 !important;
     direction: rtl !important;
+    overflow-wrap: anywhere !important;
     color: #000000 !important;
     background: #ffffff !important;
   }
 
   .nexcore-receipt-58mm {
-    width: 54mm !important;
-    max-width: 54mm !important;
+    box-sizing: border-box !important;
+    width: 48mm !important;
+    max-width: 100% !important;
     margin: 0 auto !important;
-    padding: 1.5mm !important;
+    padding: 1.5mm 2mm !important;
     font-size: 10px !important;
     line-height: 1.35 !important;
     direction: rtl !important;
+    overflow-wrap: anywhere !important;
     color: #000000 !important;
     background: #ffffff !important;
   }
 
   .nexcore-receipt-a4 {
+    box-sizing: border-box !important;
     width: 190mm !important;
-    max-width: 190mm !important;
+    max-width: 100% !important;
     margin: 0 auto !important;
     padding: 8mm !important;
     font-size: 12px !important;

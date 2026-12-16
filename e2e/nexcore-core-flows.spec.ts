@@ -142,4 +142,72 @@ test.describe('NexCore Core Live Flows (Auth, Auto-Lock, Backups, NexPilot Chat)
     expect(chatMetrics.overflowY).toBe('hidden');
     expect(pageErrors).toEqual([]);
   });
+
+  test('4. Owner switches active branch without session reload, persists across AR/EN toggle & reload, and syncs Reports filter', async ({
+    page,
+  }) => {
+    const srv = getServer();
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await loginViaPinPad(page, srv.url, '0000');
+    await page.goto(`${srv.url}/dashboard`, { waitUntil: 'domcontentloaded' });
+
+    const branchSelect = page.locator('header select').first();
+    await expect(branchSelect).toBeVisible({ timeout: 10_000 });
+    await expect(branchSelect).toHaveValue('branch_br1');
+
+    // Track any accidental /api/auth/me re-calls (must remain 0 during branch switch & AR/EN toggle)
+    let authMeReCalls = 0;
+    page.on('request', (req) => {
+      if (req.url().includes('/api/auth/me')) {
+        authMeReCalls += 1;
+      }
+    });
+
+    // Switch to Nasr City branch (branch_nasr)
+    const nasrOption = await branchSelect
+      .locator('option', { hasText: /مدينة نصر|Nasr/ })
+      .first()
+      .getAttribute('value');
+    expect(nasrOption).toBeTruthy();
+    const targetBranch = nasrOption ?? 'branch_nasr';
+
+    await branchSelect.selectOption(targetBranch);
+    await expect(branchSelect).toHaveValue(targetBranch, { timeout: 10_000 });
+    // Wait briefly to confirm no delayed session reset snaps it back to branch_br1
+    await page.waitForTimeout(600);
+    await expect(branchSelect).toHaveValue(targetBranch);
+    expect(authMeReCalls).toBe(0);
+
+    // Toggle AR -> EN -> AR and verify branch does NOT snap back and session does NOT restart
+    const langBtn = page.locator('header button[aria-label="اللغة"], header button[aria-label="Language"]').first();
+    await langBtn.click();
+    await page.waitForTimeout(300);
+    await expect(branchSelect).toHaveValue(targetBranch);
+    expect(authMeReCalls).toBe(0);
+
+    await langBtn.click();
+    await page.waitForTimeout(300);
+    await expect(branchSelect).toHaveValue(targetBranch);
+    expect(authMeReCalls).toBe(0);
+
+    // Reload page (F5) and confirm Owner stays on selected branch via sessionStorage
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(branchSelect).toBeVisible({ timeout: 10_000 });
+    await expect(branchSelect).toHaveValue(targetBranch);
+
+    // Navigate to /reports and verify report branch filter synced to active branch while still offering 'all'
+    await page.goto(`${srv.url}/reports`, { waitUntil: 'domcontentloaded' });
+    const reportBranchSelect = page
+      .locator('main select')
+      .filter({ has: page.locator('option[value="all"]') })
+      .first();
+    await expect(reportBranchSelect).toBeVisible({ timeout: 15_000 });
+    await expect(reportBranchSelect).toHaveValue(targetBranch);
+    await reportBranchSelect.selectOption('all');
+    await expect(reportBranchSelect).toHaveValue('all');
+
+    expect(pageErrors).toEqual([]);
+  });
 });

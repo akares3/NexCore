@@ -55,10 +55,7 @@ export function ReportsPage(props: {
     from_date: monthStartStr,
     to_date: todayStr,
     as_of_date: todayStr,
-    branch_id:
-      props.user.role_code === 'manager'
-        ? props.bootstrap.active_branch_id
-        : 'all',
+    branch_id: props.bootstrap.active_branch_id,
     party_type: 'all',
     group_by: 'item',
     sort_dir: 'desc',
@@ -123,6 +120,11 @@ export function ReportsPage(props: {
   };
 
   useEffect(() => {
+    const syncedFilters: Record<string, string> = {
+      ...filters,
+      branch_id: activeBranchId,
+    };
+    setFilters(syncedFilters);
     void (async () => {
       try {
         const list = await loadCatalog();
@@ -132,7 +134,7 @@ export function ReportsPage(props: {
           list[0]?.id;
         if (target) {
           setSelectedId(target);
-          await executeReport(target, filters);
+          await executeReport(target, syncedFilters);
         }
       } catch (err: unknown) {
         props.notify('error', translateError(err instanceof Error ? err.message : String(err), lang));
