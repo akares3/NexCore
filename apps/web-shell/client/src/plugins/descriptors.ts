@@ -72,7 +72,15 @@ export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = 
         icon: 'dashboard',
       },
     ],
-    tiles: [],
+    tiles: [
+      {
+        id: 'nexpulse-dashboard',
+        route: 'dashboard',
+        titleKey: 'routeDashboard',
+        descriptionKey: 'launcherDescPulse',
+        icon: 'activity',
+      },
+    ],
     uiSlots: [
       {
         slotId: 'nexpulse.cloud_sync.status',
@@ -121,13 +129,6 @@ export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = 
         icon: 'cashier',
         logoUrl: '/brand/nc-icon.png',
         badgeKind: 'open_shift',
-      },
-      {
-        id: 'nexcash-shifts',
-        route: 'shifts',
-        titleKey: 'routeShifts',
-        descriptionKey: 'launcherDescShifts',
-        icon: 'shifts',
       },
     ],
     uiSlots: [],
@@ -205,26 +206,12 @@ export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = 
     ],
     tiles: [
       {
-        id: 'nexstock-items',
-        route: 'catalog',
-        titleKey: 'routeCatalog',
-        descriptionKey: 'launcherDescCatalog',
-        icon: 'catalog',
-      },
-      {
         id: 'nexstock-warehouses',
         route: 'stock',
         titleKey: 'routeStock',
         descriptionKey: 'launcherDescStock',
         icon: 'inventory',
         badgeKind: 'in_transit',
-      },
-      {
-        id: 'nexstock-purchases',
-        route: 'purchases',
-        titleKey: 'routePurchases',
-        descriptionKey: 'launcherDescPurchases',
-        icon: 'purchases',
       },
     ],
     uiSlots: [
@@ -454,6 +441,11 @@ export class ClientPluginCatalog {
 
   public getRouteOwnerPluginId(route: NavRoute): string | null {
     return this.routeOwner.get(route) ?? null;
+  }
+
+  public getPluginForRoute(route: NavRoute): ClientPluginMetadata | null {
+    const id = this.routeOwner.get(route);
+    return id ? (this.descriptors.get(id) ?? null) : null;
   }
 
   public getEnabledPlugins(bootstrap: Pick<BootstrapData, 'plugins' | 'catalog' | 'ui_slots'>): ClientPluginMetadata[] {

@@ -210,4 +210,66 @@ test.describe('NexCore Core Live Flows (Auth, Auto-Lock, Backups, NexPilot Chat)
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('5. App-per-Plugin Launcher, PluginSubNav, Sidebar zero horizontal scroll & fixed-position Toggle', async ({
+    page,
+  }) => {
+    const srv = getServer();
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1366, height: 820 });
+    await loginViaPinPad(page, srv.url, '0000');
+
+    // 1. Launcher shows 1 card per plugin (e.g. 1 NexCash card with sub-screen chips, 1 NexStock card)
+    await page.goto(`${srv.url}/`, { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('main button', { hasText: 'NexCash' })).toHaveCount(1, {
+      timeout: 10_000,
+    });
+    await expect(page.locator('main button', { hasText: 'NexStock' })).toHaveCount(1);
+
+    // 2. Sidebar collapsed: zero horizontal scrollbar (scrollWidth <= clientWidth) & Toggle stays at bottom
+    const aside = page.locator('aside[data-rail-position="left"]');
+    await expect(aside).toBeVisible();
+    const nav = aside.locator('nav');
+    const collapsedScroll = await nav.evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+    expect(collapsedScroll.scrollWidth).toBeLessThanOrEqual(collapsedScroll.clientWidth);
+
+    const toggleBtn = aside.locator('[data-testid="sidebar-toggle-btn"]');
+    await expect(toggleBtn).toBeVisible();
+    const boxBefore = await toggleBtn.boundingBox();
+    expect(boxBefore).not.toBeNull();
+
+    // Expand sidebar -> Toggle button MUST stay at the exact same vertical bottom position (not jump to top)
+    await toggleBtn.click();
+    await expect(aside).toHaveAttribute('data-rail-width', '240');
+    const boxAfter = await toggleBtn.boundingBox();
+    expect(boxAfter).not.toBeNull();
+    if (boxBefore && boxAfter) {
+      expect(Math.abs(boxAfter.y - boxBefore.y)).toBeLessThanOrEqual(4);
+    }
+    // Collapse back cleanly
+    await toggleBtn.click();
+    await expect(aside).toHaveAttribute('data-rail-width', '52');
+
+    // 3. Clicking NexCash card enters /pos with PluginSubNav (POS / Invoices / Shifts)
+    await page.locator('main button', { hasText: 'NexCash' }).first().click();
+    const subNav = page.locator('[data-testid="plugin-subnav"]');
+    await expect(subNav).toBeVisible({ timeout: 10_000 });
+    await expect(subNav.getByRole('button', { name: 'الفواتير' })).toBeVisible();
+    await expect(subNav.getByRole('button', { name: 'الورديات' })).toBeVisible();
+    await subNav.getByRole('button', { name: 'الورديات' }).click();
+    await expect(page).toHaveURL(/\/shifts$/);
+
+    // 4. Clicking NexStock icon in Sidebar enters /stock with PluginSubNav (Items / Stock / Purchases)
+    await aside.locator('button[aria-label="NexStock"]').click();
+    await expect(page).toHaveURL(/\/stock$/);
+    await expect(subNav.getByRole('button', { name: 'الأصناف' })).toBeVisible();
+    await expect(subNav.getByRole('button', { name: 'المشتريات' })).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
 });

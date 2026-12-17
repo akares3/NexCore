@@ -44,6 +44,7 @@ import { useI18n } from '../lib/i18n';
 import type { AuthUser, BootstrapData, NavRoute } from '../lib/types';
 import { isRouteEnabledForBootstrap } from '../lib/uxHelpers';
 import { clientPluginCatalog, type ClientNavGroupId } from '../plugins/descriptors';
+import { PluginSubNav } from './PluginSubNav';
 import { Breadcrumbs, Button } from './UiPrimitives';
 
 interface NavGroup {
@@ -51,6 +52,7 @@ interface NavGroup {
   items: Array<{
     key: string;
     route: NavRoute;
+    matchRoutes?: readonly NavRoute[];
     recordId?: string;
     label: string;
     icon: ReactNode;
@@ -206,24 +208,41 @@ export function AppLayout(props: {
   const buildGroupItems = (groupId: ClientNavGroupId): NavGroup['items'] => {
     const out: NavGroup['items'] = [];
     for (const plugin of enabledPlugins) {
-      if (plugin.navGroup !== groupId) continue;
+      if (plugin.navGroup !== groupId || plugin.routes.length === 0) continue;
+      const primaryRoute = plugin.tiles[0]?.route ?? plugin.routes[0]!.route;
+      const primaryRouteMeta =
+        plugin.routes.find((r) => r.route === primaryRoute) ?? plugin.routes[0]!;
+      let badge: string | number | undefined;
       for (const r of plugin.routes) {
-        let badge: string | number | undefined;
         if (r.badgeKind === 'open_shift' && props.bootstrap.open_shift) {
           badge = '●';
-        } else if (r.badgeKind === 'in_transit' && inTransitCount > 0) {
-          badge = inTransitCount;
-        } else if (r.badgeKind === 'pending_proposals' && pendingProposals > 0) {
-          badge = pendingProposals;
+          break;
         }
-        out.push({
-          key: r.route,
-          route: r.route,
-          label: routeLabelForNav(r.route, r.labelAr, r.labelEn),
-          icon: renderSidebarIcon(r.icon),
-          badge,
-        });
+        if (r.badgeKind === 'in_transit' && inTransitCount > 0) {
+          badge = inTransitCount;
+          break;
+        }
+        if (r.badgeKind === 'pending_proposals' && pendingProposals > 0) {
+          badge = pendingProposals;
+          break;
+        }
       }
+      const label =
+        plugin.routes.length > 1
+          ? plugin.brandName
+          : routeLabelForNav(
+              primaryRouteMeta.route,
+              primaryRouteMeta.labelAr,
+              primaryRouteMeta.labelEn,
+            );
+      out.push({
+        key: plugin.pluginId,
+        route: primaryRoute,
+        matchRoutes: plugin.routes.map((r) => r.route),
+        label,
+        icon: renderSidebarIcon(primaryRouteMeta.icon),
+        badge,
+      });
     }
     return out;
   };
@@ -361,23 +380,13 @@ export function AppLayout(props: {
           >
             <X className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
           </button>
-        ) : expanded ? (
-          <button
-            type="button"
-            onClick={toggleRailExpanded}
-            title={t('collapseSidebar')}
-            aria-label={t('collapseSidebar')}
-            className="rounded-[var(--radius-control)] p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-          >
-            <PanelLeftClose className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
-          </button>
         ) : null}
       </div>
 
-      {/* Navigation Groups */}
+      {/* Navigation Groups (1 icon per enabled plugin, zero horizontal overflow) */}
       <nav
         aria-label={t('navGroupHome')}
-        className={`flex-1 space-y-3 overflow-y-auto py-3 ${expanded ? 'px-2.5' : 'px-1.5'}`}
+        className={`flex-1 space-y-3 overflow-x-hidden overflow-y-auto py-3 ${expanded ? 'px-2.5' : 'px-1.5'}`}
       >
         {groups.map((group) => {
           const visibleItems = group.items.filter((i) => !i.hidden);
@@ -393,12 +402,15 @@ export function AppLayout(props: {
               )}
 
               {visibleItems.map((item) => {
+                const routeMatches = item.matchRoutes
+                  ? item.matchRoutes.includes(route)
+                  : route === item.route;
                 const active =
-                  route === item.route &&
+                  routeMatches &&
                   (!item.recordId || props.parsedRoute.recordId === item.recordId);
 
                 return (
-                  <div key={item.key} className="group relative">
+                  <div key={item.key} className="relative">
                     <button
                       type="button"
                       onClick={() => handleSelectNav(item.route, item.recordId)}
@@ -446,16 +458,6 @@ export function AppLayout(props: {
                         />
                       ) : null}
                     </button>
-
-                    {/* Inward Hover Tooltip when Collapsed */}
-                    {!expanded ? (
-                      <div
-                        role="tooltip"
-                        className="pointer-events-none invisible absolute left-full top-1/2 z-50 ml-2 -translate-y-1/2 whitespace-nowrap rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--ink-primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-on-accent)] opacity-0 shadow-[var(--elevation-md)] transition-opacity group-hover:visible group-hover:opacity-100"
-                      >
-                        {item.label}
-                      </div>
-                    ) : null}
                   </div>
                 );
               })}
@@ -464,17 +466,31 @@ export function AppLayout(props: {
         })}
       </nav>
 
-      {/* Bottom Expand Button (when collapsed on desktop) */}
-      {!isMobile && !expanded ? (
-        <div className="flex shrink-0 items-center justify-center border-t border-[var(--outline-subtle)] py-2">
+      {/* Fixed-Position Bottom Sidebar Toggle (stays in exact same spot collapsed & expanded) */}
+      {!isMobile ? (
+        <div
+          className={`flex shrink-0 items-center border-t border-[var(--outline-subtle)] py-2 ${
+            expanded ? 'px-2.5' : 'justify-center px-1.5'
+          }`}
+        >
           <button
             type="button"
+            data-testid="sidebar-toggle-btn"
             onClick={toggleRailExpanded}
-            title={t('expandSidebar')}
-            aria-label={t('expandSidebar')}
-            className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)]"
+            title={expanded ? t('collapseSidebar') : t('expandSidebar')}
+            aria-label={expanded ? t('collapseSidebar') : t('expandSidebar')}
+            className={`flex h-8 items-center rounded-[var(--radius-control)] text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink-primary)] ${
+              expanded ? 'w-full gap-2 px-2.5' : 'w-8 justify-center'
+            }`}
           >
-            <PanelLeftOpen className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
+            {expanded ? (
+              <>
+                <PanelLeftClose className="h-4 w-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                <span className="truncate">{t('collapseSidebar')}</span>
+              </>
+            ) : (
+              <PanelLeftOpen className="h-4 w-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+            )}
           </button>
         </div>
       ) : null}
@@ -491,7 +507,7 @@ export function AppLayout(props: {
       <aside
         data-rail-position="left"
         data-rail-width={railExpanded ? '240' : '52'}
-        className={`no-print hidden shrink-0 border-r border-[var(--outline-subtle)] transition-[width] duration-150 lg:block ${
+        className={`no-print hidden shrink-0 overflow-hidden border-r border-[var(--outline-subtle)] transition-[width] duration-150 lg:block ${
           railExpanded ? 'w-[240px]' : 'w-[52px]'
         }`}
       >
@@ -789,6 +805,12 @@ export function AppLayout(props: {
               </Button>
             </div>
           ) : null}
+          <PluginSubNav
+            route={route}
+            bootstrap={props.bootstrap}
+            user={props.user}
+            onNavigate={(nextRoute) => props.onNavigate(nextRoute)}
+          />
           {props.children}
         </main>
       </div>

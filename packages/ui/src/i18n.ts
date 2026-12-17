@@ -120,6 +120,10 @@ export const UI_STRINGS = {
   launcherOpenApp: { ar: 'فتح', en: 'Open' },
   launcherReady: { ar: 'جاهز', en: 'Ready' },
   launcherExternal: { ar: 'إضافة', en: 'Plugin' },
+  launcherDescPulse: {
+    ar: 'المؤشرات الحية والمبيعات والنواقص وتطابق الدفتر',
+    en: 'Live KPIs, sales pulse, alerts, and ledger parity',
+  },
   launcherDescPos: { ar: 'البيع السريع والمدفوعات والتوصيل', en: 'Fast checkout, split payments, and delivery' },
   launcherDescShifts: { ar: 'فتح الورديات والتقفيل الأعمى', en: 'Shift management and blind cash count' },
   launcherDescKds: { ar: 'متابعة طلبات المطبخ والبار', en: 'Live kitchen and bar order board' },

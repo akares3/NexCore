@@ -29,6 +29,7 @@ interface LauncherAppTile {
   title: string;
   brand: string;
   description: string;
+  subScreens?: string[];
   icon: JSX.Element;
   logoUrl?: string;
   badge?: string;
@@ -100,11 +101,23 @@ export function LauncherPage(props: {
           badge = tx(`${inTransitCount} تحويل`, `${inTransitCount} in transit`);
           badgeTone = 'info';
         }
+        const subScreens =
+          plugin.routes.length > 1
+            ? plugin.routes
+                .filter((r) => !(r.route === 'purchases' && props.user.role_code === 'cashier'))
+                .map((r) => (lang === 'en' ? r.labelEn : r.labelAr))
+            : undefined;
         tiles.push({
           id: tile.id,
-          title: t(tile.titleKey),
+          title:
+            plugin.routes.length > 1
+              ? lang === 'en'
+                ? plugin.titleEn
+                : plugin.titleAr
+              : t(tile.titleKey),
           brand: plugin.brandName,
           description: t(tile.descriptionKey),
+          subScreens,
           logoUrl: tile.logoUrl,
           icon: renderTileIcon(tile.icon),
           badge,
@@ -159,6 +172,7 @@ export function LauncherPage(props: {
     return tiles;
   }, [
     props.bootstrap,
+    props.user.role_code,
     externalActive,
     lang,
     t,
@@ -236,6 +250,18 @@ export function LauncherPage(props: {
                 <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
                   {app.description}
                 </p>
+                {app.subScreens && app.subScreens.length > 0 ? (
+                  <div className="mt-2.5 flex flex-wrap gap-1">
+                    {app.subScreens.map((sub) => (
+                      <span
+                        key={sub}
+                        className="rounded-[var(--radius-pill)] border border-[var(--outline-subtle)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ink-secondary)]"
+                      >
+                        {sub}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
               </div>
 
               <div className="mt-4 flex items-center justify-between border-t border-[var(--outline-subtle)] pt-2.5 text-[11px] font-semibold text-[var(--ink-muted)] group-hover:text-[var(--ink-primary)]">

@@ -47,6 +47,7 @@ export function DashboardPage(props: {
 
   const [pendingProposal, setPendingProposal] = useState<ProposalRecord | null>(null);
   const [proposalBusy, setProposalBusy] = useState<boolean>(false);
+  const [checklistOpen, setChecklistOpen] = useState<boolean>(false);
 
   const loadOwnerSummary = async (): Promise<void> => {
     setLoadingOwner(true);
@@ -246,97 +247,7 @@ export function DashboardPage(props: {
         }
       />
 
-      {/* Data Transparency Banner: How data enters NexCore */}
-      <Card className="border-[var(--outline-strong)] bg-[var(--surface-base)] p-5">
-        <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <Database className="h-4 w-4 text-[var(--ink-primary)]" aria-hidden="true" />
-              <span className="text-sm font-bold text-[var(--ink-primary)]">
-                {props.bootstrap.data_mode === 'demo'
-                  ? 'أنت الآن تستعرض بيانات تجريبية جاهزة (كايرو ستوديو)'
-                  : 'أنت الآن تعمل على شركة جديدة ببيانات حقيقية من إدخالك'}
-              </span>
-              <Badge tone={props.bootstrap.data_mode === 'demo' ? 'warning' : 'success'}>
-                {props.bootstrap.data_mode === 'demo' ? 'وضع العرض التجريبي' : 'قاعدة بيانات حية'}
-              </Badge>
-            </div>
-            <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
-              كل رقم تراه هنا له مصدر واضح: المنتجات والموردين من إدخالك، المخزون يزيد بفواتير الشراء أو الرصيد الافتتاحي وينقص تلقائياً بالبيع في الكاشير، وكل عملية ترحّل قيودها إلى المحاسبة تلقائياً.
-            </p>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {props.bootstrap.data_mode === 'demo' ? (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => setResetModalMode('empty')}
-              >
-                ابدأ بشركة جديدة من الصفر (بيانات فاضية)
-              </Button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setResetModalMode('demo')}
-                className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3.5 py-1.5 text-xs font-bold text-[var(--tone-warning-ink)] hover:opacity-90"
-              >
-                تحميل بيانات العرض التجريبية للمعاينة
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* 5-step Guided Onboarding Checklist */}
-        <div className="mt-4 border-t border-[var(--outline-subtle)] pt-4">
-          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-bold text-[var(--ink-primary)]">
-              خريطة إدخال البيانات خطوة بخطوة ({completedSteps} / {checklist.length} مكتمل)
-            </span>
-            <span className="font-semibold text-[var(--ink-secondary)]">
-              اضغط على أي خطوة للانتقال المباشر لشاشة الإدخال
-            </span>
-          </div>
-          <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-5">
-            {checklist.map((step) => (
-              <button
-                key={step.key}
-                type="button"
-                onClick={() => props.onNavigate(step.route)}
-                className={`flex flex-col justify-between rounded-[var(--radius-card)] border p-3 text-right transition-all hover:shadow-[var(--elevation-sm)] ${
-                  step.done
-                    ? 'border-[var(--tone-success-border)] bg-[var(--tone-success-bg)]'
-                    : 'border-[var(--outline-subtle)] bg-[var(--surface-subtle)] hover:border-[var(--outline-strong)]'
-                }`}
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[var(--ink-primary)]">{step.title}</span>
-                    {step.done ? (
-                      <CheckCircle2
-                        className="h-4 w-4 shrink-0 text-[var(--tone-success-ink)]"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Circle
-                        className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </div>
-                  <p className="mt-1 text-[11px] text-[var(--ink-secondary)]">{step.detail}</p>
-                </div>
-                <div className="mt-2.5 flex items-center gap-1 text-[11px] font-bold text-[var(--ink-primary)]">
-                  <span>{step.cta}</span>
-                  <ArrowLeft className="h-3 w-3" aria-hidden="true" />
-                </div>
-              </button>
-            ))}
-          </div>
-        </div>
-      </Card>
-
-      {/* Top KPI Cards */}
+      {/* Top KPI Cards First (Clean Executive Overview) */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label={tx('إجمالي مبيعات الفرع', 'Branch Sales')}
@@ -388,32 +299,101 @@ export function DashboardPage(props: {
         />
       </div>
 
-      {/* Parity Trust Bar */}
-      {ownerData ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] px-4 py-3 text-xs shadow-[var(--elevation-sm)]">
-          <div className="flex items-center gap-2 font-semibold text-[var(--ink-secondary)]">
-            <ShieldCheck
-              className={`h-4 w-4 ${
-                ownerData.parity.ok && ownerData.stock_parity.ok
-                  ? 'text-[var(--tone-success-ink)]'
-                  : 'text-[var(--tone-warning-ink)]'
-              }`}
-              aria-hidden="true"
-            />
-            <span>
-              {tx(
-                'حالة المزامنة وتطابق السجلات: كل المبيعات وحركات المخزن متطابقة بالقرش بين الكاشير والمحاسبة ونسخة المالك (الفرق = 0)',
-                'Sync & Ledger Parity: all sales and stock movements match to the exact piaster across POS, Ledger, and Owner view (diff = 0)',
-              )}
-            </span>
+      {/* Compact Single-Row System & Data Status Strip (Onboarding Checklist Collapsible) */}
+      <Card className="px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <Database className="h-4 w-4 text-[var(--ink-muted)]" aria-hidden="true" />
+            <Badge tone={props.bootstrap.data_mode === 'demo' ? 'warning' : 'success'}>
+              {props.bootstrap.data_mode === 'demo'
+                ? tx('وضع العرض التجريبي', 'Demo Mode')
+                : tx('بيانات حية', 'Live Data')}
+            </Badge>
+            {ownerData ? (
+              <Badge
+                tone={ownerData.parity.ok && ownerData.stock_parity.ok ? 'success' : 'warning'}
+              >
+                <span className="inline-flex items-center gap-1">
+                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                  {ownerData.parity.ok && ownerData.stock_parity.ok
+                    ? tx('متطابق 100% · 0 فرق', '100% Matched · 0 diff')
+                    : tx('قيد المزامنة', 'Syncing')}
+                </span>
+              </Badge>
+            ) : null}
           </div>
-          <Badge tone={ownerData.parity.ok && ownerData.stock_parity.ok ? 'success' : 'warning'}>
-            {ownerData.parity.ok && ownerData.stock_parity.ok
-              ? tx('متطابق 100%', '100% Matched')
-              : tx('قيد المزامنة', 'Syncing')}
-          </Badge>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setChecklistOpen((prev) => !prev)}
+            >
+              {tx(
+                `دليل البدء (${completedSteps}/${checklist.length})`,
+                `Setup Guide (${completedSteps}/${checklist.length})`,
+              )}
+            </Button>
+            {props.bootstrap.data_mode === 'demo' ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setResetModalMode('empty')}
+              >
+                {tx('شركة جديدة', 'New Company')}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setResetModalMode('demo')}
+              >
+                {tx('بيانات تجريبية', 'Load Demo')}
+              </Button>
+            )}
+          </div>
         </div>
-      ) : null}
+
+        {(checklistOpen || completedSteps < checklist.length) ? (
+          <div className="mt-3 border-t border-[var(--outline-subtle)] pt-3">
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
+              {checklist.map((step) => (
+                <button
+                  key={step.key}
+                  type="button"
+                  onClick={() => props.onNavigate(step.route)}
+                  className={`flex flex-col justify-between rounded-[var(--radius-control)] border p-2.5 text-right transition-colors ${
+                    step.done
+                      ? 'border-[var(--tone-success-border)] bg-[var(--tone-success-bg)]/60'
+                      : 'border-[var(--outline-subtle)] bg-[var(--surface-subtle)] hover:border-[var(--outline-strong)]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[var(--ink-primary)]">{step.title}</span>
+                    {step.done ? (
+                      <CheckCircle2
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--tone-success-ink)]"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Circle
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-1 text-[11px] font-semibold text-[var(--ink-secondary)]">
+                    <span>{step.cta}</span>
+                    <ArrowLeft className="h-3 w-3" aria-hidden="true" />
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </Card>
 
       {/* Plugin Dashboard Widgets Slot Host */}
       <PluginSlotHost

@@ -53,3 +53,8 @@ Define the shared UI design tokens, components, accessibility standards, density
 
 ### Requirement: Generic White-Label Excel Data Import (`Settings → Data Import`) *(Station 3 above `phase-13-accepted`)*
 - `SettingsPage` (`/settings/import`) SHALL expose an Owner-only, 100% offline, white-label Excel onboarding panel powered by `core.onboarding.template` (pure-Node `.xlsx` template generator), `core.onboarding.preview` (non-mutating Dry-Run preview), and `core.onboarding.import` (idempotent execution orchestrated exclusively over existing registered `defineAction` handlers with mandatory `Owner PIN` verification for opening cash balances and verified `0`-piaster Trial Balance and Stock-vs-GL parity).
+
+### Requirement: App-Per-Plugin Launcher, Decluttered Sidebar & Sub-Navigation *(Station 3 UI Polish above `phase-13-accepted`)*
+- `LauncherPage` and the fixed `52px`/`240px` left Sidebar (`Layout.tsx`) SHALL display strictly **one card / one icon per enabled plugin**, with `PluginSubNav` rendering compact in-workspace tabs (`الكاشير · الفواتير · الورديات` for `NexCash`, `الأصناف · المخازن · المشتريات` for `NexStock`) while keeping all direct History URLs intact.
+- The collapsed `52px` left Sidebar SHALL prevent horizontal scrolling (`overflow-x-hidden`, zero overflowing DOM tooltips) and keep its expand/collapse toggle (`sidebar-toggle-btn`) permanently anchored at the bottom footer across both collapsed and expanded states.
+- `DashboardPage` SHALL lead with the 4 primary KPI `StatCard`s above a compact single-row status/parity bar with a collapsible onboarding checklist (auto-collapsed once all 5 steps are complete).
