@@ -112,13 +112,17 @@ export const nexbooksServerPlugin: RuntimePluginDefinition = {
             pathname.slice('/api/accounting/fixed-assets/'.length, -'/dispose'.length),
           ).trim();
         }
-        const resolvedEntityBranch = isV27SchemaApplied(db)
-          ? resolveBranchIdFromPayload(db, { ...rawPayload, branch_id: undefined })
-          : null;
         const nestedPayloadObj =
           typeof body['payload'] === 'object' && body['payload'] !== null && !Array.isArray(body['payload'])
             ? (body['payload'] as Record<string, unknown>)
             : null;
+        const resolvedEntityBranch =
+          (isV27SchemaApplied(db)
+            ? resolveBranchIdFromPayload(db, { ...rawPayload, branch_id: undefined })
+            : null) ??
+          (pathname === '/api/accounting/ledger-preview' && nestedPayloadObj
+            ? resolveBranchIdFromPayload(db, { ...nestedPayloadObj, branch_id: undefined })
+            : null);
         const explicitBranch =
           reqUrl.searchParams.get('branch_id')?.trim() ||
           (typeof body['branch_id'] === 'string' && body['branch_id'].trim()
@@ -148,27 +152,25 @@ export const nexbooksServerPlugin: RuntimePluginDefinition = {
       async handle(reqCtx) {
         const { method, pathname, req, reqUrl, res, db, session, defaultBranchId, defaultDeviceId } = reqCtx;
         reqCtx.requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
+        const branchId =
+          reqCtx.resolvedBranchId ??
+          reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+        reqCtx.assertBranchAccess(session, branchId);
+        const deviceId = reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId);
+
         if (method === 'POST' && pathname === '/api/accounting/ledger-preview') {
           const body = await reqCtx.readJsonBody(req);
           const payloadObj =
             typeof body['payload'] === 'object' && body['payload'] !== null && !Array.isArray(body['payload'])
               ? (body['payload'] as Record<string, unknown>)
               : {};
-          const targetBranch =
-            typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-              ? reqCtx.resolveEffectiveBranchId(db, body['branch_id'].trim())
-              : typeof payloadObj['branch_id'] === 'string' && payloadObj['branch_id'].trim()
-                ? reqCtx.resolveEffectiveBranchId(db, payloadObj['branch_id'].trim())
-                : reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
-          reqCtx.assertBranchAccess(session, targetBranch);
-          const deviceId = reqCtx.resolveBranchDeviceId(db, targetBranch, defaultDeviceId);
 
           const preview = executeRegisteredAction(
             'accounting.ledgerPreview',
             {
               target_action: body['target_action'],
               payload: payloadObj,
-              branch_id: targetBranch,
+              branch_id: branchId,
             },
             {
               db,
@@ -176,18 +178,12 @@ export const nexbooksServerPlugin: RuntimePluginDefinition = {
               actorId: session.userId,
               deviceId,
               enforcePluginEntitlements: true,
-              branchId: targetBranch,
+              branchId,
             },
           ).data;
           reqCtx.sendJson(res, 200, { ok: true, preview });
           return;
         }
-        const queryBranch = reqUrl.searchParams.get('branch_id')?.trim() || null;
-        const branchId = queryBranch
-          ? assertBranchExists(db, queryBranch)
-          : reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
-        reqCtx.assertBranchAccess(session, branchId);
-        const deviceId = reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId);
         const execCtx = {
           db,
           actorType: 'user' as const,

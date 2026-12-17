@@ -2609,7 +2609,12 @@ export const custodySummaryReadAction = defineAction<
          WHERE je.branch_id = ?
            AND je.entry_date >= ?
            AND je.entry_date <= ?
-           AND je.reference_type <> 'period_closing'`,
+           AND COALESCE(je.reference_type, '') NOT IN (
+             'period_close',
+             'period_closing_voucher',
+             'period_close_reversal',
+             'period_closing_voucher_reversal'
+           )`,
       )
       .get(input.branch_id, input.from_date, input.to_date) as
       | { rev: number; exp: number }

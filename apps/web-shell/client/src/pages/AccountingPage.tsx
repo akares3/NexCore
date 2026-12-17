@@ -1940,7 +1940,14 @@ export function AccountingPage(props: {
                         variant="ghost"
                         size="sm"
                         onClick={() => {
-                          void cancelBackofficeExpenseApi(r.backoffice_expense_id, 'إلغاء من الشاشة').then(() => loadOverview());
+                          void cancelBackofficeExpenseApi(r.backoffice_expense_id, 'إلغاء من الشاشة')
+                            .then(() => loadOverview())
+                            .catch((err: unknown) => {
+                              props.notify(
+                                'error',
+                                translateErrorAr(err instanceof Error ? err.message : String(err)),
+                              );
+                            });
                         }}
                       >
                         {tx('عكس', 'Reverse')}
@@ -2007,7 +2014,16 @@ export function AccountingPage(props: {
                       type="button"
                       variant="ghost"
                       size="sm"
-                      onClick={() => void cancelSupplierBillApi(b.supplier_bill_id, 'إلغاء فاتورة مورد').then(() => loadOverview())}
+                      onClick={() => {
+                        void cancelSupplierBillApi(b.supplier_bill_id, 'إلغاء فاتورة مورد')
+                          .then(() => loadOverview())
+                          .catch((err: unknown) => {
+                            props.notify(
+                              'error',
+                              translateErrorAr(err instanceof Error ? err.message : String(err)),
+                            );
+                          });
+                      }}
                     >
                       {tx('عكس', 'Reverse')}
                     </Button>

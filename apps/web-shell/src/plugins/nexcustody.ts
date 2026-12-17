@@ -95,15 +95,9 @@ export const nexcustodyServerPlugin: RuntimePluginDefinition = {
         const body =
           method === 'GET' ? ({} as Record<string, unknown>) : await reqCtx.readJsonBody(req);
 
-        const rawBranch =
-          reqUrl.searchParams.get('branch_id')?.trim() ||
-          (typeof body['branch_id'] === 'string' && body['branch_id'].trim()
-            ? body['branch_id'].trim()
-            : undefined);
-
-        const branchId = rawBranch
-          ? assertBranchExists(db, rawBranch)
-          : reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+        const branchId =
+          reqCtx.resolvedBranchId ??
+          reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
         reqCtx.assertBranchAccess(session, branchId);
         const deviceId = reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId);
 

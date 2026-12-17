@@ -143,6 +143,7 @@ export interface WebShellPluginRouteContext {
   method: string;
   pathname: string;
   reqUrl: URL;
+  resolvedBranchId?: string;
   db: DatabaseSync;
   session: WebShellSessionInfo;
   defaultBranchId: string;
@@ -306,7 +307,7 @@ export class PluginRouteRegistry {
         }
       }
 
-      await reg.handle(ctx);
+      await reg.handle({ ...ctx, resolvedBranchId: targetBranchId });
       return true;
     }
     return false;

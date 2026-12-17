@@ -483,8 +483,27 @@ export function CustodyPage(props: {
       );
       return;
     }
+    const activeDeviceId =
+      props.bootstrap.devices.find((d) => d.branch_id === activeBranchId)?.id ??
+      props.bootstrap.devices[0]?.id ??
+      'device_srv_br1';
     setSubmitting(true);
     try {
+      if (openPiasters !== 0) {
+        const pinCheck = await callKernelAction<{ verified?: boolean }>({
+          action: 'core.auth.verifyPin',
+          payload: {
+            user_id: props.user.id,
+            pin_code: walletOpeningPin.trim(),
+            device_id: activeDeviceId,
+          },
+          actorId: props.user.id,
+          deviceId: activeDeviceId,
+        });
+        if (pinCheck?.verified !== true) {
+          throw new Error('OWNER_PIN_INVALID');
+        }
+      }
       const created = await createCustodyWalletApi({
         branch_id: activeBranchId,
         name: walletName.trim(),
@@ -506,10 +525,7 @@ export function CustodyPage(props: {
             description: `رصيد افتتاحي ${created.name}`,
           },
           actorId: props.user.id,
-          deviceId:
-            props.bootstrap.devices.find((d) => d.branch_id === activeBranchId)?.id ??
-            props.bootstrap.devices[0]?.id ??
-            'device_srv_br1',
+          deviceId: activeDeviceId,
         });
       }
       setWalletName('');

@@ -611,9 +611,10 @@ export function DashboardPage(props: {
         ) : null}
       </div>
 
-      {/* Bottom Row: Low Stock Table + NexPilot AI Dry-Run Proposals */}
+      {/* Bottom Row: Low Stock Table (only when NexStock enabled) + NexPilot AI Dry-Run Proposals */}
       <div className="grid gap-5 lg:grid-cols-12">
-        <Card className="p-5 lg:col-span-7">
+        {isStockEnabled ? (
+          <Card className="p-5 lg:col-span-7">
           <div className="mb-4 flex items-center justify-between">
             <div>
               <h3 className="text-sm font-bold text-[var(--ink-primary)]">تنبيهات نواقص المخزون</h3>
@@ -676,8 +677,9 @@ export function DashboardPage(props: {
             </div>
           )}
         </Card>
+        ) : null}
 
-        <Card className="p-5 lg:col-span-5">
+        <Card className={isStockEnabled ? 'p-5 lg:col-span-5' : 'p-5 lg:col-span-12'}>
           <div className="mb-4 flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-[var(--tone-info-ink)]" aria-hidden="true" />
             <div>

@@ -1551,7 +1551,9 @@ export function previewOnboardingImport(
     ? new Set(
         (
           db
-            .prepare('SELECT supplier_invoice_no FROM supplier_bills WHERE supplier_invoice_no IS NOT NULL')
+            .prepare(
+              'SELECT supplier_invoice_no FROM supplier_bills WHERE supplier_invoice_no IS NOT NULL AND docstatus <> 2',
+            )
             .all() as Array<{ supplier_invoice_no: string }>
         ).map((r) => normKey(r.supplier_invoice_no)),
       )

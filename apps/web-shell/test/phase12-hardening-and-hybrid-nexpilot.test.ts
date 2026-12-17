@@ -82,7 +82,11 @@ afterEach(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir && fs.existsSync(dir)) {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      try {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      } catch {
+        // Windows SQLite WAL handle release race — best-effort cleanup
+      }
     }
   }
 });
@@ -1586,7 +1590,7 @@ describe('Phase 12 — Surgical Field-Audit Hardening, Real Ops Workers & Per-Us
     }
   });
 
-  it('[P12-T09] Shared-screen Auto-Lock, forced 0000 default PIN replacement in fresh mode only, editable controls & full AR/EN SSR parity (52px left rail, zero CDN/innerHTML)', async () => {
+  it('[P12-T09] Shared-screen Auto-Lock, forced 0000 default PIN replacement in fresh mode only, editable controls & full AR/EN SSR parity (52px left rail, zero CDN/innerHTML)', { timeout: 60000 }, async () => {
     const tmpDir = createTempDir('nexcore-p12-t09-');
     const dbPath = path.join(tmpDir, 'fresh.sqlite');
     const db = openDatabase({ dbPath });

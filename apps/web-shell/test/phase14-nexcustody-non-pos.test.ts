@@ -789,6 +789,58 @@ describe('Phase 14 — NexCustody, Non-POS NexBooks, Manual Plugin Mode & Shadow
       }),
     });
     expect(walBr2Res.status).toBe(201);
+    const walBr2Id = ((await walBr2Res.json()) as { wallet: { wallet_id: string } }).wallet.wallet_id;
+
+    // P1-R2-01 multi-branch Owner operations without ?branch_id= query preserve branch_br2 and propagate resolvedEntityBranch
+    const br2ExpRes = await fetch(`${server.url}/api/accounting/backoffice-expenses`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        branch_id: 'branch_br2',
+        expense_date: '2026-10-16',
+        expense_account_id: 'acc_6010',
+        paid_from_account_id: 'acc_1020',
+        amount_piasters: 15000,
+        payment_method: 'cash',
+      }),
+    });
+    expect(br2ExpRes.status).toBe(201);
+    const br2ExpJson = (await br2ExpRes.json()) as {
+      expense: { backoffice_expense_id: string; branch_id: string };
+    };
+    expect(br2ExpJson.expense.branch_id).toBe('branch_br2');
+
+    const br2ExpCancelRes = await fetch(
+      `${server.url}/api/accounting/backoffice-expenses/${br2ExpJson.expense.backoffice_expense_id}/cancel`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ cancel_reason: 'ok' }),
+      },
+    );
+    expect(br2ExpCancelRes.status).toBe(200);
+
+    const br2WalPutRes = await fetch(`${server.url}/api/custody/wallets/${walBr2Id}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ name: 'عهدة الفرع الثاني المعدلة' }),
+    });
+    expect(br2WalPutRes.status).toBe(200);
+    const br2WalPutJson = (await br2WalPutRes.json()) as {
+      wallet: { branch_id: string; name: string };
+    };
+    expect(br2WalPutJson.wallet.branch_id).toBe('branch_br2');
+    expect(br2WalPutJson.wallet.name).toBe('عهدة الفرع الثاني المعدلة');
+
+    const br2SettleRes = await fetch(
+      `${server.url}/api/custody/reports/settlement?wallet_id=${encodeURIComponent(walBr2Id)}&from_date=2026-10-01&to_date=2026-10-31`,
+      { headers },
+    );
+    expect(br2SettleRes.status).toBe(200);
+    const br2SettleJson = (await br2SettleRes.json()) as {
+      settlement: { wallet: { branch_id: string } };
+    };
+    expect(br2SettleJson.settlement.wallet.branch_id).toBe('branch_br2');
 
     // Disable NexCustody on branch_br1 -> 403 PLUGIN_DISABLED on HTTP & MCP (even when branch_id is omitted) while NexBooks remains 200
     await fetch(`${server.url}/api/plugins/toggle`, {
@@ -1209,6 +1261,28 @@ describe('Phase 14 — NexCustody, Non-POS NexBooks, Manual Plugin Mode & Shadow
     ).data as PartyStatementOutput;
     expect(stmt1.gl_reconciliation.variance_piasters).toBe(0);
     expect(stmt1.closing_balance_piasters).toBe(36000000 - 17880500);
+
+    // P1-R2-02 regression: closing the October 2026 period (closing P&L to 3030) must NOT zero custody.summary.read metrics
+    executeRegisteredAction(
+      'accounting.period.close',
+      {
+        branch_id: branchId,
+        year: 2026,
+        month: 10,
+        closed_by_user_id: actorId,
+        close_to_retained_earnings: true,
+      },
+      { ...ctx, idempotencyKey: 'p14_t11_close_oct' },
+    );
+    const summaryAfterClose = executeRegisteredAction(
+      'custody.summary.read',
+      { branch_id: branchId, from_date: '2026-10-01', to_date: '2026-10-31' },
+      { ...ctx, idempotencyKey: 'p14_t11_sum_after_close' },
+    ).data as CustodySummaryOutput;
+    expect(summaryAfterClose.month_revenue_piasters).toBe(50786000);
+    expect(summaryAfterClose.month_opex_piasters).toBe(26252000);
+    expect(summaryAfterClose.month_net_operating_profit_piasters).toBe(24534000);
+    expect(summaryAfterClose.trial_balance_variance_piasters).toBe(0);
   });
 
   it('P14-T12: verifies ADR-025 exists, CLI --list equals lint:parity action count, and NexPilot package remains untouched', () => {
