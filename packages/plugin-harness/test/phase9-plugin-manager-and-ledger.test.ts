@@ -311,10 +311,16 @@ describe('Phase 9 / P9-T03: Persistent External Plugin Manager & Unified Ledger 
         );
       }).toThrow(/PLUGIN_NOT_ENABLED/);
 
-      // Fail-closed checks: reject non-existent, coming_soon, and default-disabled plugins
+      // Fail-closed checks: reject non-existent, coming_soon, and explicitly disabled plugins
+      db.prepare(
+        `INSERT INTO settings (key, branch_id, value_json, updated_at)
+         VALUES ('plugin_state:nexcore.plugin.nexkitchen', ?, '{"is_enabled":false,"config":{}}', '2026-01-01T00:00:00Z')
+         ON CONFLICT(key, branch_id) DO UPDATE SET value_json = excluded.value_json`,
+      ).run(branchId);
+
       for (const blockedPluginId of [
         'fake.plugin.does_not_exist',
-        'nexcore.plugin.nexcustody',
+        'nexcore.plugin.nexcontracting',
         'nexcore.plugin.nexkitchen',
       ]) {
         expect(() => {

@@ -15,6 +15,7 @@ export type AppRouteId =
   | 'purchases'
   | 'customers'
   | 'accounting'
+  | 'custody'
   | 'reports'
   | 'settings';
 
@@ -46,6 +47,7 @@ export const ROUTE_LABELS_AR: Record<AppRouteId, string> = {
   purchases: 'المشتريات والموردين',
   customers: 'العملاء (NexCRM)',
   accounting: 'الحسابات (NexBooks)',
+  custody: 'العهد والخزائن (NexCustody)',
   reports: 'التقارير (NexReports)',
   settings: 'الإعدادات والإضافات',
 };
@@ -65,6 +67,7 @@ const ROUTE_SECTION_LABELS_AR: Record<AppRouteId, string | null> = {
   purchases: 'المخزون والمشتريات',
   customers: 'العملاء والمالية',
   accounting: 'العملاء والمالية',
+  custody: 'العملاء والمالية',
   reports: 'العملاء والمالية',
   settings: 'النظام',
 };
@@ -90,8 +93,19 @@ const ACCOUNTING_TAB_LABELS_AR: Record<string, string> = {
   overview: 'ملخص الحسابات',
   gl: 'دفتر الأستاذ العام',
   journal: 'القيود اليومية',
+  journals: 'القيود اليومية',
+  bills: 'فواتير الموردين',
+  assets: 'الأصول الثابتة',
   operations: 'العمليات المتقدمة',
   coa: 'دليل الحسابات',
+};
+
+const CUSTODY_TAB_LABELS_AR: Record<string, string> = {
+  overview: 'ملخص السيولة',
+  wallets: 'الخزائن والعهد',
+  spend: 'الصرف والسلف',
+  revenues: 'الإيراد اليومي',
+  settlement: 'تصفية العهدة',
 };
 
 const VALID_ROUTES: ReadonlySet<string> = new Set<AppRouteId>([
@@ -109,6 +123,7 @@ const VALID_ROUTES: ReadonlySet<string> = new Set<AppRouteId>([
   'purchases',
   'customers',
   'accounting',
+  'custody',
   'reports',
   'settings',
 ]);
@@ -116,6 +131,7 @@ const VALID_ROUTES: ReadonlySet<string> = new Set<AppRouteId>([
 const TAB_ROUTES: ReadonlySet<AppRouteId> = new Set<AppRouteId>([
   'settings',
   'accounting',
+  'custody',
   'reports',
   'plugins',
   'pilot',
@@ -202,6 +218,7 @@ export const ROUTE_LABELS_EN: Record<AppRouteId, string> = {
   purchases: 'Purchases',
   customers: 'Customers',
   accounting: 'Accounting',
+  custody: 'Custody',
   reports: 'Reports',
   settings: 'Settings',
 };
@@ -221,6 +238,7 @@ const ROUTE_SECTION_LABELS_EN: Record<AppRouteId, string | null> = {
   purchases: 'Inventory',
   customers: 'CRM & Finance',
   accounting: 'CRM & Finance',
+  custody: 'CRM & Finance',
   reports: 'CRM & Finance',
   settings: 'System',
 };
@@ -253,8 +271,18 @@ const ACCOUNTING_TAB_LABELS_EN: Record<string, string> = {
   gl: 'General Ledger',
   journal: 'Journal Entries',
   journals: 'Journal Entries',
+  bills: 'Supplier Bills',
+  assets: 'Fixed Assets',
   operations: 'Operations',
   coa: 'Chart of Accounts',
+};
+
+const CUSTODY_TAB_LABELS_EN: Record<string, string> = {
+  overview: 'Liquidity',
+  wallets: 'Safes & Custody',
+  spend: 'Spend & Advances',
+  revenues: 'Daily Revenue',
+  settlement: 'Settlement',
 };
 
 export function getRouteLabel(route: AppRouteId, lang: LanguageCode = 'ar'): string {
@@ -296,12 +324,16 @@ export function buildBreadcrumbs(
           ? SETTINGS_TAB_LABELS_EN
           : parsed.route === 'pilot'
             ? PILOT_TAB_LABELS_EN
-            : ACCOUNTING_TAB_LABELS_EN
+            : parsed.route === 'custody'
+              ? CUSTODY_TAB_LABELS_EN
+              : ACCOUNTING_TAB_LABELS_EN
         : parsed.route === 'settings'
           ? SETTINGS_TAB_LABELS_AR
           : parsed.route === 'pilot'
             ? PILOT_TAB_LABELS_AR
-            : ACCOUNTING_TAB_LABELS_AR;
+            : parsed.route === 'custody'
+              ? CUSTODY_TAB_LABELS_AR
+              : ACCOUNTING_TAB_LABELS_AR;
     items.push({
       label: recordLabel ?? tabMap[parsed.tab] ?? parsed.tab,
       current: true,

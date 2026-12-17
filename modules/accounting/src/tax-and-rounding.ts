@@ -301,6 +301,77 @@ export function getAccountByCode(db: DatabaseSync, code: string): AccountRow {
   return row;
 }
 
+const TENDER_SYSTEM_ROLES: ReadonlySet<string> = new Set([
+  'cash_drawer',
+  'main_safe',
+  'bank_card_pos',
+  'mobile_wallet',
+  'instapay',
+  'driver_custody',
+]);
+
+function isUnderCashOrCustodySubtree(db: DatabaseSync, row: AccountRow): boolean {
+  if (row.account_type !== 'asset' || row.is_active !== 1 || Number(row.is_group ?? 0) === 1) {
+    return false;
+  }
+  if (row.system_role !== null) {
+    return TENDER_SYSTEM_ROLES.has(row.system_role);
+  }
+  const visited = new Set<string>();
+  let parentId = row.parent_account_id ?? null;
+  while (parentId && !visited.has(parentId)) {
+    visited.add(parentId);
+    if (parentId === 'acc_grp_1001' || parentId === 'acc_grp_1100') {
+      return true;
+    }
+    const parent = db
+      .prepare('SELECT parent_account_id FROM accounts WHERE id = ?')
+      .get(parentId) as { parent_account_id: string | null } | undefined;
+    parentId = parent?.parent_account_id ?? null;
+  }
+  return false;
+}
+
+/**
+ * Resolves any active non-group cash, bank, or custody asset account eligible for payment/receipt/transfer.
+ */
+export function resolveSelectableCashOrCustodyAccount(
+  db: DatabaseSync,
+  accountId: string,
+): AccountRow {
+  const row = getAccountById(db, accountId);
+  if (Number(row.is_group ?? 0) === 1) {
+    throw new Error(`GROUP_ACCOUNT_POSTING_FORBIDDEN: '${row.code}'`);
+  }
+  if (!isUnderCashOrCustodySubtree(db, row)) {
+    throw new Error(
+      `INVALID_PAYMENT_ACCOUNT: account '${row.code}' (${row.name}) is not a cash, bank, or custody account`,
+    );
+  }
+  return row;
+}
+
+/**
+ * Lists all active non-group cash, bank, and custody accounts in the chart of accounts.
+ */
+export function listSelectableCashOrCustodyAccounts(db: DatabaseSync): AccountRow[] {
+  const v26 = isV26SchemaApplied(db);
+  const rows = db
+    .prepare(
+      v26
+        ? `SELECT id, code, name, account_type, system_role, is_active, parent_account_id, is_group
+           FROM accounts
+           WHERE account_type = 'asset' AND is_active = 1 AND COALESCE(is_group, 0) = 0
+           ORDER BY code ASC`
+        : `SELECT id, code, name, account_type, system_role, is_active
+           FROM accounts
+           WHERE account_type = 'asset' AND is_active = 1
+           ORDER BY code ASC`,
+    )
+    .all() as unknown as AccountRow[];
+  return rows.filter((r) => isUnderCashOrCustodySubtree(db, r));
+}
+
 /**
  * Loads the active tax policy for a branch (specific version if given, otherwise latest).
  */

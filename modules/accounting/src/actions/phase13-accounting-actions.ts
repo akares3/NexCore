@@ -6,7 +6,7 @@ import {
   verifyDbUserPinWithLockout,
   type ActionTransactionContext,
 } from '@nexcore/core';
-import { ensureV26Schema } from '@nexcore/database';
+import { ensureV26Schema, isV27SchemaApplied } from '@nexcore/database';
 import {
   ensureFiscalYearForDate,
   getAccountById,
@@ -15,6 +15,7 @@ import {
   postBalancedJournalEntry,
   resolveDefaultCostCenterId,
   resolvePeriodIdForEntry,
+  resolveSelectableCashOrCustodyAccount,
   verifyAccountingChartIntegrity,
   type AccountType,
   type JournalLineInput,
@@ -146,7 +147,7 @@ const VALID_PAYMENT_ACCOUNT_ROLES = new Set<ExpensePaymentAccountRole>([
   'instapay',
 ]);
 
-function validateLeafCostCenterOrThrow(db: DatabaseSync, costCenterId: string): string {
+export function validateLeafCostCenterOrThrow(db: DatabaseSync, costCenterId: string): string {
   const row = db
     .prepare('SELECT id, is_active, is_group FROM cost_centers WHERE id = ?')
     .get(costCenterId) as { id: string; is_active: number; is_group: number } | undefined;
@@ -197,7 +198,7 @@ function generateAmendedVoucherNumber(
   return candidate;
 }
 
-function assertPeriodOpenForDate(db: DatabaseSync, branchId: string, entryDate: string): string {
+export function assertPeriodOpenForDate(db: DatabaseSync, branchId: string, entryDate: string): string {
   const periodId = resolvePeriodIdForEntry(db, branchId, entryDate);
   const row = db
     .prepare('SELECT id, status, year, month FROM accounting_periods WHERE id = ?')
@@ -210,7 +211,7 @@ function assertPeriodOpenForDate(db: DatabaseSync, branchId: string, entryDate: 
   return periodId;
 }
 
-function postReversalForJournalEntry(
+export function postReversalForJournalEntry(
   db: DatabaseSync,
   params: {
     originalJournalEntryId: string;
@@ -1986,18 +1987,25 @@ export interface PaymentEntryReferenceInput {
   allocated_piasters: number;
 }
 
+export interface SupplierBillAllocationInput {
+  supplier_bill_id: string;
+  allocated_piasters: number;
+}
+
 export interface PaymentEntryCreateInput {
   branch_id: string;
   payment_type: 'receive' | 'pay';
   party_type: 'customer' | 'supplier';
   party_id: string;
   payment_account_role: ExpensePaymentAccountRole;
+  paid_account_id?: string;
   paid_amount_piasters: number;
   posting_date?: string;
   cost_center_id?: string;
   notes?: string;
   save_as_draft: boolean;
   references: PaymentEntryReferenceInput[];
+  bill_allocations?: SupplierBillAllocationInput[];
 }
 
 export interface PaymentEntryRecordOutput {
@@ -2008,6 +2016,7 @@ export interface PaymentEntryRecordOutput {
   party_type: 'customer' | 'supplier';
   party_id: string;
   payment_account_role: ExpensePaymentAccountRole;
+  paid_account_id?: string | null;
   cost_center_id: string | null;
   posting_date: string;
   paid_amount_piasters: number;
@@ -2018,6 +2027,7 @@ export interface PaymentEntryRecordOutput {
   journal_entry_id: string | null;
   reversal_journal_entry_id: string | null;
   references: PaymentEntryReferenceInput[];
+  bill_allocations?: SupplierBillAllocationInput[];
 }
 
 interface PaymentEntryDbRow {
@@ -2028,6 +2038,7 @@ interface PaymentEntryDbRow {
   party_type: 'customer' | 'supplier';
   party_id: string;
   payment_account_role: ExpensePaymentAccountRole;
+  paid_account_id?: string | null;
   cost_center_id: string | null;
   posting_date: string;
   paid_amount_piasters: number;
@@ -2044,6 +2055,37 @@ interface PaymentEntryDbRow {
   created_by: string;
   created_at: string;
   submitted_at: string | null;
+}
+
+function parseBillAllocations(
+  raw: unknown,
+  partyType: 'customer' | 'supplier',
+  actionName: string,
+): SupplierBillAllocationInput[] {
+  if (raw === undefined || raw === null) {
+    return [];
+  }
+  const arr = parseArrayInput(raw, 'bill_allocations', actionName);
+  if (arr.length > 0 && partyType !== 'supplier') {
+    throw new Error('BILL_ALLOCATION_SUPPLIER_ONLY: bill_allocations only applies to supplier payments');
+  }
+  const seen = new Set<string>();
+  return arr.map((item, idx) => {
+    const rec = asRecord(item, `${actionName}.bill_allocations[${idx}]`);
+    const billId = requireString(rec, 'supplier_bill_id', `${actionName}.bill_allocations[${idx}]`);
+    if (seen.has(billId)) {
+      throw new Error(`DUPLICATE_BILL_ALLOCATION: '${billId}'`);
+    }
+    seen.add(billId);
+    const alloc = requireInt(rec, 'allocated_piasters', `${actionName}.bill_allocations[${idx}]`);
+    if (alloc <= 0) {
+      throw new Error(`${actionName}.bill_allocations[${idx}].allocated_piasters must be > 0`);
+    }
+    return {
+      supplier_bill_id: billId,
+      allocated_piasters: alloc,
+    };
+  });
 }
 
 function parsePaymentReferences(
@@ -2135,6 +2177,7 @@ function submitPaymentEntryInternal(
   ctx: ActionTransactionContext,
   pe: PaymentEntryDbRow,
   references: readonly PaymentEntryReferenceInput[],
+  billAllocations: readonly SupplierBillAllocationInput[],
   idempotencySuffix: string,
 ): { journal_entry_id: string } {
   assertPartyExistsAndMatchesPaymentType(ctx.db, pe.payment_type, pe.party_type, pe.party_id);
@@ -2244,6 +2287,55 @@ function submitPaymentEntryInternal(
     }
   }
 
+  if (billAllocations.length > 0 && isV27SchemaApplied(ctx.db)) {
+    for (const balloc of billAllocations) {
+      const bill = ctx.db
+        .prepare(
+          `SELECT id, supplier_id, total_piasters, paid_amount_piasters, status, docstatus
+           FROM supplier_bills
+           WHERE id = ?`,
+        )
+        .get(balloc.supplier_bill_id) as
+        | {
+            id: string;
+            supplier_id: string;
+            total_piasters: number;
+            paid_amount_piasters: number;
+            status: string;
+            docstatus: number;
+          }
+        | undefined;
+      if (!bill) {
+        throw new Error(`SUPPLIER_BILL_NOT_FOUND: '${balloc.supplier_bill_id}'`);
+      }
+      if (bill.supplier_id !== pe.party_id) {
+        throw new Error(
+          `BILL_PARTY_MISMATCH: supplier bill '${bill.id}' belongs to supplier '${bill.supplier_id}', not '${pe.party_id}'`,
+        );
+      }
+      if (bill.docstatus !== 1 || bill.status === 'cancelled') {
+        throw new Error(
+          `BILL_NOT_SUBMITTED: supplier bill '${bill.id}' has docstatus=${String(bill.docstatus)}, status='${bill.status}'`,
+        );
+      }
+      const remaining = Number(bill.total_piasters) - Number(bill.paid_amount_piasters);
+      if (balloc.allocated_piasters > remaining) {
+        throw new Error(
+          `ALLOCATION_EXCEEDS_OUTSTANDING: allocated ${balloc.allocated_piasters} exceeds remaining ${remaining} on supplier bill '${bill.id}'`,
+        );
+      }
+      const newPaid = Number(bill.paid_amount_piasters) + balloc.allocated_piasters;
+      const newStatus = newPaid === Number(bill.total_piasters) ? 'paid' : 'partially_paid';
+      ctx.db
+        .prepare('UPDATE supplier_bills SET paid_amount_piasters = ?, status = ? WHERE id = ?')
+        .run(newPaid, newStatus, bill.id);
+    }
+  }
+
+  const resolvedCashAccount = pe.paid_account_id
+    ? resolveSelectableCashOrCustodyAccount(ctx.db, pe.paid_account_id)
+    : null;
+
   const glLines: JournalLineInput[] =
     pe.payment_type === 'pay'
       ? [
@@ -2256,22 +2348,38 @@ function submitPaymentEntryInternal(
             credit_piasters: 0,
             memo: `Supplier payment ${pe.voucher_number}`,
           },
-          {
-            system_role: pe.payment_account_role,
-            cost_center_id: pe.cost_center_id,
-            debit_piasters: 0,
-            credit_piasters: pe.paid_amount_piasters,
-            memo: `Paid via ${pe.payment_account_role} (${pe.voucher_number})`,
-          },
+          resolvedCashAccount
+            ? {
+                account_id: resolvedCashAccount.id,
+                cost_center_id: pe.cost_center_id,
+                debit_piasters: 0,
+                credit_piasters: pe.paid_amount_piasters,
+                memo: `Paid via ${resolvedCashAccount.name} (${pe.voucher_number})`,
+              }
+            : {
+                system_role: pe.payment_account_role,
+                cost_center_id: pe.cost_center_id,
+                debit_piasters: 0,
+                credit_piasters: pe.paid_amount_piasters,
+                memo: `Paid via ${pe.payment_account_role} (${pe.voucher_number})`,
+              },
         ]
       : [
-          {
-            system_role: pe.payment_account_role,
-            cost_center_id: pe.cost_center_id,
-            debit_piasters: pe.paid_amount_piasters,
-            credit_piasters: 0,
-            memo: `Received via ${pe.payment_account_role} (${pe.voucher_number})`,
-          },
+          resolvedCashAccount
+            ? {
+                account_id: resolvedCashAccount.id,
+                cost_center_id: pe.cost_center_id,
+                debit_piasters: pe.paid_amount_piasters,
+                credit_piasters: 0,
+                memo: `Received via ${resolvedCashAccount.name} (${pe.voucher_number})`,
+              }
+            : {
+                system_role: pe.payment_account_role,
+                cost_center_id: pe.cost_center_id,
+                debit_piasters: pe.paid_amount_piasters,
+                credit_piasters: 0,
+                memo: `Received via ${pe.payment_account_role} (${pe.voucher_number})`,
+              },
           {
             system_role: 'customer_receivable',
             cost_center_id: pe.cost_center_id,
@@ -2330,12 +2438,16 @@ export const accountingPaymentEntryCreateAction = defineAction<
     if (partyType !== 'customer' && partyType !== 'supplier') {
       throw new Error(`Invalid party_type: '${partyType}'`);
     }
+    const paidAccountId = optionalString(obj, 'paid_account_id');
     const roleRaw =
       optionalString(obj, 'payment_account_role') ??
       optionalString(obj, 'paid_from_account_role') ??
       optionalString(obj, 'paid_to_account_role');
-    if (!roleRaw || !VALID_PAYMENT_ACCOUNT_ROLES.has(roleRaw as ExpensePaymentAccountRole)) {
+    if (!paidAccountId && (!roleRaw || !VALID_PAYMENT_ACCOUNT_ROLES.has(roleRaw as ExpensePaymentAccountRole))) {
       throw new Error(`Invalid payment_account_role: '${roleRaw ?? ''}'`);
+    }
+    if (roleRaw && !VALID_PAYMENT_ACCOUNT_ROLES.has(roleRaw as ExpensePaymentAccountRole)) {
+      throw new Error(`Invalid payment_account_role: '${roleRaw}'`);
     }
     const paidAmount = requireInt(obj, 'paid_amount_piasters', 'accounting.paymentEntry.create');
     if (paidAmount <= 0) {
@@ -2348,18 +2460,33 @@ export const accountingPaymentEntryCreateAction = defineAction<
       paidAmount,
       'accounting.paymentEntry.create',
     );
+    const billAllocations = parseBillAllocations(
+      obj['bill_allocations'],
+      partyType,
+      'accounting.paymentEntry.create',
+    );
+    const totalAllocated =
+      references.reduce((s, r) => s + r.allocated_piasters, 0) +
+      billAllocations.reduce((s, b) => s + b.allocated_piasters, 0);
+    if (totalAllocated > paidAmount) {
+      throw new Error(
+        `ALLOCATION_EXCEEDS_PAYMENT: sum(allocated_piasters)=${totalAllocated} > paid_amount_piasters=${paidAmount}`,
+      );
+    }
     return {
       branch_id: requireString(obj, 'branch_id', 'accounting.paymentEntry.create'),
       payment_type: paymentType,
       party_type: partyType,
       party_id: requireString(obj, 'party_id', 'accounting.paymentEntry.create'),
-      payment_account_role: roleRaw as ExpensePaymentAccountRole,
+      payment_account_role: (roleRaw as ExpensePaymentAccountRole | undefined) ?? 'main_safe',
+      paid_account_id: paidAccountId,
       paid_amount_piasters: paidAmount,
       posting_date: postingDateRaw ? parseIsoYearMonth(postingDateRaw).datePart : undefined,
       cost_center_id: optionalString(obj, 'cost_center_id'),
       notes: optionalString(obj, 'notes'),
       save_as_draft: optionalBoolean(obj, 'save_as_draft'),
       references,
+      bill_allocations: billAllocations,
     };
   },
   getEntityId(_input, output) {
@@ -2377,6 +2504,16 @@ export const accountingPaymentEntryCreateAction = defineAction<
       input.party_id,
     );
 
+    const v27Active = isV27SchemaApplied(ctx.db);
+    const customAccount = input.paid_account_id
+      ? resolveSelectableCashOrCustodyAccount(ctx.db, input.paid_account_id)
+      : null;
+    const effectiveRole: ExpensePaymentAccountRole =
+      customAccount?.system_role &&
+      VALID_PAYMENT_ACCOUNT_ROLES.has(customAccount.system_role as ExpensePaymentAccountRole)
+        ? (customAccount.system_role as ExpensePaymentAccountRole)
+        : input.payment_account_role;
+
     const resolvedCc = input.cost_center_id
       ? validateLeafCostCenterOrThrow(ctx.db, input.cost_center_id)
       : resolveDefaultCostCenterId(ctx.db, input.branch_id);
@@ -2389,39 +2526,74 @@ export const accountingPaymentEntryCreateAction = defineAction<
       'PE',
       postingDate,
     );
-    const allocatedAmount = input.references.reduce((s, r) => s + r.allocated_piasters, 0);
+    const billAllocs = input.bill_allocations ?? [];
+    const allocatedAmount =
+      input.references.reduce((s, r) => s + r.allocated_piasters, 0) +
+      billAllocs.reduce((s, b) => s + b.allocated_piasters, 0);
     const unallocatedAmount = input.paid_amount_piasters - allocatedAmount;
     const createdAt = new Date().toISOString();
     const actorId = ctx.actorId ?? 'user_owner_default';
 
-    ctx.db
-      .prepare(
-        `INSERT INTO payment_entries (
-          id, voucher_number, branch_id, payment_type, party_type, party_id,
-          payment_account_role, cost_center_id, posting_date,
-          paid_amount_piasters, allocated_amount_piasters, unallocated_amount_piasters,
-          docstatus, amended_from, journal_entry_id, reversal_journal_entry_id,
-          notes, idempotency_key, created_by, created_at, submitted_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, ?, ?, ?, NULL)`,
-      )
-      .run(
-        peId,
-        voucherNumber,
-        input.branch_id,
-        input.payment_type,
-        input.party_type,
-        input.party_id,
-        input.payment_account_role,
-        resolvedCc,
-        postingDate,
-        input.paid_amount_piasters,
-        allocatedAmount,
-        unallocatedAmount,
-        input.notes ?? null,
-        ctx.dryRun ? `dry_${ctx.idempotencyKey}` : ctx.idempotencyKey,
-        actorId,
-        createdAt,
-      );
+    if (v27Active) {
+      ctx.db
+        .prepare(
+          `INSERT INTO payment_entries (
+            id, voucher_number, branch_id, payment_type, party_type, party_id,
+            payment_account_role, paid_account_id, cost_center_id, posting_date,
+            paid_amount_piasters, allocated_amount_piasters, unallocated_amount_piasters,
+            docstatus, amended_from, journal_entry_id, reversal_journal_entry_id,
+            notes, idempotency_key, created_by, created_at, submitted_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, ?, ?, ?, NULL)`,
+        )
+        .run(
+          peId,
+          voucherNumber,
+          input.branch_id,
+          input.payment_type,
+          input.party_type,
+          input.party_id,
+          effectiveRole,
+          customAccount?.id ?? null,
+          resolvedCc,
+          postingDate,
+          input.paid_amount_piasters,
+          allocatedAmount,
+          unallocatedAmount,
+          input.notes ?? null,
+          ctx.dryRun ? `dry_${ctx.idempotencyKey}` : ctx.idempotencyKey,
+          actorId,
+          createdAt,
+        );
+    } else {
+      ctx.db
+        .prepare(
+          `INSERT INTO payment_entries (
+            id, voucher_number, branch_id, payment_type, party_type, party_id,
+            payment_account_role, cost_center_id, posting_date,
+            paid_amount_piasters, allocated_amount_piasters, unallocated_amount_piasters,
+            docstatus, amended_from, journal_entry_id, reversal_journal_entry_id,
+            notes, idempotency_key, created_by, created_at, submitted_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, ?, ?, ?, NULL)`,
+        )
+        .run(
+          peId,
+          voucherNumber,
+          input.branch_id,
+          input.payment_type,
+          input.party_type,
+          input.party_id,
+          effectiveRole,
+          resolvedCc,
+          postingDate,
+          input.paid_amount_piasters,
+          allocatedAmount,
+          unallocatedAmount,
+          input.notes ?? null,
+          ctx.dryRun ? `dry_${ctx.idempotencyKey}` : ctx.idempotencyKey,
+          actorId,
+          createdAt,
+        );
+    }
 
     const insertRef = ctx.db.prepare(
       `INSERT INTO payment_entry_references (
@@ -2439,6 +2611,23 @@ export const accountingPaymentEntryCreateAction = defineAction<
       );
     }
 
+    if (billAllocs.length > 0 && v27Active) {
+      const insertBillAlloc = ctx.db.prepare(
+        `INSERT INTO supplier_bill_payment_allocations (
+          id, payment_entry_id, supplier_bill_id, allocated_piasters, created_at
+        ) VALUES (?, ?, ?, ?, ?)`,
+      );
+      for (const balloc of billAllocs) {
+        insertBillAlloc.run(
+          `sbpa_${crypto.randomUUID()}`,
+          peId,
+          balloc.supplier_bill_id,
+          balloc.allocated_piasters,
+          createdAt,
+        );
+      }
+    }
+
     if (input.save_as_draft) {
       return {
         payment_entry_id: peId,
@@ -2447,7 +2636,8 @@ export const accountingPaymentEntryCreateAction = defineAction<
         payment_type: input.payment_type,
         party_type: input.party_type,
         party_id: input.party_id,
-        payment_account_role: input.payment_account_role,
+        payment_account_role: effectiveRole,
+        paid_account_id: customAccount?.id ?? null,
         cost_center_id: resolvedCc,
         posting_date: postingDate,
         paid_amount_piasters: input.paid_amount_piasters,
@@ -2458,13 +2648,20 @@ export const accountingPaymentEntryCreateAction = defineAction<
         journal_entry_id: null,
         reversal_journal_entry_id: null,
         references: input.references,
+        bill_allocations: billAllocs,
       };
     }
 
     const peRow = ctx.db
       .prepare('SELECT * FROM payment_entries WHERE id = ?')
       .get(peId) as unknown as PaymentEntryDbRow;
-    const submitted = submitPaymentEntryInternal(ctx, peRow, input.references, ctx.idempotencyKey);
+    const submitted = submitPaymentEntryInternal(
+      ctx,
+      peRow,
+      input.references,
+      billAllocs,
+      ctx.idempotencyKey,
+    );
 
     return {
       payment_entry_id: peId,
@@ -2473,7 +2670,8 @@ export const accountingPaymentEntryCreateAction = defineAction<
       payment_type: input.payment_type,
       party_type: input.party_type,
       party_id: input.party_id,
-      payment_account_role: input.payment_account_role,
+      payment_account_role: effectiveRole,
+      paid_account_id: customAccount?.id ?? null,
       cost_center_id: resolvedCc,
       posting_date: postingDate,
       paid_amount_piasters: input.paid_amount_piasters,
@@ -2484,6 +2682,7 @@ export const accountingPaymentEntryCreateAction = defineAction<
       journal_entry_id: submitted.journal_entry_id,
       reversal_journal_entry_id: null,
       references: input.references,
+      bill_allocations: billAllocs,
     };
   },
 });
@@ -2539,7 +2738,18 @@ export const accountingPaymentEntrySubmitAction = defineAction<
       )
       .all(pe.id) as unknown as PaymentEntryReferenceInput[];
 
-    const submitted = submitPaymentEntryInternal(ctx, pe, refs, ctx.idempotencyKey);
+    const billAllocs = isV27SchemaApplied(ctx.db)
+      ? (ctx.db
+          .prepare(
+            `SELECT supplier_bill_id, allocated_piasters
+             FROM supplier_bill_payment_allocations
+             WHERE payment_entry_id = ?
+             ORDER BY rowid ASC`,
+          )
+          .all(pe.id) as unknown as SupplierBillAllocationInput[])
+      : [];
+
+    const submitted = submitPaymentEntryInternal(ctx, pe, refs, billAllocs, ctx.idempotencyKey);
 
     return {
       payment_entry_id: pe.id,
@@ -2549,6 +2759,7 @@ export const accountingPaymentEntrySubmitAction = defineAction<
       party_type: pe.party_type,
       party_id: pe.party_id,
       payment_account_role: pe.payment_account_role,
+      paid_account_id: pe.paid_account_id ?? null,
       cost_center_id: pe.cost_center_id,
       posting_date: pe.posting_date,
       paid_amount_piasters: pe.paid_amount_piasters,
@@ -2559,6 +2770,7 @@ export const accountingPaymentEntrySubmitAction = defineAction<
       journal_entry_id: submitted.journal_entry_id,
       reversal_journal_entry_id: null,
       references: refs,
+      bill_allocations: billAllocs,
     };
   },
 });
@@ -2683,6 +2895,33 @@ export const accountingPaymentEntryCancelAction = defineAction<
       }
     }
 
+    const billAllocs = isV27SchemaApplied(ctx.db)
+      ? (ctx.db
+          .prepare(
+            `SELECT supplier_bill_id, allocated_piasters
+             FROM supplier_bill_payment_allocations
+             WHERE payment_entry_id = ?
+             ORDER BY rowid ASC`,
+          )
+          .all(pe.id) as unknown as SupplierBillAllocationInput[])
+      : [];
+
+    for (const balloc of billAllocs) {
+      const bill = ctx.db
+        .prepare('SELECT id, total_piasters, paid_amount_piasters, status FROM supplier_bills WHERE id = ?')
+        .get(balloc.supplier_bill_id) as
+        | { id: string; total_piasters: number; paid_amount_piasters: number; status: string }
+        | undefined;
+      if (bill && bill.status !== 'cancelled') {
+        const newPaid = Math.max(0, Number(bill.paid_amount_piasters) - Number(balloc.allocated_piasters));
+        const newStatus =
+          newPaid === 0 ? 'posted' : newPaid >= Number(bill.total_piasters) ? 'paid' : 'partially_paid';
+        ctx.db
+          .prepare('UPDATE supplier_bills SET paid_amount_piasters = ?, status = ? WHERE id = ?')
+          .run(newPaid, newStatus, bill.id);
+      }
+    }
+
     const cancelledAt = new Date().toISOString();
     ctx.db
       .prepare(
@@ -2703,7 +2942,7 @@ export const accountingPaymentEntryCancelAction = defineAction<
       docstatus: 2,
       journal_entry_id: pe.journal_entry_id,
       reversal_journal_entry_id: reversal.journal_entry_id,
-      restored_reference_count: refs.length,
+      restored_reference_count: refs.length + billAllocs.length,
       cancel_reason: input.cancel_reason,
       cancelled_by: actorId,
       cancelled_at: cancelledAt,
@@ -2714,11 +2953,13 @@ export const accountingPaymentEntryCancelAction = defineAction<
 export interface PaymentEntryAmendInput {
   payment_entry_id: string;
   payment_account_role?: ExpensePaymentAccountRole;
+  paid_account_id?: string;
   paid_amount_piasters?: number;
   posting_date?: string;
   cost_center_id?: string;
   notes?: string;
   references?: PaymentEntryReferenceInput[];
+  bill_allocations?: SupplierBillAllocationInput[];
 }
 
 export const accountingPaymentEntryAmendAction = defineAction<
@@ -2765,14 +3006,20 @@ export const accountingPaymentEntryAmendAction = defineAction<
         };
       });
     }
+    const billAllocs =
+      obj['bill_allocations'] !== undefined
+        ? parseBillAllocations(obj['bill_allocations'], 'supplier', 'accounting.paymentEntry.amend')
+        : undefined;
     return {
       payment_entry_id: requireString(obj, 'payment_entry_id', 'accounting.paymentEntry.amend'),
       payment_account_role: roleRaw as ExpensePaymentAccountRole | undefined,
+      paid_account_id: optionalString(obj, 'paid_account_id'),
       paid_amount_piasters: paidAmt,
       posting_date: postDateRaw ? parseIsoYearMonth(postDateRaw).datePart : undefined,
       cost_center_id: optionalString(obj, 'cost_center_id'),
       notes: optionalString(obj, 'notes'),
       references: parsedRefs,
+      bill_allocations: billAllocs,
     };
   },
   getEntityId(_input, output) {
@@ -2803,16 +3050,50 @@ export const accountingPaymentEntryAmendAction = defineAction<
       )
       .all(orig.id) as unknown as PaymentEntryReferenceInput[];
 
+    const v27Active = isV27SchemaApplied(ctx.db);
+    const origBillAllocs = v27Active
+      ? (ctx.db
+          .prepare(
+            `SELECT supplier_bill_id, allocated_piasters
+             FROM supplier_bill_payment_allocations
+             WHERE payment_entry_id = ?
+             ORDER BY rowid ASC`,
+          )
+          .all(orig.id) as unknown as SupplierBillAllocationInput[])
+      : [];
+
     const nextPaid = input.paid_amount_piasters ?? orig.paid_amount_piasters;
     const rawRefs = input.references ?? origRefs;
-    const { references, allocatedAmount, unallocatedAmount } = parsePaymentReferences(
+    const { references } = parsePaymentReferences(
       rawRefs,
       orig.party_type,
       nextPaid,
       'accounting.paymentEntry.amend',
     );
+    const nextBillAllocs = input.bill_allocations ?? origBillAllocs;
+    if (nextBillAllocs.length > 0 && orig.party_type !== 'supplier') {
+      throw new Error('BILL_ALLOCATION_SUPPLIER_ONLY: bill_allocations only applies to supplier payments');
+    }
+    const allocatedAmount =
+      references.reduce((s, r) => s + r.allocated_piasters, 0) +
+      nextBillAllocs.reduce((s, b) => s + b.allocated_piasters, 0);
+    if (allocatedAmount > nextPaid) {
+      throw new Error(
+        `ALLOCATION_EXCEEDS_PAYMENT: sum(allocated_piasters)=${allocatedAmount} > paid_amount_piasters=${nextPaid}`,
+      );
+    }
+    const unallocatedAmount = nextPaid - allocatedAmount;
 
-    const nextRole = input.payment_account_role ?? orig.payment_account_role;
+    const nextPaidAccountId = input.paid_account_id ?? orig.paid_account_id ?? null;
+    const customAccount = nextPaidAccountId
+      ? resolveSelectableCashOrCustodyAccount(ctx.db, nextPaidAccountId)
+      : null;
+    const nextRole =
+      input.payment_account_role ??
+      (customAccount?.system_role &&
+      VALID_PAYMENT_ACCOUNT_ROLES.has(customAccount.system_role as ExpensePaymentAccountRole)
+        ? (customAccount.system_role as ExpensePaymentAccountRole)
+        : orig.payment_account_role);
     const nextDate = input.posting_date ?? orig.posting_date;
     const nextNotes = input.notes !== undefined ? input.notes : orig.notes;
     const nextCcRaw = input.cost_center_id ?? orig.cost_center_id;
@@ -2826,35 +3107,68 @@ export const accountingPaymentEntryAmendAction = defineAction<
     );
     const createdAt = new Date().toISOString();
 
-    ctx.db
-      .prepare(
-        `INSERT INTO payment_entries (
-          id, voucher_number, branch_id, payment_type, party_type, party_id,
-          payment_account_role, cost_center_id, posting_date,
-          paid_amount_piasters, allocated_amount_piasters, unallocated_amount_piasters,
-          docstatus, amended_from, journal_entry_id, reversal_journal_entry_id,
-          notes, idempotency_key, created_by, created_at, submitted_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?, ?, ?, NULL)`,
-      )
-      .run(
-        newPeId,
-        newVoucherNumber,
-        orig.branch_id,
-        orig.payment_type,
-        orig.party_type,
-        orig.party_id,
-        nextRole,
-        nextCc,
-        nextDate,
-        nextPaid,
-        allocatedAmount,
-        unallocatedAmount,
-        orig.id,
-        nextNotes ?? null,
-        ctx.dryRun ? `dry_pe_amend_${ctx.idempotencyKey}` : `pe_amend_${ctx.idempotencyKey}`,
-        ctx.actorId ?? 'user_owner_default',
-        createdAt,
-      );
+    if (v27Active) {
+      ctx.db
+        .prepare(
+          `INSERT INTO payment_entries (
+            id, voucher_number, branch_id, payment_type, party_type, party_id,
+            payment_account_role, paid_account_id, cost_center_id, posting_date,
+            paid_amount_piasters, allocated_amount_piasters, unallocated_amount_piasters,
+            docstatus, amended_from, journal_entry_id, reversal_journal_entry_id,
+            notes, idempotency_key, created_by, created_at, submitted_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?, ?, ?, NULL)`,
+        )
+        .run(
+          newPeId,
+          newVoucherNumber,
+          orig.branch_id,
+          orig.payment_type,
+          orig.party_type,
+          orig.party_id,
+          nextRole,
+          customAccount?.id ?? null,
+          nextCc,
+          nextDate,
+          nextPaid,
+          allocatedAmount,
+          unallocatedAmount,
+          orig.id,
+          nextNotes ?? null,
+          ctx.dryRun ? `dry_pe_amend_${ctx.idempotencyKey}` : `pe_amend_${ctx.idempotencyKey}`,
+          ctx.actorId ?? 'user_owner_default',
+          createdAt,
+        );
+    } else {
+      ctx.db
+        .prepare(
+          `INSERT INTO payment_entries (
+            id, voucher_number, branch_id, payment_type, party_type, party_id,
+            payment_account_role, cost_center_id, posting_date,
+            paid_amount_piasters, allocated_amount_piasters, unallocated_amount_piasters,
+            docstatus, amended_from, journal_entry_id, reversal_journal_entry_id,
+            notes, idempotency_key, created_by, created_at, submitted_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, NULL, ?, ?, ?, ?, NULL)`,
+        )
+        .run(
+          newPeId,
+          newVoucherNumber,
+          orig.branch_id,
+          orig.payment_type,
+          orig.party_type,
+          orig.party_id,
+          nextRole,
+          nextCc,
+          nextDate,
+          nextPaid,
+          allocatedAmount,
+          unallocatedAmount,
+          orig.id,
+          nextNotes ?? null,
+          ctx.dryRun ? `dry_pe_amend_${ctx.idempotencyKey}` : `pe_amend_${ctx.idempotencyKey}`,
+          ctx.actorId ?? 'user_owner_default',
+          createdAt,
+        );
+    }
 
     const insertRef = ctx.db.prepare(
       `INSERT INTO payment_entry_references (
@@ -2872,6 +3186,23 @@ export const accountingPaymentEntryAmendAction = defineAction<
       );
     }
 
+    if (nextBillAllocs.length > 0 && v27Active) {
+      const insertBillAlloc = ctx.db.prepare(
+        `INSERT INTO supplier_bill_payment_allocations (
+          id, payment_entry_id, supplier_bill_id, allocated_piasters, created_at
+        ) VALUES (?, ?, ?, ?, ?)`,
+      );
+      for (const balloc of nextBillAllocs) {
+        insertBillAlloc.run(
+          `sbpa_${crypto.randomUUID()}`,
+          newPeId,
+          balloc.supplier_bill_id,
+          balloc.allocated_piasters,
+          createdAt,
+        );
+      }
+    }
+
     return {
       payment_entry_id: newPeId,
       voucher_number: newVoucherNumber,
@@ -2880,6 +3211,7 @@ export const accountingPaymentEntryAmendAction = defineAction<
       party_type: orig.party_type,
       party_id: orig.party_id,
       payment_account_role: nextRole,
+      paid_account_id: customAccount?.id ?? null,
       cost_center_id: nextCc,
       posting_date: nextDate,
       paid_amount_piasters: nextPaid,
@@ -2890,6 +3222,7 @@ export const accountingPaymentEntryAmendAction = defineAction<
       journal_entry_id: null,
       reversal_journal_entry_id: null,
       references,
+      bill_allocations: nextBillAllocs,
     };
   },
 });
@@ -2978,6 +3311,16 @@ export const accountingPaymentEntryListAction = defineAction<
        ORDER BY rowid ASC`,
     );
 
+    const v27List = isV27SchemaApplied(ctx.db);
+    const billAllocStmt = v27List
+      ? ctx.db.prepare(
+          `SELECT supplier_bill_id, allocated_piasters
+           FROM supplier_bill_payment_allocations
+           WHERE payment_entry_id = ?
+           ORDER BY rowid ASC`,
+        )
+      : null;
+
     return {
       payment_entries: rows.map((row) => ({
         payment_entry_id: row.id,
@@ -2987,6 +3330,7 @@ export const accountingPaymentEntryListAction = defineAction<
         party_type: row.party_type,
         party_id: row.party_id,
         payment_account_role: row.payment_account_role,
+        paid_account_id: row.paid_account_id ?? null,
         cost_center_id: row.cost_center_id,
         posting_date: row.posting_date,
         paid_amount_piasters: Number(row.paid_amount_piasters),
@@ -2997,6 +3341,9 @@ export const accountingPaymentEntryListAction = defineAction<
         journal_entry_id: row.journal_entry_id,
         reversal_journal_entry_id: row.reversal_journal_entry_id,
         references: refStmt.all(row.id) as unknown as PaymentEntryReferenceInput[],
+        bill_allocations: billAllocStmt
+          ? (billAllocStmt.all(row.id) as unknown as SupplierBillAllocationInput[])
+          : [],
       })),
     };
   },
@@ -3024,7 +3371,7 @@ export interface PartyStatementLine {
 }
 
 export interface PartyOpenDocument {
-  document_type: 'purchase_invoice' | 'sales_order';
+  document_type: 'purchase_invoice' | 'supplier_bill' | 'sales_order';
   document_id: string;
   document_number: string;
   document_date: string;
@@ -3278,6 +3625,66 @@ export const accountingPartyStatementAction = defineAction<
             remaining_piasters: remaining,
             status: inv.status,
           });
+        }
+      }
+
+      if (isV27SchemaApplied(ctx.db)) {
+        const billRows = ctx.db
+          .prepare(
+            `SELECT id, bill_number, bill_date, total_piasters, paid_amount_piasters, status
+             FROM supplier_bills
+             WHERE supplier_id = ?
+               AND docstatus = 1
+               AND status <> 'cancelled'
+               AND (? IS NULL OR branch_id = ?)
+               AND (? IS NULL OR bill_date <= ?)
+             ORDER BY bill_date ASC, rowid ASC`,
+          )
+          .all(
+            input.party_id,
+            input.branch_id ?? null,
+            input.branch_id ?? null,
+            input.to_date ?? null,
+            input.to_date ?? null,
+          ) as Array<{
+          id: string;
+          bill_number: string;
+          bill_date: string;
+          total_piasters: number;
+          paid_amount_piasters: number;
+          status: string;
+        }>;
+
+        for (const bill of billRows) {
+          let futureAlloc = 0;
+          if (input.to_date) {
+            const futRow = ctx.db
+              .prepare(
+                `SELECT COALESCE(SUM(sbpa.allocated_piasters), 0) AS amt
+                 FROM supplier_bill_payment_allocations sbpa
+                 JOIN payment_entries pe ON pe.id = sbpa.payment_entry_id
+                 WHERE sbpa.supplier_bill_id = ?
+                   AND pe.docstatus = 1
+                   AND pe.posting_date > ?`,
+              )
+              .get(bill.id, input.to_date) as { amt: number } | undefined;
+            futureAlloc = Number(futRow?.amt ?? 0);
+          }
+          const allocated = Math.max(0, Number(bill.paid_amount_piasters) - futureAlloc);
+          const remaining = Math.max(0, Number(bill.total_piasters) - allocated);
+          openDocumentsSum += remaining;
+          if (remaining > 0 || bill.status !== 'paid') {
+            openInvoices.push({
+              document_type: 'supplier_bill',
+              document_id: bill.id,
+              document_number: bill.bill_number,
+              document_date: bill.bill_date,
+              total_piasters: Number(bill.total_piasters),
+              allocated_piasters: allocated,
+              remaining_piasters: remaining,
+              status: bill.status,
+            });
+          }
         }
       }
     } else {

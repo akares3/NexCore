@@ -24,12 +24,14 @@ interface ReadyPayload {
 
 export async function startIsolatedNexCoreServer(
   mode: 'demo' | 'fresh',
+  extraEnv?: Record<string, string>,
 ): Promise<LiveServerHandle> {
   const runnerScript = path.resolve(process.cwd(), 'scripts', 'e2e-server-runner.mjs');
   const child: ChildProcess = spawn(process.execPath, [runnerScript], {
     cwd: process.cwd(),
     env: {
       ...process.env,
+      ...extraEnv,
       E2E_SEED_MODE: mode,
       NODE_ENV: 'test',
     },

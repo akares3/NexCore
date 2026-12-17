@@ -360,6 +360,7 @@ export function getEnabledNavRoutes(
     'purchases',
     'customers',
     'accounting',
+    'custody',
     'reports',
     'pilot',
     'plugins',

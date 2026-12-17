@@ -14,7 +14,7 @@ import {
   defineAction,
   type ActionTransactionContext,
 } from '@nexcore/core';
-import { isV26SchemaApplied } from '@nexcore/database';
+import { isV26SchemaApplied, isV27SchemaApplied } from '@nexcore/database';
 import { computeStockVsGlParity } from '@nexcore/inventory';
 import {
   assertPluginsEnabledForReport,
@@ -971,6 +971,54 @@ export const reportsAgingAction = defineAction<AgingReportInput, AgingReportOutp
         addToAgingBucket(acc, diffDaysIso(inv.invoice_date, input.as_of_date), amt);
       }
 
+      if (isV27SchemaApplied(ctx.db)) {
+        const supBills = ctx.db
+          .prepare(
+            `SELECT sb.id,
+                    sb.supplier_id,
+                    s.name AS supplier_name,
+                    sb.bill_date,
+                    MAX(0, sb.total_piasters - sb.paid_amount_piasters) +
+                      COALESCE((
+                        SELECT SUM(sbpa.allocated_piasters)
+                        FROM supplier_bill_payment_allocations sbpa
+                        JOIN payment_entries pe ON pe.id = sbpa.payment_entry_id
+                        WHERE sbpa.supplier_bill_id = sb.id
+                          AND pe.docstatus = 1
+                          AND pe.posting_date > ?
+                      ), 0) AS outstanding_piasters
+             FROM supplier_bills sb
+             JOIN suppliers s ON s.id = sb.supplier_id
+             WHERE sb.docstatus = 1
+               AND sb.status <> 'cancelled'
+               AND sb.bill_date <= ?
+               AND (? = 'all' OR sb.branch_id = ?)
+               AND (? IS NULL OR sb.supplier_id = ?)`,
+          )
+          .all(
+            input.as_of_date,
+            input.as_of_date,
+            branchFilter,
+            branchFilter,
+            input.party_id ?? null,
+            input.party_id ?? null,
+          ) as Array<{
+          id: string;
+          supplier_id: string;
+          supplier_name: string;
+          bill_date: string;
+          outstanding_piasters: number;
+        }>;
+
+        for (const bill of supBills) {
+          const amt = Number(bill.outstanding_piasters);
+          if (input.only_outstanding && amt <= 0) continue;
+          const acc = ensureAcc('supplier', bill.supplier_id, bill.supplier_name, 'AP');
+          acc.total_piasters += amt;
+          addToAgingBucket(acc, diffDaysIso(bill.bill_date, input.as_of_date), amt);
+        }
+      }
+
       if (v26) {
         const supAdvances = ctx.db
           .prepare(
@@ -1371,7 +1419,41 @@ export const reportsAgingAction = defineAction<AgingReportInput, AgingReportOutp
         customerScopePartyId,
       ) as { gl_ar: number } | undefined;
 
-    const apSubledgerPiasters = Number(apInvRow?.open_ap ?? 0) - Number(apAdvRow?.adv_ap ?? 0);
+    const apBillsRow = isV27SchemaApplied(ctx.db)
+      ? (ctx.db
+          .prepare(
+            `SELECT COALESCE(SUM(
+               MAX(0, sb.total_piasters - sb.paid_amount_piasters) +
+               COALESCE((
+                 SELECT SUM(sbpa.allocated_piasters)
+                 FROM supplier_bill_payment_allocations sbpa
+                 JOIN payment_entries pe ON pe.id = sbpa.payment_entry_id
+                 WHERE sbpa.supplier_bill_id = sb.id
+                   AND pe.docstatus = 1
+                   AND pe.posting_date > ?
+               ), 0)
+             ), 0) AS open_bills_ap
+             FROM supplier_bills sb
+             WHERE sb.docstatus = 1
+               AND sb.status <> 'cancelled'
+               AND sb.bill_date <= ?
+               AND (? = 'all' OR sb.branch_id = ?)
+               AND (? IS NULL OR sb.supplier_id = ?)`,
+          )
+          .get(
+            input.as_of_date,
+            input.as_of_date,
+            branchFilter,
+            branchFilter,
+            supplierScopePartyId,
+            supplierScopePartyId,
+          ) as { open_bills_ap: number } | undefined)
+      : undefined;
+
+    const apSubledgerPiasters =
+      Number(apInvRow?.open_ap ?? 0) +
+      Number(apBillsRow?.open_bills_ap ?? 0) -
+      Number(apAdvRow?.adv_ap ?? 0);
     const apGlPiasters = Number(apGlRow?.gl_ap ?? 0);
     const apVariancePiasters = apSubledgerPiasters - apGlPiasters;
 

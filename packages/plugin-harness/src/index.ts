@@ -11,6 +11,7 @@ export * from './plugin-manager.js';
 export * from './chat-session-store.js';
 export * from './quick-prompts.js';
 export * from './plugins/nexcrm-plugin.js';
+export * from './plugins/nexcustody-plugin.js';
 export * from './plugins/nexpulse-plugin.js';
 export * from './plugins/nexpilot-chat-actions.js';
 export * from './nexpilot-policy.js';

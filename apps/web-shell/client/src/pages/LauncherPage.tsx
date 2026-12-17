@@ -17,6 +17,7 @@ import {
   Store,
   Truck,
   Users,
+  Wallet,
 } from 'lucide-react';
 import type { ParsedAppRoute } from '@nexcore/ui';
 import { Badge, Button, PageHeader } from '../components/UiPrimitives';
@@ -59,6 +60,8 @@ function renderTileIcon(iconName: string): JSX.Element {
     case 'ledger':
     case 'bar-chart':
       return <BarChart3 className={cls} strokeWidth={1.5} />;
+    case 'wallet':
+      return <Wallet className={cls} strokeWidth={1.5} />;
     case 'activity':
       return <Activity className={cls} strokeWidth={1.5} />;
     case 'bot':

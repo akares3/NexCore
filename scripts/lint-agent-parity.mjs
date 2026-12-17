@@ -94,6 +94,15 @@ function checkServerActionParity(errors) {
     { route: 'GET /api/delivery/custody', action: 'pos.delivery.custodyList' },
     { route: 'GET /api/shifts/:id/z-report', action: 'pos.shift.zReportSummary' },
     { route: 'GET /api/documents/:docType/:docId/context', action: 'core.document.context' },
+    { route: 'GET /api/custody/summary', action: 'custody.summary.read' },
+    { route: 'GET /api/custody/wallets', action: 'custody.wallet.list' },
+    { route: 'GET /api/custody/revenue-sources', action: 'custody.revenueSource.list' },
+    { route: 'GET /api/custody/transactions', action: 'custody.transaction.list' },
+    { route: 'GET /api/custody/reports/settlement', action: 'custody.report.settlement' },
+    { route: 'GET /api/accounting/backoffice-expenses', action: 'accounting.backofficeExpense.list' },
+    { route: 'GET /api/accounting/supplier-bills', action: 'accounting.supplierBill.list' },
+    { route: 'GET /api/accounting/fixed-assets', action: 'accounting.fixedAsset.list' },
+    { route: 'GET /api/accounting/branch-cutoff', action: 'accounting.branchCutoff.get' },
   ];
 
   for (const req of requiredActionCalls) {

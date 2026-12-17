@@ -13,6 +13,7 @@ import {
 import { nexbooksServerPlugin } from './nexbooks.js';
 import { nexcashServerPlugin } from './nexcash.js';
 import { nexcrmServerPlugin } from './nexcrm.js';
+import { nexcustodyServerPlugin } from './nexcustody.js';
 import { nexkitchenServerPlugin } from './nexkitchen.js';
 import { nexpilotServerPlugin } from './nexpilot.js';
 import { nexpulseServerPlugin } from './nexpulse.js';
@@ -24,6 +25,7 @@ export {
   nexbooksServerPlugin,
   nexcashServerPlugin,
   nexcrmServerPlugin,
+  nexcustodyServerPlugin,
   nexkitchenServerPlugin,
   nexpilotServerPlugin,
   nexpulseServerPlugin,
@@ -33,6 +35,7 @@ export {
 
 export const OFFICIAL_SERVER_PLUGINS: readonly RuntimePluginDefinition[] = [
   nexbooksServerPlugin,
+  nexcustodyServerPlugin,
   nexreportsServerPlugin,
   nexstockServerPlugin,
   nexcashServerPlugin,

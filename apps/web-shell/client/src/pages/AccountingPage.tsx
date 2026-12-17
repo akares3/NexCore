@@ -39,9 +39,17 @@ import {
 import {
   apiGet,
   callKernelAction,
+  cancelBackofficeExpenseApi,
+  cancelSupplierBillApi,
+  createBackofficeExpenseApi,
+  createSupplierBillApi,
+  fetchBackofficeExpensesApi,
   fetchDocumentContext,
+  fetchFixedAssetsApi,
+  fetchSupplierBillsApi,
   mapDocumentTimelineToEntries,
   previewLedgerActionApi,
+  registerFixedAssetApi,
   type LedgerPreviewResultDto,
 } from '../lib/api';
 import { isBootstrapPluginEnabled } from '../lib/uxHelpers';
@@ -60,21 +68,33 @@ import type {
   AccountTreeNode,
   AccountingOverviewData,
   AuthUser,
+  BackofficeExpenseRecord,
   BootstrapData,
   CostCenterRecord,
   DocumentContextResponse,
   FiscalYearRecord,
+  FixedAssetRecord,
   NavRoute,
   PartyOpenDocumentDto,
   PaymentEntryRecordDto,
   PeriodClosingVoucherDto,
+  SupplierBillRecord,
 } from '../lib/types';
 
-type AccountingTabId = 'pnl' | 'expenses' | 'trial' | 'journals' | 'operations';
+type AccountingTabId =
+  | 'pnl'
+  | 'expenses'
+  | 'bills'
+  | 'assets'
+  | 'trial'
+  | 'journals'
+  | 'operations';
 
 function normalizeAccountingTab(raw?: string): AccountingTabId {
   if (
     raw === 'expenses' ||
+    raw === 'bills' ||
+    raw === 'assets' ||
     raw === 'trial' ||
     raw === 'journals' ||
     raw === 'pnl' ||
@@ -148,10 +168,46 @@ export function AccountingPage(props: {
   // Phase 10: Safe / Wallet Transfer (`accounting.safe.transfer`)
   const [transferFromRole, setTransferFromRole] = useState<string>('cash_drawer');
   const [transferToRole, setTransferToRole] = useState<string>('main_safe');
+  const [transferFromAccountId, setTransferFromAccountId] = useState<string>('');
+  const [transferToAccountId, setTransferToAccountId] = useState<string>('');
   const [transferAmountEgp, setTransferAmountEgp] = useState<string>('');
   const [transferDate, setTransferDate] = useState<string>(todayStr);
   const [transferDesc, setTransferDesc] = useState<string>('');
   const [transferBusy, setTransferBusy] = useState<boolean>(false);
+
+  // Phase 14: Shift-Free Back-Office Expenses, Non-Stock Supplier Bills & Fixed Assets
+  const [backofficeExpenses, setBackofficeExpenses] = useState<BackofficeExpenseRecord[]>([]);
+  const [boExpAccountId, setBoExpAccountId] = useState<string>('acc_6010');
+  const [boPaidFromAccountId, setBoPaidFromAccountId] = useState<string>('');
+  const [boPayMethod, setBoPayMethod] = useState<string>('cash');
+  const [boRefNo, setBoRefNo] = useState<string>('');
+
+  const [supplierBills, setSupplierBills] = useState<SupplierBillRecord[]>([]);
+  const [billModalOpen, setBillModalOpen] = useState<boolean>(false);
+  const [billSupplierId, setBillSupplierId] = useState<string>(
+    props.bootstrap.suppliers[0]?.id ?? '',
+  );
+  const [billInvNo, setBillInvNo] = useState<string>('');
+  const [billDate, setBillDate] = useState<string>(todayStr);
+  const [billLineKind, setBillLineKind] = useState<'service_expense' | 'fixed_asset'>('service_expense');
+  const [billTargetAccountId, setBillTargetAccountId] = useState<string>('acc_6010');
+  const [billLineDesc, setBillLineDesc] = useState<string>('');
+  const [billQty, setBillQty] = useState<string>('1');
+  const [billUnitPriceEgp, setBillUnitPriceEgp] = useState<string>('');
+  const [billVatEgp, setBillVatEgp] = useState<string>('0');
+  const [billAssetName, setBillAssetName] = useState<string>('');
+  const [billNotes, setBillNotes] = useState<string>('');
+  const [billBusy, setBillBusy] = useState<boolean>(false);
+
+  const [fixedAssets, setFixedAssets] = useState<FixedAssetRecord[]>([]);
+  const [assetModalOpen, setAssetModalOpen] = useState<boolean>(false);
+  const [assetName, setAssetName] = useState<string>('');
+  const [assetAccountId, setAssetAccountId] = useState<string>('acc_1510');
+  const [assetPaidFromAccountId, setAssetPaidFromAccountId] = useState<string>('');
+  const [assetCostEgp, setAssetCostEgp] = useState<string>('');
+  const [assetDate, setAssetDate] = useState<string>(todayStr);
+  const [assetNotes, setAssetNotes] = useState<string>('');
+  const [assetBusy, setAssetBusy] = useState<boolean>(false);
 
   // Phase 10: Opening Balances (`accounting.openingBalance.set` — Owner + Owner PIN)
   const [openBalAccountId, setOpenBalAccountId] = useState<string>('acc_1020');
@@ -203,6 +259,7 @@ export function AccountingPage(props: {
   const [peAccountRole, setPeAccountRole] = useState<
     'main_safe' | 'cash_drawer' | 'instapay' | 'mobile_wallet' | 'bank_card_pos'
   >('main_safe');
+  const [pePaidAccountId, setPePaidAccountId] = useState<string>('');
   const [peAmountEgp, setPeAmountEgp] = useState<string>('');
   const [peDate, setPeDate] = useState<string>(todayStr);
   const [peNotes, setPeNotes] = useState<string>('');
@@ -292,9 +349,14 @@ export function AccountingPage(props: {
     try {
       const year = Number.parseInt(toDate.slice(0, 4), 10) || new Date().getFullYear();
       const month = Number.parseInt(toDate.slice(5, 7), 10) || new Date().getMonth() + 1;
-      const res = await apiGet<{ ok: boolean; error?: string } & AccountingOverviewData>(
-        `/api/accounting/overview?branch_id=${encodeURIComponent(activeBranchId)}&from_date=${encodeURIComponent(fromDate)}&to_date=${encodeURIComponent(toDate)}&year=${year}&month=${month}`,
-      );
+      const [res, boList, billList, faList] = await Promise.all([
+        apiGet<{ ok: boolean; error?: string } & AccountingOverviewData>(
+          `/api/accounting/overview?branch_id=${encodeURIComponent(activeBranchId)}&from_date=${encodeURIComponent(fromDate)}&to_date=${encodeURIComponent(toDate)}&year=${year}&month=${month}`,
+        ),
+        fetchBackofficeExpensesApi(activeBranchId).catch(() => []),
+        fetchSupplierBillsApi(activeBranchId).catch(() => []),
+        fetchFixedAssetsApi(activeBranchId).catch(() => []),
+      ]);
       setOverview({
         branch_id: res.branch_id,
         from_date: res.from_date,
@@ -308,7 +370,26 @@ export function AccountingPage(props: {
         periods: res.periods,
         journal_entries: res.journal_entries,
         payment_breakdown: res.payment_breakdown,
+        cash_and_custody_accounts: res.cash_and_custody_accounts,
+        operational_day_cutoff_time: res.operational_day_cutoff_time,
       });
+      setBackofficeExpenses(boList);
+      setSupplierBills(billList);
+      setFixedAssets(faList);
+      const selectableCash = res.cash_and_custody_accounts ?? [];
+      if (selectableCash.length > 0) {
+        setBoPaidFromAccountId((prev) => prev || selectableCash[0]!.id);
+        setPePaidAccountId((prev) => prev || selectableCash[0]!.id);
+        setTransferFromAccountId((prev) => prev || selectableCash[0]!.id);
+        setTransferToAccountId((prev) => prev || (selectableCash[1]?.id ?? selectableCash[0]!.id));
+        setAssetPaidFromAccountId((prev) => prev || selectableCash[0]!.id);
+      }
+      const firstExp = res.balances.accounts.find(
+        (a) => a.account_type === 'expense' || a.code.startsWith('6'),
+      );
+      if (firstExp) {
+        setBoExpAccountId((prev) => prev || firstExp.account_id);
+      }
     } catch (err: unknown) {
       props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
     } finally {
@@ -534,13 +615,51 @@ export function AccountingPage(props: {
     approval?: ManagerPinApproval,
     saveAsDraft = false,
   ): Promise<void> => {
-    const openShift = props.bootstrap.open_shift;
-    if (!openShift) {
-      props.notify('error', tx('يلزم فتح وردية بالفرع أولاً لتسجيل مصروف تشغيلي.', 'Open a branch shift first to record an expense.'));
-      return;
-    }
     const amtPiasters = parseEgpToPiasters(expAmountEgp);
     if (amtPiasters <= 0) return;
+
+    const openShift = props.bootstrap.open_shift;
+    // Shift-free Back-Office Expense when no POS shift is open OR when paying from a chosen COA safe/bank/custody account
+    if (!openShift || boPaidFromAccountId) {
+      setExpBusy(true);
+      try {
+        const chosenCat = props.bootstrap.expense_categories.find((c) => c.id === expCategoryId);
+        const resolvedExpAccountId = boExpAccountId || chosenCat?.account_id || 'acc_6010';
+        const resolvedPaidAccountId =
+          boPaidFromAccountId ||
+          overview?.cash_and_custody_accounts?.[0]?.id ||
+          'acc_1020';
+        await createBackofficeExpenseApi({
+          branch_id: activeBranchId,
+          expense_date: todayStr,
+          expense_account_id: resolvedExpAccountId,
+          paid_from_account_id: resolvedPaidAccountId,
+          cost_center_id: expCostCenterId || undefined,
+          amount_piasters: amtPiasters,
+          payment_method: boPayMethod,
+          ref_no: boRefNo.trim() || undefined,
+          category_label: chosenCat?.name,
+          notes: expNotes.trim() || undefined,
+          save_as_draft: saveAsDraft,
+        });
+        setExpDrawerOpen(false);
+        setExpAmountEgp('');
+        setExpNotes('');
+        setBoRefNo('');
+        props.notify(
+          'success',
+          saveAsDraft
+            ? tx('تم حفظ المصروف كمسودة.', 'Back-office expense saved as draft.')
+            : tx('تم تسجيل المصروف الإداري وترحيله.', 'Back-office expense posted.'),
+        );
+        await Promise.all([loadOverview(), props.onRefresh()]);
+      } catch (err: unknown) {
+        props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+      } finally {
+        setExpBusy(false);
+      }
+      return;
+    }
 
     const drawerCap = activeBranch?.drawer_expense_max_piasters ?? 50000;
     if (!saveAsDraft && expPaidFrom === 'cash_drawer' && amtPiasters > drawerCap && !approval) {
@@ -732,11 +851,19 @@ export function AccountingPage(props: {
     setPeBusy(true);
     try {
       const partyType = peType === 'pay' ? 'supplier' : 'customer';
-      const refType = partyType === 'supplier' ? 'purchase_invoice' : 'sales_order';
+      const defaultRefType = partyType === 'supplier' ? 'purchase_invoice' : 'sales_order';
       const references = peOpenDocs
+        .filter((doc) => doc.document_type !== 'supplier_bill')
         .map((doc) => ({
-          reference_type: refType,
+          reference_type: doc.document_type || defaultRefType,
           reference_id: doc.document_id,
+          allocated_piasters: parseEgpToPiasters(peAllocMap[doc.document_id] ?? ''),
+        }))
+        .filter((r) => r.allocated_piasters > 0);
+      const billAllocations = peOpenDocs
+        .filter((doc) => doc.document_type === 'supplier_bill')
+        .map((doc) => ({
+          supplier_bill_id: doc.document_id,
           allocated_piasters: parseEgpToPiasters(peAllocMap[doc.document_id] ?? ''),
         }))
         .filter((r) => r.allocated_piasters > 0);
@@ -749,12 +876,14 @@ export function AccountingPage(props: {
           party_type: partyType,
           party_id: pePartyId,
           payment_account_role: peAccountRole,
+          ...(pePaidAccountId ? { paid_account_id: pePaidAccountId } : {}),
           paid_amount_piasters: paidPiasters,
           posting_date: peDate || todayStr,
           cost_center_id: peCostCenterId || undefined,
           notes: peNotes.trim() || undefined,
           save_as_draft: saveAsDraft,
           references,
+          ...(billAllocations.length > 0 ? { bill_allocations: billAllocations } : {}),
         },
         actorId: props.user.id,
         deviceId: activeDeviceId,
@@ -1012,10 +1141,90 @@ export function AccountingPage(props: {
     branch_id: activeBranchId,
     from_account_role: transferFromRole,
     to_account_role: transferToRole,
+    ...(transferFromAccountId ? { from_account_id: transferFromAccountId } : {}),
+    ...(transferToAccountId ? { to_account_id: transferToAccountId } : {}),
     amount_piasters: parseEgpToPiasters(transferAmountEgp),
     entry_date: transferDate || todayStr,
     description: transferDesc.trim() || undefined,
   });
+
+  const handleCreateSupplierBill = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    const unitP = parseEgpToPiasters(billUnitPriceEgp);
+    const vatP = parseEgpToPiasters(billVatEgp || '0');
+    const qty = Number(billQty) || 1;
+    if (!billSupplierId || !billTargetAccountId || !billLineDesc.trim() || unitP <= 0) {
+      props.notify('error', tx('استكمل بيانات الفاتورة والمورد والمبلغ', 'Complete supplier bill details'));
+      return;
+    }
+    setBillBusy(true);
+    try {
+      await createSupplierBillApi({
+        branch_id: activeBranchId,
+        supplier_id: billSupplierId,
+        supplier_invoice_no: billInvNo.trim() || undefined,
+        bill_date: billDate,
+        notes: billNotes.trim() || undefined,
+        save_as_draft: false,
+        lines: [
+          {
+            line_kind: billLineKind,
+            target_account_id: billTargetAccountId,
+            description: billLineDesc.trim(),
+            quantity: qty,
+            unit_price_piasters: unitP,
+            line_vat_piasters: vatP,
+            asset_name: billLineKind === 'fixed_asset' ? billAssetName.trim() || billLineDesc.trim() : undefined,
+          },
+        ],
+      });
+      setBillModalOpen(false);
+      setBillInvNo('');
+      setBillLineDesc('');
+      setBillUnitPriceEgp('');
+      setBillVatEgp('0');
+      setBillAssetName('');
+      setBillNotes('');
+      props.notify('success', tx('تم تسجيل وترحيل فاتورة المورد', 'Supplier bill posted'));
+      await Promise.all([loadOverview(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setBillBusy(false);
+    }
+  };
+
+  const handleRegisterAsset = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    const costP = parseEgpToPiasters(assetCostEgp);
+    if (!assetName.trim() || !assetAccountId || costP <= 0) {
+      props.notify('error', tx('أدخل اسم الأصل وتكلفته', 'Enter fixed asset name and cost'));
+      return;
+    }
+    setAssetBusy(true);
+    try {
+      await registerFixedAssetApi({
+        branch_id: activeBranchId,
+        name: assetName.trim(),
+        asset_account_id: assetAccountId,
+        acquisition_date: assetDate,
+        acquisition_cost_piasters: costP,
+        source_type: 'manual',
+        paid_from_account_id: assetPaidFromAccountId || undefined,
+        notes: assetNotes.trim() || undefined,
+      });
+      setAssetModalOpen(false);
+      setAssetName('');
+      setAssetCostEgp('');
+      setAssetNotes('');
+      props.notify('success', tx('تم تسجيل الأصل الثابت بالميزانية', 'Fixed asset registered'));
+      await Promise.all([loadOverview(), props.onRefresh()]);
+    } catch (err: unknown) {
+      props.notify('error', translateErrorAr(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setAssetBusy(false);
+    }
+  };
 
   const handlePostSafeTransfer = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
@@ -1483,8 +1692,22 @@ export function AccountingPage(props: {
             {
               id: 'expenses',
               label: tx(
-                `المصروفات اليومية (${overview?.expenses.length ?? 0})`,
-                `Expenses (${overview?.expenses.length ?? 0})`,
+                `المصروفات (${(overview?.expenses.length ?? 0) + backofficeExpenses.length})`,
+                `Expenses (${(overview?.expenses.length ?? 0) + backofficeExpenses.length})`,
+              ),
+            },
+            {
+              id: 'bills',
+              label: tx(
+                `${t('accountingTabBills')} (${supplierBills.length})`,
+                `${t('accountingTabBills')} (${supplierBills.length})`,
+              ),
+            },
+            {
+              id: 'assets',
+              label: tx(
+                `${t('accountingTabAssets')} (${fixedAssets.length})`,
+                `${t('accountingTabAssets')} (${fixedAssets.length})`,
               ),
             },
             {
@@ -1691,8 +1914,141 @@ export function AccountingPage(props: {
             rows={overview?.expenses ?? []}
             getRowKey={(e) => e.id}
             caption="سجل المصروفات اليومية"
-            emptyTitle="لا توجد مصروفات مسجلة في هذا الفرع حتى الآن"
-            emptyDescription="سجّل مصروفاً تشغيلياً ليتم ترحيله تلقائياً لدفتر الأستاذ."
+            emptyTitle="لا توجد مصروفات نقطية مسجلة في هذا الفرع حتى الآن"
+            emptyDescription="سجّل مصروفاً إدارياً أو تشغيلياً ليتم ترحيله تلقائياً لدفتر الأستاذ."
+          />
+
+          <div className="pt-2">
+            <h4 className="mb-2 text-xs font-bold text-[var(--ink-primary)]">
+              {tx('المصروفات الإدارية والعهد (بدون وردية كاشير)', 'Back-Office Expenses (Shift-Free)')} ({backofficeExpenses.length})
+            </h4>
+            <DataTable
+              columns={[
+                { key: 'num', header: tx('القسيمة', 'Voucher'), render: (r) => <span className="font-mono text-xs">{r.voucher_number}</span> },
+                { key: 'date', header: tx('التاريخ', 'Date'), render: (r) => <span>{r.expense_date}</span> },
+                { key: 'acc', header: tx('حساب المصروف', 'Expense Account'), render: (r) => <span>{r.expense_account_code} — {r.expense_account_name}</span> },
+                { key: 'paid', header: tx('من حساب', 'Paid From'), render: (r) => <span>{r.paid_from_account_code} — {r.paid_from_account_name}</span> },
+                { key: 'amt', header: tx('المبلغ', 'Amount'), align: 'end', numeric: true, render: (r) => <strong>{formatEgp(r.amount_piasters)}</strong> },
+                {
+                  key: 'st',
+                  header: tx('الحالة', 'Status'),
+                  align: 'end',
+                  render: (r) =>
+                    r.docstatus === 1 ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          void cancelBackofficeExpenseApi(r.backoffice_expense_id, 'إلغاء من الشاشة').then(() => loadOverview());
+                        }}
+                      >
+                        {tx('عكس', 'Reverse')}
+                      </Button>
+                    ) : (
+                      <Badge tone={r.docstatus === 2 ? 'danger' : 'warning'}>
+                        {r.docstatus === 2 ? tx('ملغى', 'Cancelled') : tx('مسودة', 'Draft')}
+                      </Badge>
+                    ),
+                },
+              ]}
+              rows={backofficeExpenses}
+              getRowKey={(r) => r.backoffice_expense_id}
+              emptyTitle={tx('لا توجد مصروفات إدارية مسجلة بعد', 'No back-office expenses yet')}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {tab === 'bills' ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+              {tx('فواتير الموردين (الخدمات والمقاولات والأصول)', 'Non-Stock Supplier Bills')}
+            </h3>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                if (!billSupplierId && props.bootstrap.suppliers[0]) {
+                  setBillSupplierId(props.bootstrap.suppliers[0].id);
+                }
+                setBillModalOpen(true);
+              }}
+              icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              {tx('فاتورة مورد', 'New Supplier Bill')}
+            </Button>
+          </div>
+          <DataTable
+            columns={[
+              { key: 'num', header: tx('رقم الفاتورة', 'Bill #'), render: (b) => <span className="font-mono text-xs">{b.bill_number}</span> },
+              { key: 'sup', header: tx('المورد', 'Supplier'), render: (b) => <span className="font-semibold">{b.supplier_name}</span> },
+              { key: 'dt', header: tx('التاريخ', 'Date'), render: (b) => <span>{b.bill_date}</span> },
+              { key: 'tot', header: tx('الإجمالي', 'Total'), align: 'end', numeric: true, render: (b) => <strong>{formatEgp(b.total_piasters)}</strong> },
+              { key: 'rem', header: tx('المتبقي', 'Remaining'), align: 'end', numeric: true, render: (b) => <span>{formatEgp(b.remaining_piasters)}</span> },
+              {
+                key: 'st',
+                header: tx('الحالة', 'Status'),
+                render: (b) => (
+                  <Badge tone={b.status === 'paid' ? 'success' : b.status === 'cancelled' ? 'danger' : 'warning'}>
+                    {b.status}
+                  </Badge>
+                ),
+              },
+              {
+                key: 'act',
+                header: tx('إجراء', 'Action'),
+                align: 'end',
+                render: (b) =>
+                  b.docstatus === 1 && b.paid_amount_piasters === 0 ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void cancelSupplierBillApi(b.supplier_bill_id, 'إلغاء فاتورة مورد').then(() => loadOverview())}
+                    >
+                      {tx('عكس', 'Reverse')}
+                    </Button>
+                  ) : null,
+              },
+            ]}
+            rows={supplierBills}
+            getRowKey={(b) => b.supplier_bill_id}
+            emptyTitle={tx('لا توجد فواتير خدمات أو أصول مسجلة', 'No supplier bills yet')}
+          />
+        </div>
+      ) : null}
+
+      {tab === 'assets' ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+              {tx('سجل الأصول الثابتة (الميزانية العمومية)', 'Fixed Assets Register')}
+            </h3>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => setAssetModalOpen(true)}
+              icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              {tx('تسجيل أصل', 'Add Asset')}
+            </Button>
+          </div>
+          <DataTable
+            columns={[
+              { key: 'code', header: tx('الكود', 'Code'), render: (a) => <span className="font-mono text-xs">{a.asset_code}</span> },
+              { key: 'name', header: tx('اسم الأصل', 'Asset'), render: (a) => <span className="font-semibold">{a.name}</span> },
+              { key: 'acc', header: tx('الحساب', 'Account'), render: (a) => <span>{a.asset_account_code} — {a.asset_account_name}</span> },
+              { key: 'dt', header: tx('تاريخ الاستحواذ', 'Date'), render: (a) => <span>{a.acquisition_date}</span> },
+              { key: 'cost', header: tx('التكلفة', 'Cost'), align: 'end', numeric: true, render: (a) => <strong>{formatEgp(a.acquisition_cost_piasters)}</strong> },
+              { key: 'st', header: tx('الحالة', 'Status'), render: (a) => <Badge tone={a.status === 'active' ? 'success' : 'neutral'}>{a.status}</Badge> },
+            ]}
+            rows={fixedAssets}
+            getRowKey={(a) => a.fixed_asset_id}
+            emptyTitle={tx('لا توجد أصول ثابتة مسجلة بعد', 'No fixed assets yet')}
           />
         </div>
       ) : null}
@@ -2234,15 +2590,33 @@ export function AccountingPage(props: {
                       {tx('من حساب', 'From Account')}
                     </label>
                     <select
-                      value={transferFromRole}
-                      onChange={(e) => setTransferFromRole(e.target.value)}
+                      value={transferFromAccountId || transferFromRole}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (overview?.cash_and_custody_accounts?.some((a) => a.id === val)) {
+                          setTransferFromAccountId(val);
+                        } else {
+                          setTransferFromAccountId('');
+                          setTransferFromRole(val);
+                        }
+                      }}
                       className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-semibold"
                     >
-                      <option value="cash_drawer">{tx('درج الكاشير', 'Cash Drawer')}</option>
-                      <option value="main_safe">{tx('الخزنة الرئيسية', 'Main Safe')}</option>
-                      <option value="bank_card_pos">{tx('الفيزا / البنك', 'Bank / Card')}</option>
-                      <option value="mobile_wallet">{tx('محفظة إلكترونية', 'Mobile Wallet')}</option>
-                      <option value="instapay">{tx('إنستاباي', 'InstaPay')}</option>
+                      {(overview?.cash_and_custody_accounts?.length ?? 0) > 0
+                        ? overview?.cash_and_custody_accounts?.map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.code} — {acc.name}
+                            </option>
+                          ))
+                        : (
+                          <>
+                            <option value="cash_drawer">{tx('درج الكاشير', 'Cash Drawer')}</option>
+                            <option value="main_safe">{tx('الخزنة الرئيسية', 'Main Safe')}</option>
+                            <option value="bank_card_pos">{tx('الفيزا / البنك', 'Bank / Card')}</option>
+                            <option value="mobile_wallet">{tx('محفظة إلكترونية', 'Mobile Wallet')}</option>
+                            <option value="instapay">{tx('إنستاباي', 'InstaPay')}</option>
+                          </>
+                        )}
                     </select>
                   </div>
                   <div>
@@ -2250,15 +2624,33 @@ export function AccountingPage(props: {
                       {tx('إلى حساب', 'To Account')}
                     </label>
                     <select
-                      value={transferToRole}
-                      onChange={(e) => setTransferToRole(e.target.value)}
+                      value={transferToAccountId || transferToRole}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (overview?.cash_and_custody_accounts?.some((a) => a.id === val)) {
+                          setTransferToAccountId(val);
+                        } else {
+                          setTransferToAccountId('');
+                          setTransferToRole(val);
+                        }
+                      }}
                       className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 font-semibold"
                     >
-                      <option value="main_safe">{tx('الخزنة الرئيسية', 'Main Safe')}</option>
-                      <option value="cash_drawer">{tx('درج الكاشير', 'Cash Drawer')}</option>
-                      <option value="bank_card_pos">{tx('الفيزا / البنك', 'Bank / Card')}</option>
-                      <option value="mobile_wallet">{tx('محفظة إلكترونية', 'Mobile Wallet')}</option>
-                      <option value="instapay">{tx('إنستاباي', 'InstaPay')}</option>
+                      {(overview?.cash_and_custody_accounts?.length ?? 0) > 0
+                        ? overview?.cash_and_custody_accounts?.map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.code} — {acc.name}
+                            </option>
+                          ))
+                        : (
+                          <>
+                            <option value="main_safe">{tx('الخزنة الرئيسية', 'Main Safe')}</option>
+                            <option value="cash_drawer">{tx('درج الكاشير', 'Cash Drawer')}</option>
+                            <option value="bank_card_pos">{tx('الفيزا / البنك', 'Bank / Card')}</option>
+                            <option value="mobile_wallet">{tx('محفظة إلكترونية', 'Mobile Wallet')}</option>
+                            <option value="instapay">{tx('إنستاباي', 'InstaPay')}</option>
+                          </>
+                        )}
                     </select>
                   </div>
                 </div>
@@ -2910,11 +3302,24 @@ export function AccountingPage(props: {
           }}
           className="space-y-4 text-xs"
         >
-          {!props.bootstrap.open_shift ? (
-            <div className="rounded-[var(--radius-card)] border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 font-semibold text-[var(--tone-warning-ink)]">
-              تنبيه: لا توجد وردية مفتوحة بالفرع. افتح وردية من شاشة الورديات أو الكاشير أولاً.
-            </div>
-          ) : null}
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('حساب المصروف المحاسبي (للمصروف الإداري)', 'Expense Account (Shift-Free)')}
+            </label>
+            <select
+              value={boExpAccountId}
+              onChange={(e) => setBoExpAccountId(e.target.value)}
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
+            >
+              {(overview?.balances.accounts ?? [])
+                .filter((a) => a.account_type === 'expense' || a.code.startsWith('6') || a.code.startsWith('5'))
+                .map((acc) => (
+                  <option key={acc.account_id} value={acc.account_id}>
+                    {acc.code} — {acc.name}
+                  </option>
+                ))}
+            </select>
+          </div>
 
           <div>
             <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
@@ -2951,30 +3356,71 @@ export function AccountingPage(props: {
 
           <div>
             <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
-              الصرف من حساب (حد الدرج: {formatEgp(activeBranch?.drawer_expense_max_piasters ?? 50000)})
+              {tx('الدفع من خزينة / بنك / عهدة (بدون اشتراط وردية)', 'Paid From Cash / Bank / Custody Account')}
             </label>
             <select
-              value={expPaidFrom}
-              onChange={(e) =>
-                setExpPaidFrom(
-                  e.target.value as
-                    | 'cash_drawer'
-                    | 'main_safe'
-                    | 'instapay'
-                    | 'mobile_wallet'
-                    | 'bank_card_pos',
-                )
-              }
+              value={boPaidFromAccountId || expPaidFrom}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (overview?.cash_and_custody_accounts?.some((a) => a.id === val)) {
+                  setBoPaidFromAccountId(val);
+                } else {
+                  setBoPaidFromAccountId('');
+                  setExpPaidFrom(
+                    val as
+                      | 'cash_drawer'
+                      | 'main_safe'
+                      | 'instapay'
+                      | 'mobile_wallet'
+                      | 'bank_card_pos',
+                  );
+                }
+              }}
               className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
             >
-              {(
-                ['cash_drawer', 'main_safe', 'instapay', 'mobile_wallet', 'bank_card_pos'] as const
-              ).map((r) => (
-                <option key={r} value={r}>
-                  {ACCOUNT_ROLE_AR[r]}
+              {(overview?.cash_and_custody_accounts ?? []).map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.code} — {acc.name}
                 </option>
               ))}
+              {props.bootstrap.open_shift
+                ? (
+                    ['cash_drawer', 'main_safe', 'instapay', 'mobile_wallet', 'bank_card_pos'] as const
+                  ).map((r) => (
+                    <option key={r} value={r}>
+                      {ACCOUNT_ROLE_AR[r]} ({tx('وردية POS', 'POS Shift')})
+                    </option>
+                  ))
+                : null}
             </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('وسيلة الدفع', 'Method')}
+              </label>
+              <select
+                value={boPayMethod}
+                onChange={(e) => setBoPayMethod(e.target.value)}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
+              >
+                <option value="cash">{tx('نقدي', 'Cash')}</option>
+                <option value="bank_transfer">{tx('تحويل بنكي', 'Bank')}</option>
+                <option value="instapay">{tx('إنستاباي', 'InstaPay')}</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                {tx('مرجع / إيصال', 'Ref #')}
+              </label>
+              <input
+                type="text"
+                value={boRefNo}
+                onChange={(e) => setBoRefNo(e.target.value)}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-[var(--ink-primary)]"
+              />
+            </div>
           </div>
 
           {leafCostCenters.length > 0 ? (
@@ -3018,17 +3464,33 @@ export function AccountingPage(props: {
               type="button"
               variant="secondary"
               size="sm"
-              disabled={previewBusy || !props.bootstrap.open_shift || parseEgpToPiasters(expAmountEgp) <= 0}
+              disabled={previewBusy || parseEgpToPiasters(expAmountEgp) <= 0}
               onClick={() =>
-                void runLedgerPreview('accounting.expense.record', {
-                  branch_id: activeBranchId,
-                  shift_id: props.bootstrap.open_shift?.id,
-                  category_id: expCategoryId || props.bootstrap.expense_categories[0]?.id,
-                  amount_piasters: parseEgpToPiasters(expAmountEgp),
-                  paid_from_account_role: expPaidFrom,
-                  notes: expNotes.trim() || undefined,
-                  entry_date: todayStr,
-                })
+                void runLedgerPreview(
+                  !props.bootstrap.open_shift || boPaidFromAccountId
+                    ? 'accounting.backofficeExpense.create'
+                    : 'accounting.expense.record',
+                  !props.bootstrap.open_shift || boPaidFromAccountId
+                    ? {
+                        branch_id: activeBranchId,
+                        expense_date: todayStr,
+                        expense_account_id: boExpAccountId || 'acc_6010',
+                        paid_from_account_id: boPaidFromAccountId || 'acc_1020',
+                        amount_piasters: parseEgpToPiasters(expAmountEgp),
+                        payment_method: boPayMethod,
+                        notes: expNotes.trim() || undefined,
+                        save_as_draft: false,
+                      }
+                    : {
+                        branch_id: activeBranchId,
+                        shift_id: props.bootstrap.open_shift?.id,
+                        category_id: expCategoryId || props.bootstrap.expense_categories[0]?.id,
+                        amount_piasters: parseEgpToPiasters(expAmountEgp),
+                        paid_from_account_role: expPaidFrom,
+                        notes: expNotes.trim() || undefined,
+                        entry_date: todayStr,
+                      },
+                )
               }
               icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
             >
@@ -3038,7 +3500,7 @@ export function AccountingPage(props: {
               type="button"
               variant="secondary"
               size="sm"
-              disabled={expBusy || !props.bootstrap.open_shift || parseEgpToPiasters(expAmountEgp) <= 0}
+              disabled={expBusy || parseEgpToPiasters(expAmountEgp) <= 0}
               onClick={() => void submitExpense(undefined, true)}
             >
               {tx('حفظ كمسودة', 'Save Draft')}
@@ -3047,7 +3509,7 @@ export function AccountingPage(props: {
               type="submit"
               variant="primary"
               size="sm"
-              disabled={expBusy || !props.bootstrap.open_shift}
+              disabled={expBusy}
               loading={expBusy}
             >
               {expBusy ? tx('جاري الحفظ...', 'Saving...') : tx('تسجيل المصروف', 'Record Expense')}
@@ -3388,26 +3850,38 @@ export function AccountingPage(props: {
                 {tx('الحساب النقدي', 'Account')}
               </label>
               <select
-                value={peAccountRole}
-                onChange={(e) =>
-                  setPeAccountRole(
-                    e.target.value as
-                      | 'main_safe'
-                      | 'cash_drawer'
-                      | 'instapay'
-                      | 'mobile_wallet'
-                      | 'bank_card_pos',
-                  )
-                }
+                value={pePaidAccountId || peAccountRole}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (overview?.cash_and_custody_accounts?.some((a) => a.id === val)) {
+                    setPePaidAccountId(val);
+                  } else {
+                    setPePaidAccountId('');
+                    setPeAccountRole(
+                      val as
+                        | 'main_safe'
+                        | 'cash_drawer'
+                        | 'instapay'
+                        | 'mobile_wallet'
+                        | 'bank_card_pos',
+                    );
+                  }
+                }}
                 className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 font-semibold text-[var(--ink-primary)]"
               >
-                {(
-                  ['main_safe', 'cash_drawer', 'instapay', 'mobile_wallet', 'bank_card_pos'] as const
-                ).map((role) => (
-                  <option key={role} value={role}>
-                    {ACCOUNT_ROLE_AR[role]}
-                  </option>
-                ))}
+                {(overview?.cash_and_custody_accounts?.length ?? 0) > 0
+                  ? overview?.cash_and_custody_accounts?.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.code} — {acc.name}
+                      </option>
+                    ))
+                  : (
+                      ['main_safe', 'cash_drawer', 'instapay', 'mobile_wallet', 'bank_card_pos'] as const
+                    ).map((role) => (
+                      <option key={role} value={role}>
+                        {ACCOUNT_ROLE_AR[role]}
+                      </option>
+                    ))}
               </select>
             </div>
             <div>
@@ -3747,6 +4221,211 @@ export function AccountingPage(props: {
               loading={reopenBusy}
             >
               {tx('إعادة فتح', 'Reopen')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={billModalOpen}
+        title={tx('فاتورة مورد (خدمات / مقاولات / أصول ثابتة)', 'New Supplier Bill')}
+        onClose={() => setBillModalOpen(false)}
+      >
+        <form onSubmit={(e) => void handleCreateSupplierBill(e)} className="space-y-3 text-xs">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block font-semibold">{tx('المورد', 'Supplier')}</label>
+              <select
+                value={billSupplierId}
+                onChange={(e) => setBillSupplierId(e.target.value)}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+                required
+              >
+                {props.bootstrap.suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">{tx('تاريخ الفاتورة', 'Bill Date')}</label>
+              <input
+                type="date"
+                value={billDate}
+                onChange={(e) => setBillDate(e.target.value)}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+              />
+            </div>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block font-semibold">{tx('نوع البند', 'Line Kind')}</label>
+              <select
+                value={billLineKind}
+                onChange={(e) => {
+                  const next = e.target.value as 'service_expense' | 'fixed_asset';
+                  setBillLineKind(next);
+                  const first = (overview?.balances.accounts ?? []).find((a) =>
+                    next === 'fixed_asset' ? a.code.startsWith('15') : a.account_type === 'expense',
+                  );
+                  if (first) setBillTargetAccountId(first.account_id);
+                }}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+              >
+                <option value="service_expense">{tx('خدمة / مقاولة (مصروف)', 'Service / Expense')}</option>
+                <option value="fixed_asset">{tx('أصل ثابت (ميزانية)', 'Fixed Asset')}</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">{tx('الحساب المقابل', 'Target Account')}</label>
+              <select
+                value={billTargetAccountId}
+                onChange={(e) => setBillTargetAccountId(e.target.value)}
+                className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+              >
+                {(overview?.balances.accounts ?? [])
+                  .filter((a) =>
+                    billLineKind === 'fixed_asset'
+                      ? a.code.startsWith('15')
+                      : a.account_type === 'expense' || a.code.startsWith('6') || a.code.startsWith('5'),
+                  )
+                  .map((a) => (
+                    <option key={a.account_id} value={a.account_id}>
+                      {a.code} — {a.name}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          </div>
+          {billLineKind === 'fixed_asset' ? (
+            <input
+              value={billAssetName}
+              onChange={(e) => setBillAssetName(e.target.value)}
+              placeholder={tx('اسم الأصل الثابت', 'Fixed asset name')}
+              className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+            />
+          ) : null}
+          <input
+            value={billLineDesc}
+            onChange={(e) => setBillLineDesc(e.target.value)}
+            placeholder={tx('وصف الخدمة / البند', 'Line description')}
+            className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+            required
+          />
+          <div className="grid gap-2 sm:grid-cols-3">
+            <input
+              type="number"
+              min="1"
+              value={billQty}
+              onChange={(e) => setBillQty(e.target.value)}
+              placeholder={tx('الكمية', 'Qty')}
+              className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 tabular-nums"
+            />
+            <input
+              value={billUnitPriceEgp}
+              onChange={(e) => setBillUnitPriceEgp(e.target.value)}
+              placeholder={tx('سعر الوحدة (ج.م)', 'Unit Price (EGP)')}
+              className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 tabular-nums"
+              required
+            />
+            <input
+              value={billVatEgp}
+              onChange={(e) => setBillVatEgp(e.target.value)}
+              placeholder={tx('الضريبة (ج.م)', 'VAT (EGP)')}
+              className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 tabular-nums"
+            />
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <input
+              value={billInvNo}
+              onChange={(e) => setBillInvNo(e.target.value)}
+              placeholder={tx('رقم فاتورة المورد (اختياري)', 'Supplier Invoice #')}
+              className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+            />
+            <input
+              value={billNotes}
+              onChange={(e) => setBillNotes(e.target.value)}
+              placeholder={tx('ملاحظات', 'Notes')}
+              className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setBillModalOpen(false)}>
+              {tx('إلغاء', 'Cancel')}
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={billBusy} loading={billBusy}>
+              {tx('اعتماد الفاتورة', 'Post Bill')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={assetModalOpen}
+        title={tx('تسجيل أصل ثابت جديد', 'Register Fixed Asset')}
+        onClose={() => setAssetModalOpen(false)}
+      >
+        <form onSubmit={(e) => void handleRegisterAsset(e)} className="space-y-3 text-xs">
+          <input
+            value={assetName}
+            onChange={(e) => setAssetName(e.target.value)}
+            placeholder={tx('اسم الأصل الثابت', 'Fixed asset name')}
+            className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+            required
+          />
+          <select
+            value={assetAccountId}
+            onChange={(e) => setAssetAccountId(e.target.value)}
+            className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+          >
+            {(overview?.balances.accounts ?? [])
+              .filter((a) => a.code.startsWith('15'))
+              .map((a) => (
+                <option key={a.account_id} value={a.account_id}>
+                  {a.code} — {a.name}
+                </option>
+              ))}
+          </select>
+          <select
+            value={assetPaidFromAccountId}
+            onChange={(e) => setAssetPaidFromAccountId(e.target.value)}
+            className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+          >
+            <option value="">{tx('تسجيل بسند/قيد لاحق (اختياري)', 'Optional Cash/Safe Account')}</option>
+            {(overview?.cash_and_custody_accounts ?? []).map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.code} — {a.name}
+              </option>
+            ))}
+          </select>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <input
+              value={assetCostEgp}
+              onChange={(e) => setAssetCostEgp(e.target.value)}
+              placeholder={tx('التكلفة (ج.م)', 'Cost (EGP)')}
+              className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5 tabular-nums"
+              required
+            />
+            <input
+              type="date"
+              value={assetDate}
+              onChange={(e) => setAssetDate(e.target.value)}
+              className="min-h-[var(--control-height)] rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+            />
+          </div>
+          <input
+            value={assetNotes}
+            onChange={(e) => setAssetNotes(e.target.value)}
+            placeholder={tx('ملاحظات', 'Notes')}
+            className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-2.5 py-1.5"
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setAssetModalOpen(false)}>
+              {tx('إلغاء', 'Cancel')}
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={assetBusy} loading={assetBusy}>
+              {tx('حفظ الأصل', 'Save Asset')}
             </Button>
           </div>
         </form>

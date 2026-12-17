@@ -2,7 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { applySchemaAndSeeds, applyV26CoreMigrations, openDatabase, verifyBootGuard } from '@nexcore/database';
+import {
+  applySchemaAndSeeds,
+  applyV26CoreMigrations,
+  applyV27Phase14Migrations,
+  openDatabase,
+  verifyBootGuard,
+} from '@nexcore/database';
 import { executeRegisteredAction, listRegisteredActions } from './define-action.js';
 import { startMcpHttpBridge, startMcpServer, startMcpStdioServer } from './mcp-server.js';
 import './actions/system-ping.js';
@@ -85,6 +91,9 @@ function ensureInitializedDatabase() {
   }
   if (userVersion < 3) {
     applyV26CoreMigrations(db);
+  }
+  if (userVersion < 4) {
+    applyV27Phase14Migrations(db);
   } else {
     verifyBootGuard(db);
   }

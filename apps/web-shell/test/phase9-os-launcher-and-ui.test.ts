@@ -222,13 +222,13 @@ describe('Phase 9 / P9-T04: NexCore OS Launcher, Plugin Store & Schema-Driven UI
       catalog: [
         customPluginItem,
         {
-          id: 'nexcore.plugin.nexcustody',
-          brand_name: 'NexCustody',
-          title_ar: 'العهد والخزائن والخدمات',
-          description_ar: 'إدارة العهد الشخصية والخزائن',
+          id: 'nexcore.plugin.nexcontracting',
+          brand_name: 'NexContracting',
+          title_ar: 'المقاولات والمشاريع',
+          description_ar: 'مستخلصات المقاولين وعهد المهندسين',
           version: '0.1.0',
-          vertical: 'custody',
-          icon: 'wallet',
+          vertical: 'contracting',
+          icon: 'building',
           availability: 'coming_soon',
           is_installed: false,
           is_enabled: false,
@@ -507,7 +507,10 @@ describe('Phase 9 / P9-T04: NexCore OS Launcher, Plugin Store & Schema-Driven UI
       const catJson = (await catRes.json()) as { ok: boolean; catalog: CatalogPluginItem[] };
       expect(catJson.catalog.some((c) => c.id === 'custom.plugin.workshop' && c.is_installed)).toBe(true);
       expect(
-        catJson.catalog.some((c) => c.id === 'nexcore.plugin.nexcustody' && c.availability === 'coming_soon'),
+        catJson.catalog.some((c) => c.id === 'nexcore.plugin.nexcustody' && c.availability === 'builtin'),
+      ).toBe(true);
+      expect(
+        catJson.catalog.some((c) => c.id === 'nexcore.plugin.nexcontracting' && c.availability === 'coming_soon'),
       ).toBe(true);
 
       // 4. Write & Read isolated per-plugin store over HTTP
@@ -566,7 +569,7 @@ describe('Phase 9 / P9-T04: NexCore OS Launcher, Plugin Store & Schema-Driven UI
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             branch_id: 'branch_br1',
-            plugin_id: 'nexcore.plugin.nexcustody',
+            plugin_id: 'nexcore.plugin.nexcontracting',
             description: 'محاولة من إضافة غير متاحة بعد',
             lines: [
               { account_code: '5010', debit_piasters: 10000, credit_piasters: 0 },

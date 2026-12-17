@@ -77,6 +77,8 @@ const ACCOUNTING_TAB_EN: Record<string, string> = {
   expenses: 'Expenses',
   trial: 'Trial Balance',
   journals: 'Journals',
+  bills: 'Supplier Bills',
+  assets: 'Fixed Assets',
   operations: 'Operations',
 };
 
@@ -96,6 +98,8 @@ const ACCOUNTING_TAB_AR: Record<string, string> = {
   expenses: 'المصروفات',
   trial: 'ميزان المراجعة',
   journals: 'القيود والفترات',
+  bills: 'فواتير الموردين',
+  assets: 'الأصول الثابتة',
   operations: 'العمليات المتقدمة',
 };
 
@@ -310,19 +314,28 @@ export function App(): JSX.Element {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [user]);
 
-  // Lazily enrich AwesomeBar with customers & recent orders when opened
+  // Lazily enrich AwesomeBar with enabled plugin records (zero 403s when NexCash/NexCRM disabled)
   useEffect(() => {
     if (!awesomeOpen || !user) return;
+    const canCustomers = bootstrap
+      ? isRouteEnabledForBootstrap(bootstrap, 'customers')
+      : false;
+    const canOrders = bootstrap ? isRouteEnabledForBootstrap(bootstrap, 'orders') : false;
+    if (!canCustomers && !canOrders) return;
     let cancelled = false;
     void (async () => {
       try {
         const [custRes, ordRes] = await Promise.all([
-          apiGet<{ ok: boolean; customers: CustomerDirectoryRecord[] }>('/api/customers').catch(
-            () => null,
-          ),
-          apiGet<{ ok: boolean; orders: OrderRecord[] }>(
-            `/api/orders?branch_id=${encodeURIComponent(activeBranchId)}&limit=25`,
-          ).catch(() => null),
+          canCustomers
+            ? apiGet<{ ok: boolean; customers: CustomerDirectoryRecord[] }>('/api/customers').catch(
+                () => null,
+              )
+            : Promise.resolve(null),
+          canOrders
+            ? apiGet<{ ok: boolean; orders: OrderRecord[] }>(
+                `/api/orders?branch_id=${encodeURIComponent(activeBranchId)}&limit=25`,
+              ).catch(() => null)
+            : Promise.resolve(null),
         ]);
         if (cancelled) return;
         if (custRes?.customers) setAwesomeCustomers(custRes.customers);
@@ -334,7 +347,7 @@ export function App(): JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [awesomeOpen, user, activeBranchId]);
+  }, [awesomeOpen, user, bootstrap, activeBranchId]);
 
   const notify = useCallback((kind: 'success' | 'error' | 'info', text: string): void => {
     const id = Date.now() + Math.floor(Math.random() * 1000);
@@ -484,6 +497,25 @@ export function App(): JSX.Element {
     if (parsedRoute.route === 'accounting' && parsedRoute.tab) {
       const map = lang === 'en' ? ACCOUNTING_TAB_EN : ACCOUNTING_TAB_AR;
       return map[parsedRoute.tab] ?? parsedRoute.tab;
+    }
+    if (parsedRoute.route === 'custody' && parsedRoute.tab) {
+      const custodyTabs: Record<string, string> =
+        lang === 'en'
+          ? {
+              overview: 'Liquidity',
+              wallets: 'Safes & Custody',
+              spend: 'Spend & Advances',
+              revenues: 'Daily Revenue',
+              settlement: 'Settlement',
+            }
+          : {
+              overview: 'ملخص السيولة',
+              wallets: 'الخزائن والعهد',
+              spend: 'الصرف والسلف',
+              revenues: 'الإيراد اليومي',
+              settlement: 'تصفية العهدة',
+            };
+      return custodyTabs[parsedRoute.tab] ?? parsedRoute.tab;
     }
     if (parsedRoute.route === 'pilot' && parsedRoute.tab) {
       const map = lang === 'en' ? PILOT_TAB_LABELS_EN : PILOT_TAB_LABELS_AR;
@@ -830,7 +862,12 @@ export function App(): JSX.Element {
               sharedProps['quickAction'] =
                 quickAction?.kind === 'new_customer' ? quickAction.nonce : undefined;
             }
-            if (route === 'accounting' || route === 'pilot' || route === 'reports') {
+            if (
+              route === 'accounting' ||
+              route === 'custody' ||
+              route === 'pilot' ||
+              route === 'reports'
+            ) {
               sharedProps['activeTab'] = parsedRoute.tab;
               sharedProps['onTabChange'] = (tab: string) => navigate({ route, tab });
             }

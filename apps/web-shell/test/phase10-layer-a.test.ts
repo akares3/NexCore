@@ -138,7 +138,7 @@ describe('Phase 10 — NexReports, ERPNext Layer A, NexPulse /pulse & Backup Ver
     });
     activeServers.push(server);
 
-    expect(server.runtime.listLoadedPlugins()).toHaveLength(8);
+    expect(server.runtime.listLoadedPlugins()).toHaveLength(9);
     expect(server.runtime.listLoadedPlugins()).toContain('nexcore.plugin.nexreports');
 
     const ownerCookie = await loginAs(server.url, 'user_owner_default', '0000');

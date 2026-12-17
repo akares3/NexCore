@@ -37,12 +37,14 @@ import {
   fetchAuditLogsApi,
   fetchAutoLockConfigApi,
   fetchBackupScheduleApi,
+  fetchBranchCutoffApi,
   fetchShiftControlsApi,
   resetSystemDatabase,
   restoreBackupSafeApi,
   saveAutoLockConfigApi,
   saveBackupScheduleApi,
   saveShiftControlsApi,
+  updateBranchCutoffApi,
   verifyBackupDeepApi,
 } from '../lib/api';
 import {
@@ -65,7 +67,6 @@ import type {
   DelegatedPermissionRecordDto,
   NavRoute,
   ProposalRecord,
-  VerticalPreset,
   WarehouseRecord,
 } from '../lib/types';
 
@@ -149,6 +150,7 @@ export function SettingsPage(props: {
   const [editBranchName, setEditBranchName] = useState<string>('');
   const [editBranchAddress, setEditBranchAddress] = useState<string>('');
   const [editBranchPhone, setEditBranchPhone] = useState<string>('');
+  const [editBranchCutoff, setEditBranchCutoff] = useState<string>('00:00');
   const [editBranchActive, setEditBranchActive] = useState<boolean>(true);
   const [editBranchBusy, setEditBranchBusy] = useState<boolean>(false);
 
@@ -166,13 +168,15 @@ export function SettingsPage(props: {
   const [editUserActive, setEditUserActive] = useState<boolean>(true);
   const [editUserBusy, setEditUserBusy] = useState<boolean>(false);
 
-  // Plugins (gated by Developer PIN)
+  // Plugins (gated by Developer PIN — Pure Manual Mode)
   const [pluginBusy, setPluginBusy] = useState<boolean>(false);
-  const [pendingPluginOp, setPendingPluginOp] = useState<
-    | { kind: 'preset'; preset: VerticalPreset }
-    | { kind: 'toggle'; pluginId: string; nextEnabled: boolean; cascadeDependents?: boolean; dependentNames?: string[] }
-    | null
-  >(null);
+  const [pendingPluginOp, setPendingPluginOp] = useState<{
+    kind: 'toggle';
+    pluginId: string;
+    nextEnabled: boolean;
+    cascadeDependents?: boolean;
+    dependentNames?: string[];
+  } | null>(null);
   const [devPinInput, setDevPinInput] = useState<string>('');
 
   // Proposals
@@ -548,11 +552,6 @@ export function SettingsPage(props: {
     }
   };
 
-  const handleSwitchPreset = (preset: VerticalPreset): void => {
-    setDevPinInput('');
-    setPendingPluginOp({ kind: 'preset', preset });
-  };
-
   const handleTogglePlugin = (pluginId: string, nextEnabled: boolean): void => {
     if (!nextEnabled) {
       const activeDependents = getTransitiveActivePluginDependents(pluginId, props.bootstrap.plugins);
@@ -577,34 +576,23 @@ export function SettingsPage(props: {
     if (!pendingPluginOp || !devPinInput.trim()) return;
     setPluginBusy(true);
     try {
-      if (pendingPluginOp.kind === 'preset') {
-        await apiPost('/api/plugins/preset', {
-          branch_id: activeBranchId,
-          preset: pendingPluginOp.preset,
-          developer_pin: devPinInput.trim(),
-          actor_id: props.user.id,
-          device_id: activeDeviceId,
-        });
-        props.notify('success', 'تم تبديل وضع النشاط بنجاح.');
-      } else {
-        await apiPost('/api/plugins/toggle', {
-          branch_id: activeBranchId,
-          plugin_id: pendingPluginOp.pluginId,
-          enabled: pendingPluginOp.nextEnabled,
-          cascade_dependents: pendingPluginOp.cascadeDependents === true,
-          developer_pin: devPinInput.trim(),
-          actor_id: props.user.id,
-          device_id: activeDeviceId,
-        });
-        props.notify(
-          'success',
-          pendingPluginOp.nextEnabled
-            ? 'تم تفعيل الإضافة.'
-            : pendingPluginOp.cascadeDependents
-              ? 'تم تعطيل الإضافة والتابعين لها.'
-              : 'تم إيقاف الإضافة.',
-        );
-      }
+      await apiPost('/api/plugins/toggle', {
+        branch_id: activeBranchId,
+        plugin_id: pendingPluginOp.pluginId,
+        enabled: pendingPluginOp.nextEnabled,
+        cascade_dependents: pendingPluginOp.cascadeDependents === true,
+        developer_pin: devPinInput.trim(),
+        actor_id: props.user.id,
+        device_id: activeDeviceId,
+      });
+      props.notify(
+        'success',
+        pendingPluginOp.nextEnabled
+          ? 'تم تفعيل الإضافة.'
+          : pendingPluginOp.cascadeDependents
+            ? 'تم تعطيل الإضافة والتابعين لها.'
+            : 'تم إيقاف الإضافة.',
+      );
       setPendingPluginOp(null);
       setDevPinInput('');
       await props.onRefresh();
@@ -716,6 +704,12 @@ export function SettingsPage(props: {
         actorId: props.user.id,
         deviceId: activeDeviceId,
       });
+      if (/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(editBranchCutoff.trim())) {
+        await updateBranchCutoffApi({
+          branch_id: editingBranch.id,
+          cutoff_time: editBranchCutoff.trim(),
+        }).catch(() => undefined);
+      }
       setEditingBranch(null);
       props.notify('success', tx('تم تحديث بيانات الفرع', 'Branch updated'));
       await props.onRefresh();
@@ -896,6 +890,10 @@ export function SettingsPage(props: {
                           setEditBranchAddress(b.address ?? '');
                           setEditBranchPhone(b.phone ?? '');
                           setEditBranchActive(b.is_active !== 0);
+                          setEditBranchCutoff('00:00');
+                          void fetchBranchCutoffApi(b.id)
+                            .then((res) => setEditBranchCutoff(res.operational_day_cutoff_time))
+                            .catch(() => undefined);
                         }}
                         aria-label={t('edit')}
                         className="rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] p-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -1271,95 +1269,6 @@ export function SettingsPage(props: {
 
       {tab === 'plugins' ? (
         <div className="space-y-5">
-          <Card className="p-5">
-            <h3 className="mb-1 text-sm font-bold text-[var(--ink-primary)]">
-              {tx('اختيار نوع النشاط (Presets)', 'Business Vertical Presets')}
-            </h3>
-            <p className="mb-4 text-xs text-[var(--ink-muted)]">
-              {tx(
-                'يمكنك تحويل المنصة لحظياً لتناسب التجزئة أو المطاعم والكافيهات أو الخدمات أو المقاولات أو الموبيليا أو النشاط المختلط.',
-                'Switch active modules instantaneously across Retail, F&B, Services, Contracting, Furniture, or Hybrid presets.',
-              )}
-            </p>
-            <div className="grid gap-3 md:grid-cols-3">
-              {(
-                [
-                  {
-                    id: 'retail',
-                    title: tx('التجزئة والمحلات', 'Retail & Shops'),
-                    desc: tx(
-                      'كاشير باركود ومخازن ومحاسبة وعملاء بدون مطبخ.',
-                      'Barcode POS, stock, accounting, and CRM without kitchen.',
-                    ),
-                  },
-                  {
-                    id: 'fnb',
-                    title: tx('المطاعم والكافيهات', 'Restaurants & Cafes'),
-                    desc: tx(
-                      'كاشير ومطبخ وبار وطاولات ومخازن ومحاسبة.',
-                      'POS, Kitchen/Bar KDS, dining tables, stock, and accounting.',
-                    ),
-                  },
-                  {
-                    id: 'services',
-                    title: tx('شركات الخدمات', 'Service Businesses'),
-                    desc: tx(
-                      'محاسبة موحدة وعملاء ولوحة مالك بدون كاشير.',
-                      'Unified accounting, CRM, and Owner Dashboard without POS.',
-                    ),
-                  },
-                  {
-                    id: 'contracting',
-                    title: tx('المقاولات والمشاريع', 'Contracting & Projects'),
-                    desc: tx(
-                      'محاسبة ومخازن خامات وعملاء بدون كاشير.',
-                      'Project accounting, material warehouses, and CRM without POS.',
-                    ),
-                  },
-                  {
-                    id: 'furniture',
-                    title: tx('الموبيليا والتصنيع', 'Furniture & Manufacturing'),
-                    desc: tx(
-                      'محاسبة ومخازن ومعارض وعملاء بدون كاشير.',
-                      'Manufacturing accounting, showrooms stock, and CRM without POS.',
-                    ),
-                  },
-                  {
-                    id: 'hybrid',
-                    title: tx('نشاط مختلط', 'Hybrid Operations'),
-                    desc: tx(
-                      'تجزئة مع بار ومطبخ على دفتر مالي واحد.',
-                      'Retail store with bar/kitchen on a single general ledger.',
-                    ),
-                  },
-                ] as const
-              ).map((preset) => {
-                const active = props.bootstrap.active_preset === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    disabled={pluginBusy}
-                    onClick={() => void handleSwitchPreset(preset.id)}
-                    className={`rounded-[var(--radius-card)] border p-4 text-right transition-all ${
-                      active
-                        ? 'border-[var(--ink-primary)] bg-[var(--surface-subtle)] ring-1 ring-[var(--ink-primary)]'
-                        : 'border-[var(--outline-subtle)] bg-[var(--surface-base)] hover:border-[var(--outline-strong)]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-extrabold text-[var(--ink-primary)]">
-                        {preset.title}
-                      </span>
-                      {active ? <Badge tone="info">{tx('نشط', 'Active')}</Badge> : null}
-                    </div>
-                    <p className="mt-1.5 text-[11px] text-[var(--ink-secondary)]">{preset.desc}</p>
-                  </button>
-                );
-              })}
-            </div>
-          </Card>
-
           <Card className="p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -2512,6 +2421,18 @@ export function SettingsPage(props: {
               value={editBranchPhone}
               onChange={(e) => setEditBranchPhone(e.target.value)}
               className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 text-xs text-[var(--ink-primary)] tabular-nums"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+              {tx('نهاية اليوم التشغيلي (مثال 00:00 أو 03:30)', 'Operational Day Cutoff (HH:MM)')}
+            </label>
+            <input
+              type="text"
+              value={editBranchCutoff}
+              onChange={(e) => setEditBranchCutoff(e.target.value)}
+              placeholder="03:30"
+              className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 font-mono text-xs text-[var(--ink-primary)] tabular-nums"
             />
           </div>
           <label className="flex cursor-pointer items-center gap-2 font-semibold text-[var(--ink-primary)]">

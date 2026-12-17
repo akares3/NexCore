@@ -1,0 +1,21 @@
+# Tasks: Phase 14 — Non-Overlapping Implementation & Acceptance Checklist
+
+## Acceptance Test IDs (`feature_list.json` Phase 14)
+- `P14-T01`: Forward-only `v2.7` migration (`user_version = 4`) preserving 61 tables, 16 triggers, 35 accounts, 7 roles, 66 permissions while adding `1500/1510..1540`, `1150`, `2050`, `4070`, and `operational_day_cutoff_time`.
+- `P14-T02`: Shift-free `backoffice_expenses` (`accounting.backofficeExpense.*`) with arbitrary active cash/bank/custody account selection, `docstatus 0/1/2` + `amended_from`, and closed-period guard.
+- `P14-T03`: Non-stock `supplier_bills` (`accounting.supplierBill.*`) for services/contracting (`6xxx`) & fixed assets (`15xx` + `fixed_assets` register) posting to `2010` and unifying with `NexStock` in `accounting.party.statement` & `ar_ap_aging` (`0` piaster variance).
+- `P14-T04`: Arbitrary cash/bank/custody account selection on `accounting.paymentEntry.*` and `accounting.safe.transfer`, plus atomic allocation/cancellation across `purchase_invoices` and `supplier_bills`.
+- `P14-T05`: Pure Manual Mode defaults (9 official plugins enabled), disabling `NexCash` + `NexKitchen` (`403 PLUGIN_DISABLED` on POS/KDS) while `NexBooks + NexCustody + NexStock + NexReports` operate cleanly.
+- `P14-T06`: `NexCustody` entitlement guard (`403 PLUGIN_DISABLED` on HTTP, CLI, MCP when disabled), `Developer PIN` + offline license enforcement, zero `lint:boundaries` / `lint:parity` violations.
+- `P14-T07`: Custody safes & personal wallets (`custody.wallet.*`) auto-provisioning COA sub-accounts, wallet transfers (zero P&L impact), default negative balance allowance + optional `allow_negative = 0` lock.
+- `P14-T08`: 4-mode `custody.spend.record` (`expense`, `fixed_asset`, `supplier_payment` via `2010`, `employee_advance` via `1150` isolated from suppliers), `custody.advance.recover`, and immutable reversal-only `custody.transaction.cancel`.
+- `P14-T09`: `Owner PIN`-enforced `custody.ownerFinancing.record` (`2050`) + non-POS `custody.revenueSource.*` & `custody.revenue.record` with `operational_day_cutoff_time` (`03:30`) date computation.
+- `P14-T10`: Custody Settlement Report (`custody.report.settlement`) reconciling opening + inflows - outflows = closing balance against GL (`0` piaster variance).
+- `P14-T11`: Expanded offline Excel Importer (optional `accounts`, `custody_wallets`, `revenue_sources`, `fixed_assets`, `supplier_opening_balances`) + full `Shadow Month` simulation matching finalized October benchmarks (`507,860` revenue, `262,520` OpEx, `+245,340` OpProfit, `360,000` fixed asset, `246,200` license, `73,500` supplier settlement, `287,385` owner financing, `+220.00` closing custody + `NexStock` purchase + reversal) at `0` piaster variance.
+- `P14-T12`: Live Playwright E2E (`e2e/phase14-nexcustody-non-pos.spec.ts`), `ADR-025`, and `acceptance/phase-14/run` verifying non-POS adaptive UI, `0` console/403 errors, `NexCustody` 5 tabs, `NexBooks` bills/assets, and `0`-piaster Trial Balance/P&L/Balance Sheet/Settlement parity.
+
+## Non-Overlapping File Ownership
+- **Database (`v2.7`):** `packages/database/src/{migrations-v27.ts,index.ts,ddl.ts}`, `packages/core/src/{define-action.ts,cli.ts}`
+- **NexBooks (`modules/accounting`):** `modules/accounting/src/actions/{accounting-actions.ts,phase13-accounting-actions.ts,phase14-non-pos-actions.ts}`, `modules/accounting/src/index.ts`, `packages/plugin-harness/src/plugins/nexreports-plugin.ts`
+- **NexCustody & Onboarding (`packages/plugin-harness`, `packages/core`, `apps/web-shell/src`):** `packages/plugin-harness/src/plugins/nexcustody-plugin.ts`, `packages/plugin-harness/src/{plugin-registry.ts,index.ts}`, `packages/core/src/onboarding/excel-importer.ts`, `packages/core/src/actions/onboarding-actions.ts`, `apps/web-shell/src/plugins/{nexcustody.ts,nexbooks.ts,index.ts}`, `apps/web-shell/src/{server.ts,demo-seed.ts}`, `scripts/lint-agent-parity.mjs`
+- **Web Shell UI & Verification:** `packages/ui/src/{router.ts,i18n.ts}`, `apps/web-shell/client/src/{App.tsx,lib/*,components/*,plugins/*,pages/{CustodyPage,AccountingPage,DashboardPage,SettingsPage,LauncherPage}.tsx}`, `apps/web-shell/test/phase14-nexcustody-non-pos.test.ts`, `e2e/phase14-nexcustody-non-pos.spec.ts`, `feature_list.json`, `docs/architecture/adr/ADR-025-phase14-nexcustody-non-pos-erp.md`, `acceptance/phase-14/run`

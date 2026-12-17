@@ -70,6 +70,11 @@ function parseDatasetArg(raw: unknown): OnboardingDataset | undefined {
     suppliers: arr('suppliers'),
     opening_stock: arr('opening_stock'),
     opening_cash: arr('opening_cash'),
+    accounts: arr('accounts'),
+    custody_wallets: arr('custody_wallets'),
+    revenue_sources: arr('revenue_sources'),
+    fixed_assets: arr('fixed_assets'),
+    supplier_opening_balances: arr('supplier_opening_balances'),
   };
 }
 
@@ -112,6 +117,11 @@ export const coreOnboardingTemplateAction = defineAction<
         'العملاء',
         'الموردين',
         'الأرصدة_الافتتاحية',
+        'الحسابات',
+        'الخزائن_والعهد',
+        'مصادر_الإيراد',
+        'الأصول_الثابتة',
+        'أرصدة_الموردين',
       ],
     };
   },

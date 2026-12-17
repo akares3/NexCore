@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { assertPathWithinAllowedRoots, defineAction, type ActionTransactionContext } from '@nexcore/core';
-import { ensureV26Schema, isV26SchemaApplied } from '@nexcore/database';
+import { ensureV26Schema, isV26SchemaApplied, isV27SchemaApplied } from '@nexcore/database';
 import {
   buildCsvContent,
   buildXlsxBuffer,
@@ -13,10 +13,13 @@ import {
 import {
   getAccountById,
   getAccountBySystemRole,
+  listSelectableCashOrCustodyAccounts,
   parseIsoYearMonth,
   postBalancedJournalEntry,
   resolveDefaultCostCenterId,
+  resolveSelectableCashOrCustodyAccount,
   verifyAccountingChartIntegrity,
+  type AccountRow,
   type AccountType,
   type JournalLineInput,
   type PostedJournalResult,
@@ -388,9 +391,11 @@ export interface JournalPostFromPluginOutput extends PostedJournalResult {
 
 const DEFAULT_ENABLED_BUILTIN_PLUGINS: ReadonlySet<string> = new Set([
   'nexcore.plugin.nexcash',
+  'nexcore.plugin.nexkitchen',
   'nexcore.plugin.nexstock',
   'nexcore.plugin.nexbooks',
   'nexcore.plugin.nexcrm',
+  'nexcore.plugin.nexcustody',
   'nexcore.plugin.nexpulse',
   'nexcore.plugin.nexpilot',
   'nexcore.plugin.nexreports',
@@ -932,12 +937,15 @@ export const accountingExpenseRecordAction = defineAction<ExpenseRecordInput, Ex
 // ============================================================
 export interface SafeTransferInput {
   branch_id: string;
-  from_account_role: string;
-  to_account_role: string;
+  from_account_role?: string;
+  to_account_role?: string;
+  from_account_id?: string;
+  to_account_id?: string;
   amount_piasters: number;
   entry_date?: string;
   period_id?: string;
   description?: string;
+  cost_center_id?: string;
 }
 
 export interface SafeTransferOutput {
@@ -953,22 +961,34 @@ export const accountingSafeTransferAction = defineAction<SafeTransferInput, Safe
   name: 'accounting.safe.transfer',
   module: 'accounting',
   permissionCode: 'accounting.safe.transfer',
-  description: 'Transfer funds between cash drawer, main safe, and electronic/bank accounts',
+  description: 'Transfer funds between cash drawer, main safe, bank, and custody accounts',
   supportsIdempotency: true,
   supportsDryRun: true,
   isWrite: true,
   entityType: 'journal_entry',
   validate(raw) {
     const obj = asRecord(raw, 'accounting.safe.transfer');
-    const fromRole = requireString(obj, 'from_account_role', 'accounting.safe.transfer');
-    const toRole = requireString(obj, 'to_account_role', 'accounting.safe.transfer');
-    if (!VALID_SAFE_TRANSFER_ROLES.has(fromRole)) {
+    const fromAccountId = optionalString(obj, 'from_account_id');
+    const toAccountId = optionalString(obj, 'to_account_id');
+    const fromRole = optionalString(obj, 'from_account_role');
+    const toRole = optionalString(obj, 'to_account_role');
+
+    if (!fromAccountId && !fromRole) {
+      throw new Error('accounting.safe.transfer requires from_account_id or from_account_role');
+    }
+    if (!toAccountId && !toRole) {
+      throw new Error('accounting.safe.transfer requires to_account_id or to_account_role');
+    }
+    if (fromRole && !VALID_SAFE_TRANSFER_ROLES.has(fromRole)) {
       throw new Error(`Invalid from_account_role: '${fromRole}'`);
     }
-    if (!VALID_SAFE_TRANSFER_ROLES.has(toRole)) {
+    if (toRole && !VALID_SAFE_TRANSFER_ROLES.has(toRole)) {
       throw new Error(`Invalid to_account_role: '${toRole}'`);
     }
-    if (fromRole === toRole) {
+    if (fromAccountId && toAccountId && fromAccountId === toAccountId) {
+      throw new Error('from_account_id and to_account_id must differ');
+    }
+    if (!fromAccountId && !toAccountId && fromRole === toRole) {
       throw new Error('from_account_role and to_account_role must differ');
     }
     const amount = requireInt(obj, 'amount_piasters', 'accounting.safe.transfer');
@@ -979,10 +999,13 @@ export const accountingSafeTransferAction = defineAction<SafeTransferInput, Safe
       branch_id: requireString(obj, 'branch_id', 'accounting.safe.transfer'),
       from_account_role: fromRole,
       to_account_role: toRole,
+      from_account_id: fromAccountId,
+      to_account_id: toAccountId,
       amount_piasters: amount,
       entry_date: optionalString(obj, 'entry_date'),
       period_id: optionalString(obj, 'period_id'),
       description: optionalString(obj, 'description'),
+      cost_center_id: optionalString(obj, 'cost_center_id'),
     };
   },
   getEntityId(_input, output) {
@@ -990,32 +1013,43 @@ export const accountingSafeTransferAction = defineAction<SafeTransferInput, Safe
   },
   handler(ctx, input) {
     assertSensitiveAccountingActorRole(ctx, ['owner', 'accountant'], 'accounting.safe.transfer');
-    const fromAccount = getAccountBySystemRole(ctx.db, input.from_account_role);
-    const toAccount = getAccountBySystemRole(ctx.db, input.to_account_role);
+    const fromAccount = input.from_account_id
+      ? resolveSelectableCashOrCustodyAccount(ctx.db, input.from_account_id)
+      : getAccountBySystemRole(ctx.db, input.from_account_role!);
+    const toAccount = input.to_account_id
+      ? resolveSelectableCashOrCustodyAccount(ctx.db, input.to_account_id)
+      : getAccountBySystemRole(ctx.db, input.to_account_role!);
+    if (fromAccount.id === toAccount.id) {
+      throw new Error('from_account and to_account must differ');
+    }
     const entryDate = input.entry_date ?? todayIsoDate();
+    const fromLabel = input.from_account_role ?? fromAccount.code;
+    const toLabel = input.to_account_role ?? toAccount.code;
 
     const jeResult = postBalancedJournalEntry(ctx.db, {
       branchId: input.branch_id,
       periodId: input.period_id,
       entryDate,
       description:
-        input.description ?? `Safe transfer ${input.from_account_role} -> ${input.to_account_role}`,
+        input.description ?? `Safe transfer ${fromAccount.name} -> ${toAccount.name}`,
       referenceType: 'safe_transfer',
-      referenceId: `${input.from_account_role}_to_${input.to_account_role}`,
+      referenceId: `${fromLabel}_to_${toLabel}`,
       idempotencyKey: ctx.dryRun ? `dry_${ctx.idempotencyKey}` : ctx.idempotencyKey,
       createdBy: ctx.actorId ?? 'user_owner_default',
       lines: [
         {
           account_id: toAccount.id,
+          cost_center_id: input.cost_center_id,
           debit_piasters: input.amount_piasters,
           credit_piasters: 0,
-          memo: `Transfer in (${input.to_account_role})`,
+          memo: `Transfer in (${toAccount.name})`,
         },
         {
           account_id: fromAccount.id,
+          cost_center_id: input.cost_center_id,
           debit_piasters: 0,
           credit_piasters: input.amount_piasters,
-          memo: `Transfer out (${input.from_account_role})`,
+          memo: `Transfer out (${fromAccount.name})`,
         },
       ],
     });
@@ -2368,6 +2402,8 @@ export interface AccountingOverviewOutput {
   periods: Array<Record<string, unknown>>;
   journal_entries: Array<Record<string, unknown>>;
   payment_breakdown: Array<{ payment_method: string; total_piasters: number }>;
+  cash_and_custody_accounts: AccountRow[];
+  operational_day_cutoff_time: string;
 }
 
 export const accountingOverviewReadAction = defineAction<
@@ -2486,6 +2522,17 @@ export const accountingOverviewReadAction = defineAction<
       )
       .all(input.branch_id) as unknown as Array<{ payment_method: string; total_piasters: number }>;
 
+    const cashAndCustodyAccounts = listSelectableCashOrCustodyAccounts(ctx.db);
+    let operationalCutoff = '00:00';
+    if (isV27SchemaApplied(ctx.db)) {
+      const branchRow = ctx.db
+        .prepare('SELECT operational_day_cutoff_time FROM branches WHERE id = ?')
+        .get(input.branch_id) as { operational_day_cutoff_time: string } | undefined;
+      if (branchRow?.operational_day_cutoff_time) {
+        operationalCutoff = branchRow.operational_day_cutoff_time;
+      }
+    }
+
     return {
       branch_id: input.branch_id,
       from_date: input.from_date,
@@ -2499,6 +2546,8 @@ export const accountingOverviewReadAction = defineAction<
       periods,
       journal_entries: journalEntries,
       payment_breakdown: paymentBreakdown,
+      cash_and_custody_accounts: cashAndCustodyAccounts,
+      operational_day_cutoff_time: operationalCutoff,
     };
   },
 });

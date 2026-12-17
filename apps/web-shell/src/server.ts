@@ -29,7 +29,12 @@ import {
   type PrintJobRow,
   type PrinterTestPrintOutput,
 } from '@nexcore/core';
-import { applyV26CoreMigrations, isV26SchemaApplied, openDatabase } from '@nexcore/database';
+import {
+  applyV26CoreMigrations,
+  applyV27Phase14Migrations,
+  isV26SchemaApplied,
+  openDatabase,
+} from '@nexcore/database';
 import {
   AcpCliProviderAdapter,
   AgentAutoConnector,
@@ -1093,6 +1098,7 @@ export async function startWebShellServer(
   const supabaseConfig = resolveSupabaseEnvConfig(options.supabaseEnv ?? process.env);
 
   applyV26CoreMigrations(options.db);
+  applyV27Phase14Migrations(options.db);
   const dbRef: { current: DatabaseSync } = { current: options.db };
   let serverClosed = false;
   let lastSyncError: string | null = null;

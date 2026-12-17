@@ -84,6 +84,46 @@ export interface OnboardingOpeningCashRow {
   description?: string;
 }
 
+export interface OnboardingAccountRow {
+  code: string;
+  name: string;
+  parent_code: string;
+  account_type?: 'asset' | 'liability' | 'equity' | 'revenue' | 'expense';
+}
+
+export interface OnboardingCustodyWalletRow {
+  code?: string;
+  name: string;
+  wallet_kind: 'main_safe' | 'sub_safe' | 'personal_custody';
+  holder_name?: string;
+  allow_negative: boolean;
+  opening_balance_egp: number;
+}
+
+export interface OnboardingRevenueSourceRow {
+  code?: string;
+  name: string;
+  source_kind: 'tickets' | 'tenant_rent' | 'utility_recovery' | 'sub_activity' | 'other';
+  default_sub_category?: string;
+}
+
+export interface OnboardingFixedAssetRow {
+  name: string;
+  account_code: string;
+  acquisition_date?: string;
+  cost_egp: number;
+  notes?: string;
+}
+
+export interface OnboardingSupplierOpeningRow {
+  supplier_name: string;
+  invoice_no?: string;
+  bill_date?: string;
+  amount_egp: number;
+  account_code?: string;
+  description?: string;
+}
+
 export interface OnboardingDataset {
   categories: OnboardingCategoryRow[];
   raw_ingredients: OnboardingRawIngredientRow[];
@@ -95,6 +135,11 @@ export interface OnboardingDataset {
   suppliers: OnboardingSupplierRow[];
   opening_stock: OnboardingOpeningStockRow[];
   opening_cash: OnboardingOpeningCashRow[];
+  accounts?: OnboardingAccountRow[];
+  custody_wallets?: OnboardingCustodyWalletRow[];
+  revenue_sources?: OnboardingRevenueSourceRow[];
+  fixed_assets?: OnboardingFixedAssetRow[];
+  supplier_opening_balances?: OnboardingSupplierOpeningRow[];
 }
 
 export interface OnboardingSectionCount {
@@ -117,6 +162,11 @@ export interface OnboardingPreviewResult {
     suppliers: OnboardingSectionCount;
     opening_stock: OnboardingSectionCount;
     opening_cash: OnboardingSectionCount;
+    accounts: OnboardingSectionCount;
+    custody_wallets: OnboardingSectionCount;
+    revenue_sources: OnboardingSectionCount;
+    fixed_assets: OnboardingSectionCount;
+    supplier_opening_balances: OnboardingSectionCount;
   };
   opening_summary: {
     total_stock_value_piasters: number;
@@ -142,6 +192,11 @@ export interface OnboardingImportResult {
     suppliers: number;
     opening_stock: number;
     opening_cash: number;
+    accounts: number;
+    custody_wallets: number;
+    revenue_sources: number;
+    fixed_assets: number;
+    supplier_opening_balances: number;
   };
   skipped: {
     categories: number;
@@ -154,6 +209,11 @@ export interface OnboardingImportResult {
     suppliers: number;
     opening_stock: number;
     opening_cash: number;
+    accounts: number;
+    custody_wallets: number;
+    revenue_sources: number;
+    fixed_assets: number;
+    supplier_opening_balances: number;
   };
   warnings: string[];
   trial_balance_variance_piasters: number;
@@ -511,6 +571,37 @@ export function generateOnboardingTemplateXlsx(): Buffer {
         ['مخزون', 'مياه معدنية', 48, 7, 'رصيد افتتاحي'],
         ['خزينة', '1020', 1, 10000, 'رصيد افتتاحي للخزينة الرئيسية'],
       ],
+    },
+    {
+      name: 'الحسابات',
+      headers: ['الكود', 'الاسم', 'كود_الأب', 'النوع'],
+      rows: [['6080', 'مصروفات ضيافة وبوفيه', '6000', 'expense']],
+    },
+    {
+      name: 'الخزائن_والعهد',
+      headers: ['الكود', 'الاسم', 'النوع', 'المسؤول', 'سماح_بالسالب', 'الرصيد_الافتتاحي_جنيه'],
+      rows: [
+        ['WAL-001', 'الخزنة الرئيسية', 'خزنة رئيسية', 'المدير المالي', 0, 0],
+        ['WAL-002', 'عهدة التشغيل', 'عهدة شخصية', 'أمين العهدة', 1, 0],
+      ],
+    },
+    {
+      name: 'مصادر_الإيراد',
+      headers: ['الكود', 'الاسم', 'النوع', 'التصنيف_الفرعي'],
+      rows: [
+        ['REV-001', 'تذاكر البوابة', 'tickets', 'إيراد تذاكر'],
+        ['REV-002', 'إيجارات المستأجرين', 'tenant_rent', 'إيجارات'],
+      ],
+    },
+    {
+      name: 'الأصول_الثابتة',
+      headers: ['الاسم', 'كود_الحساب', 'تاريخ_الشراء', 'القيمة_جنيه', 'ملاحظات'],
+      rows: [['تجهيزات وإنشاءات رئيسية', '1510', '2026-10-01', 0, 'أصل ثابت']],
+    },
+    {
+      name: 'أرصدة_الموردين',
+      headers: ['اسم_المورد', 'رقم_الفاتورة', 'التاريخ', 'المبلغ_جنيه', 'كود_الحساب', 'البيان'],
+      rows: [['شركة النيل لتوريدات البن', 'OP-SUP-001', '2026-10-01', 0, '6010', 'رصيد افتتاحي']],
     },
   ]);
 }
@@ -1027,6 +1118,102 @@ export function parseOnboardingWorkbook(buffer: Buffer): OnboardingDataset {
     }
   }
 
+  // 11. Optional General Accounting / Custody / Assets / Supplier Opening Sheets
+  const accountRows = findSheetRows(sheets, ['الحسابات', 'accounts', 'coa']);
+  const accounts: OnboardingAccountRow[] = [];
+  for (const row of accountRows) {
+    const code = pickField(row, ['الكود', 'code']);
+    const name = pickField(row, ['الاسم', 'name']);
+    const parentCode = pickField(row, ['كود_الاب', 'كود_الأب', 'parent_code', 'parent']);
+    const rawType = normKey(pickField(row, ['النوع', 'account_type', 'type']));
+    if (!code || !name || !parentCode) continue;
+    let accountType: OnboardingAccountRow['account_type'] | undefined;
+    if (rawType.includes('asset') || rawType.includes('اصل') || rawType.includes('اصول')) accountType = 'asset';
+    else if (rawType.includes('liab') || rawType.includes('التزام') || rawType.includes('خصوم')) accountType = 'liability';
+    else if (rawType.includes('equit') || rawType.includes('ملكي')) accountType = 'equity';
+    else if (rawType.includes('rev') || rawType.includes('ايراد')) accountType = 'revenue';
+    else if (rawType.includes('exp') || rawType.includes('مصروف')) accountType = 'expense';
+    accounts.push({ code, name, parent_code: parentCode, account_type: accountType });
+  }
+
+  const walletRows = findSheetRows(sheets, ['الخزائن_والعهد', 'الخزائن', 'العهد', 'custody_wallets', 'wallets']);
+  const custody_wallets: OnboardingCustodyWalletRow[] = [];
+  for (const row of walletRows) {
+    const name = pickField(row, ['الاسم', 'name']);
+    if (!name) continue;
+    const rawKind = normKey(pickField(row, ['النوع', 'wallet_kind', 'kind', 'type']));
+    let walletKind: OnboardingCustodyWalletRow['wallet_kind'] = 'personal_custody';
+    if (rawKind.includes('رئيس') || rawKind === 'mainsafe') walletKind = 'main_safe';
+    else if (rawKind.includes('فرع') || rawKind === 'subsafe') walletKind = 'sub_safe';
+    const allowNeg = parseBoolFlag(
+      pickField(row, ['سماح_بالسالب', 'allow_negative']),
+      walletKind !== 'main_safe',
+    );
+    const openingBal = parseNumber(
+      pickField(row, ['الرصيد_الافتتاحي_جنيه', 'الرصيد_الافتتاحي', 'opening_balance_egp', 'opening_balance']),
+      0,
+    );
+    custody_wallets.push({
+      code: pickField(row, ['الكود', 'code']) || undefined,
+      name,
+      wallet_kind: walletKind,
+      holder_name: pickField(row, ['المسؤول', 'holder_name', 'holder']) || undefined,
+      allow_negative: allowNeg,
+      opening_balance_egp: openingBal,
+    });
+  }
+
+  const revSrcRows = findSheetRows(sheets, ['مصادر_الإيراد', 'مصادر_الايراد', 'revenue_sources', 'revenuesources']);
+  const revenue_sources: OnboardingRevenueSourceRow[] = [];
+  for (const row of revSrcRows) {
+    const name = pickField(row, ['الاسم', 'name']);
+    if (!name) continue;
+    const rawKind = normKey(pickField(row, ['النوع', 'source_kind', 'kind', 'type']));
+    let sourceKind: OnboardingRevenueSourceRow['source_kind'] = 'other';
+    if (rawKind.includes('تذاكر') || rawKind.includes('بواب') || rawKind.includes('ticket')) sourceKind = 'tickets';
+    else if (rawKind.includes('ايجار') || rawKind.includes('مستاجر') || rawKind.includes('rent')) sourceKind = 'tenant_rent';
+    else if (rawKind.includes('مرافق') || rawKind.includes('كهرباء') || rawKind.includes('utilit')) sourceKind = 'utility_recovery';
+    else if (rawKind.includes('نشاط') || rawKind.includes('كافيه') || rawKind.includes('sub')) sourceKind = 'sub_activity';
+    revenue_sources.push({
+      code: pickField(row, ['الكود', 'code']) || undefined,
+      name,
+      source_kind: sourceKind,
+      default_sub_category: pickField(row, ['التصنيف_الفرعي', 'default_sub_category', 'sub_category']) || undefined,
+    });
+  }
+
+  const faRows = findSheetRows(sheets, ['الأصول_الثابتة', 'الاصول_الثابته', 'fixed_assets', 'fixedassets']);
+  const fixed_assets: OnboardingFixedAssetRow[] = [];
+  for (const row of faRows) {
+    const name = pickField(row, ['الاسم', 'name']);
+    const accountCode = pickField(row, ['كود_الحساب', 'account_code']) || '1510';
+    const costEgp = parseNumber(pickField(row, ['القيمة_جنيه', 'القيمة', 'cost_egp', 'cost']), 0);
+    if (!name || costEgp <= 0) continue;
+    fixed_assets.push({
+      name,
+      account_code: accountCode,
+      acquisition_date: pickField(row, ['تاريخ_الشراء', 'acquisition_date', 'date']) || undefined,
+      cost_egp: costEgp,
+      notes: pickField(row, ['ملاحظات', 'notes']) || undefined,
+    });
+  }
+
+  const supOpenRows = findSheetRows(sheets, ['أرصدة_الموردين', 'ارصده_الموردين', 'supplier_opening_balances', 'supplieropeningbalances']);
+  const supplier_opening_balances: OnboardingSupplierOpeningRow[] = [];
+  for (const row of supOpenRows) {
+    const supplierName = pickField(row, ['اسم_المورد', 'المورد', 'supplier_name', 'supplier']);
+    const amountEgp = parseNumber(pickField(row, ['المبلغ_جنيه', 'المبلغ', 'amount_egp', 'amount']), 0);
+    if (!supplierName || amountEgp <= 0) continue;
+    supplier_opening_balances.push({
+      supplier_name: supplierName,
+      invoice_no: pickField(row, ['رقم_الفاتورة', 'invoice_no']) || undefined,
+      bill_date: pickField(row, ['التاريخ', 'bill_date', 'date']) || undefined,
+      amount_egp: amountEgp,
+      account_code: pickField(row, ['كود_الحساب', 'account_code']) || undefined,
+      description: pickField(row, ['البيان', 'الوصف', 'description']) || undefined,
+    });
+  }
+
   return {
     categories,
     raw_ingredients,
@@ -1038,6 +1225,11 @@ export function parseOnboardingWorkbook(buffer: Buffer): OnboardingDataset {
     suppliers,
     opening_stock,
     opening_cash,
+    accounts,
+    custody_wallets,
+    revenue_sources,
+    fixed_assets,
+    supplier_opening_balances,
   };
 }
 
@@ -1287,6 +1479,96 @@ export function previewOnboardingImport(
     }
   }
 
+  const accountsInput = dataset.accounts ?? [];
+  const custodyWalletsInput = dataset.custody_wallets ?? [];
+  const revenueSourcesInput = dataset.revenue_sources ?? [];
+  const fixedAssetsInput = dataset.fixed_assets ?? [];
+  const supplierOpeningInput = dataset.supplier_opening_balances ?? [];
+
+  const existingAccountCodes = new Set(
+    (db.prepare('SELECT code FROM accounts').all() as Array<{ code: string }>).map((r) => r.code),
+  );
+  const accountsCount = countSection(accountsInput, (a) => existingAccountCodes.has(a.code));
+
+  const hasCustodyWalletsTable = Boolean(
+    db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='custody_wallets'").get(),
+  );
+  const existingWallets = hasCustodyWalletsTable
+    ? new Set(
+        (
+          db.prepare('SELECT code, name FROM custody_wallets').all() as Array<{
+            code: string;
+            name: string;
+          }>
+        ).flatMap((r) => [normKey(r.code), normKey(r.name)]),
+      )
+    : new Set<string>();
+  const walletCounts = countSection(
+    custodyWalletsInput,
+    (w) => existingWallets.has(normKey(w.name)) || (Boolean(w.code) && existingWallets.has(normKey(w.code!))),
+  );
+
+  const hasRevSourcesTable = Boolean(
+    db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='custody_revenue_sources'")
+      .get(),
+  );
+  const existingRevSources = hasRevSourcesTable
+    ? new Set(
+        (
+          db.prepare('SELECT code, name FROM custody_revenue_sources').all() as Array<{
+            code: string;
+            name: string;
+          }>
+        ).flatMap((r) => [normKey(r.code), normKey(r.name)]),
+      )
+    : new Set<string>();
+  const revSourceCounts = countSection(
+    revenueSourcesInput,
+    (rs) =>
+      existingRevSources.has(normKey(rs.name)) ||
+      (Boolean(rs.code) && existingRevSources.has(normKey(rs.code!))),
+  );
+
+  const hasFixedAssetsTable = Boolean(
+    db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='fixed_assets'").get(),
+  );
+  const existingAssets = hasFixedAssetsTable
+    ? new Set(
+        (
+          db
+            .prepare("SELECT name FROM fixed_assets WHERE branch_id = ? AND status <> 'cancelled'")
+            .all(branchId) as Array<{ name: string }>
+        ).map((r) => normKey(r.name)),
+      )
+    : new Set<string>();
+  const fixedAssetCounts = countSection(fixedAssetsInput, (fa) => existingAssets.has(normKey(fa.name)));
+
+  const hasSupplierBillsTable = Boolean(
+    db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='supplier_bills'").get(),
+  );
+  const existingSupplierBills = hasSupplierBillsTable
+    ? new Set(
+        (
+          db
+            .prepare('SELECT supplier_invoice_no FROM supplier_bills WHERE supplier_invoice_no IS NOT NULL')
+            .all() as Array<{ supplier_invoice_no: string }>
+        ).map((r) => normKey(r.supplier_invoice_no)),
+      )
+    : new Set<string>();
+  const supplierOpenCounts = countSection(
+    supplierOpeningInput,
+    (so) => Boolean(so.invoice_no) && existingSupplierBills.has(normKey(so.invoice_no!)),
+  );
+
+  let walletOpeningCashCount = 0;
+  for (const w of custodyWalletsInput) {
+    if (w.opening_balance_egp !== 0 && !existingWallets.has(normKey(w.name))) {
+      walletOpeningCashCount += 1;
+      totalCashValuePiasters += Math.round(w.opening_balance_egp * 100);
+    }
+  }
+
   return {
     branch_id: branchId,
     warehouse_id: resolvedWh,
@@ -1301,11 +1583,16 @@ export function previewOnboardingImport(
       suppliers: supCounts,
       opening_stock: { total: dataset.opening_stock.length, to_create: stockCreate, to_skip: stockSkip },
       opening_cash: { total: dataset.opening_cash.length, to_create: cashCreate, to_skip: cashSkip },
+      accounts: accountsCount,
+      custody_wallets: walletCounts,
+      revenue_sources: revSourceCounts,
+      fixed_assets: fixedAssetCounts,
+      supplier_opening_balances: supplierOpenCounts,
     },
     opening_summary: {
       total_stock_value_piasters: totalStockValuePiasters,
       total_cash_value_piasters: totalCashValuePiasters,
-      requires_owner_pin: cashCreate > 0,
+      requires_owner_pin: cashCreate > 0 || walletOpeningCashCount > 0 || fixedAssetCounts.to_create > 0,
       balanced: true,
     },
     warnings,
@@ -1368,6 +1655,11 @@ export function executeOnboardingImport(opts: ExecuteOnboardingOptions): Onboard
     suppliers: 0,
     opening_stock: 0,
     opening_cash: 0,
+    accounts: 0,
+    custody_wallets: 0,
+    revenue_sources: 0,
+    fixed_assets: 0,
+    supplier_opening_balances: 0,
   };
   const skipped = {
     categories: 0,
@@ -1380,6 +1672,11 @@ export function executeOnboardingImport(opts: ExecuteOnboardingOptions): Onboard
     suppliers: 0,
     opening_stock: 0,
     opening_cash: 0,
+    accounts: 0,
+    custody_wallets: 0,
+    revenue_sources: 0,
+    fixed_assets: 0,
+    supplier_opening_balances: 0,
   };
   const warnings = [...preview.warnings];
 
@@ -1752,6 +2049,198 @@ export function executeOnboardingImport(opts: ExecuteOnboardingOptions): Onboard
       idemKey,
     );
     created.opening_cash += 1;
+  }
+
+  // 11. Custom COA Accounts
+  for (const acc of preview.dataset.accounts ?? []) {
+    const existingAcc = db.prepare('SELECT id FROM accounts WHERE code = ?').get(acc.code) as
+      | { id: string }
+      | undefined;
+    if (existingAcc) {
+      skipped.accounts += 1;
+      continue;
+    }
+    const parent = db
+      .prepare('SELECT id, account_type FROM accounts WHERE code = ? OR id = ? LIMIT 1')
+      .get(acc.parent_code, acc.parent_code) as { id: string; account_type: string } | undefined;
+    if (!parent) {
+      warnings.push(`تخطّي الحساب "${acc.code} - ${acc.name}" لعدم وجود الحساب الأب "${acc.parent_code}".`);
+      skipped.accounts += 1;
+      continue;
+    }
+    runAction('accounting.account.create', {
+      code: acc.code,
+      name: acc.name,
+      parent_account_id: parent.id,
+      account_type: acc.account_type ?? parent.account_type,
+      is_group: false,
+    });
+    created.accounts += 1;
+  }
+
+  // 12. Custody Wallets & Safes (optional opening balance)
+  for (const w of preview.dataset.custody_wallets ?? []) {
+    const existingW = db
+      .prepare('SELECT id FROM custody_wallets WHERE name = ? OR (code = ? AND ? IS NOT NULL) LIMIT 1')
+      .get(w.name, w.code ?? null, w.code ?? null) as { id: string } | undefined;
+    if (existingW) {
+      skipped.custody_wallets += 1;
+      continue;
+    }
+    try {
+      const createdW = runAction<{ wallet_id: string; account_id: string }>('custody.wallet.create', {
+        branch_id: branchId,
+        code: w.code,
+        name: w.name,
+        wallet_kind: w.wallet_kind,
+        holder_name: w.holder_name,
+        allow_negative: w.allow_negative,
+      });
+      created.custody_wallets += 1;
+      if (w.opening_balance_egp !== 0) {
+        const amtPiasters = Math.round(w.opening_balance_egp * 100);
+        const idemKey = makeCashOpeningKey(branchId, createdW.account_id, amtPiasters);
+        runAction(
+          'accounting.openingBalance.set',
+          {
+            branch_id: branchId,
+            account_id: createdW.account_id,
+            amount_piasters: amtPiasters,
+            as_of_date: asOfDate,
+            description: `رصيد افتتاحي (${w.name})`,
+          },
+          idemKey,
+        );
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('PLUGIN_DISABLED')) {
+        warnings.push('تم تخطّي استيراد الخزائن والعهد لأن إضافة NexCustody غير مفعّلة لهذا الفرع.');
+        skipped.custody_wallets += (preview.dataset.custody_wallets?.length ?? 0) - created.custody_wallets - skipped.custody_wallets;
+        break;
+      }
+      throw err;
+    }
+  }
+
+  // 13. Non-POS Revenue Sources
+  for (const rs of preview.dataset.revenue_sources ?? []) {
+    const existingRs = db
+      .prepare('SELECT id FROM custody_revenue_sources WHERE name = ? OR (code = ? AND ? IS NOT NULL) LIMIT 1')
+      .get(rs.name, rs.code ?? null, rs.code ?? null) as { id: string } | undefined;
+    if (existingRs) {
+      skipped.revenue_sources += 1;
+      continue;
+    }
+    try {
+      runAction('custody.revenueSource.create', {
+        branch_id: branchId,
+        code: rs.code,
+        name: rs.name,
+        source_kind: rs.source_kind,
+        default_sub_category: rs.default_sub_category,
+      });
+      created.revenue_sources += 1;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('PLUGIN_DISABLED')) {
+        warnings.push('تم تخطّي استيراد مصادر الإيراد لأن إضافة NexCustody غير مفعّلة لهذا الفرع.');
+        skipped.revenue_sources += (preview.dataset.revenue_sources?.length ?? 0) - created.revenue_sources - skipped.revenue_sources;
+        break;
+      }
+      throw err;
+    }
+  }
+
+  // 14. Opening Fixed Assets
+  for (const fa of preview.dataset.fixed_assets ?? []) {
+    const existingFa = db
+      .prepare("SELECT id FROM fixed_assets WHERE branch_id = ? AND name = ? AND status <> 'cancelled' LIMIT 1")
+      .get(branchId, fa.name) as { id: string } | undefined;
+    if (existingFa) {
+      skipped.fixed_assets += 1;
+      continue;
+    }
+    const assetAcc = db
+      .prepare('SELECT id FROM accounts WHERE code = ? OR id = ? LIMIT 1')
+      .get(fa.account_code, fa.account_code) as { id: string } | undefined;
+    if (!assetAcc) {
+      warnings.push(`تخطّي الأصل الثابت "${fa.name}" لعدم وجود الحساب "${fa.account_code}".`);
+      skipped.fixed_assets += 1;
+      continue;
+    }
+    const costPiasters = Math.round(fa.cost_egp * 100);
+    if (costPiasters <= 0) {
+      skipped.fixed_assets += 1;
+      continue;
+    }
+    runAction(
+      'accounting.fixedAsset.register',
+      {
+        branch_id: branchId,
+        name: fa.name,
+        asset_account_id: assetAcc.id,
+        acquisition_date: fa.acquisition_date ?? asOfDate,
+        acquisition_cost_piasters: costPiasters,
+        source_type: 'opening_import',
+        notes: fa.notes,
+      },
+      `onboarding_fa_${branchId}_${normKey(fa.name)}`,
+    );
+    created.fixed_assets += 1;
+  }
+
+  // 15. Supplier Opening Balances (as non-stock Supplier Bills)
+  for (const so of preview.dataset.supplier_opening_balances ?? []) {
+    const supRow = db
+      .prepare('SELECT id FROM suppliers WHERE name = ? LIMIT 1')
+      .get(so.supplier_name) as { id: string } | undefined;
+    if (!supRow) {
+      warnings.push(`تخطّي رصيد المورد "${so.supplier_name}" لعدم وجوده في شيت الموردين.`);
+      skipped.supplier_opening_balances += 1;
+      continue;
+    }
+    if (so.invoice_no) {
+      const dupBill = db
+        .prepare('SELECT id FROM supplier_bills WHERE supplier_id = ? AND supplier_invoice_no = ? AND docstatus <> 2 LIMIT 1')
+        .get(supRow.id, so.invoice_no) as { id: string } | undefined;
+      if (dupBill) {
+        skipped.supplier_opening_balances += 1;
+        continue;
+      }
+    }
+    const targetAccCode = so.account_code ?? '6010';
+    const targetAcc = db
+      .prepare('SELECT id, account_type FROM accounts WHERE code = ? OR id = ? LIMIT 1')
+      .get(targetAccCode, targetAccCode) as { id: string; account_type: string } | undefined;
+    const fallbackExp = db
+      .prepare("SELECT id FROM accounts WHERE system_role = 'operating_expense' LIMIT 1")
+      .get() as { id: string };
+    const lineAccId = targetAcc?.id ?? fallbackExp.id;
+    const lineKind = targetAcc?.account_type === 'asset' ? 'fixed_asset' : 'service_expense';
+    const amtPiasters = Math.round(so.amount_egp * 100);
+    if (amtPiasters <= 0) {
+      skipped.supplier_opening_balances += 1;
+      continue;
+    }
+    runAction('accounting.supplierBill.create', {
+      branch_id: branchId,
+      supplier_id: supRow.id,
+      supplier_invoice_no: so.invoice_no,
+      bill_date: so.bill_date ?? asOfDate,
+      notes: so.description ?? 'رصيد افتتاحي للمورد',
+      lines: [
+        {
+          line_kind: lineKind,
+          target_account_id: lineAccId,
+          description: so.description ?? `استحقاق مورد (${so.supplier_name})`,
+          quantity: 1,
+          unit_price_piasters: amtPiasters,
+          line_vat_piasters: 0,
+        },
+      ],
+    });
+    created.supplier_opening_balances += 1;
   }
 
   // Verify post-import financial & inventory parity (0 piaster variance!)

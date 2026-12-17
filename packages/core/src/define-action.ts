@@ -41,6 +41,7 @@ export interface ActionDefinition<TInput, TOutput> {
     | 'pos'
     | 'kds'
     | 'crm'
+    | 'custody'
     | 'pulse'
     | 'pilot'
     | 'reports';
@@ -683,7 +684,14 @@ export function defineAction<TInput, TOutput>(
       };
     }
 
-    options.db.exec('BEGIN IMMEDIATE;');
+    const nestedSavepoint = options.db.isTransaction
+      ? `sp_act_${crypto.randomUUID().replace(/-/g, '')}`
+      : null;
+    if (nestedSavepoint) {
+      options.db.exec(`SAVEPOINT "${nestedSavepoint}";`);
+    } else {
+      options.db.exec('BEGIN IMMEDIATE;');
+    }
     try {
       const existingAudit = findExistingAudit(
         options.db,
@@ -750,9 +758,17 @@ export function defineAction<TInput, TOutput>(
         }
       }
 
-      options.db.exec('COMMIT;');
+      if (nestedSavepoint) {
+        options.db.exec(`RELEASE "${nestedSavepoint}";`);
+      } else {
+        options.db.exec('COMMIT;');
+      }
     } catch (err) {
-      options.db.exec('ROLLBACK;');
+      if (nestedSavepoint) {
+        options.db.exec(`ROLLBACK TO "${nestedSavepoint}"; RELEASE "${nestedSavepoint}";`);
+      } else {
+        options.db.exec('ROLLBACK;');
+      }
       throw err;
     }
 

@@ -44,13 +44,13 @@ describe('Phase 9 / P9-T01: Decoupled NexCash & Catalog Availability', () => {
       const harness = new NexCorePluginHarness();
       const branchId = 'branch_br1';
 
-      // 1. Verify upcoming vertical catalog entries exist
+      // 1. Verify built-in NexCustody & upcoming vertical catalog entries exist
       const custodyManifest = harness.getManifest('nexcore.plugin.nexcustody');
       const contractingManifest = harness.getManifest('nexcore.plugin.nexcontracting');
       const furnitureManifest = harness.getManifest('nexcore.plugin.nexfurniture');
 
       expect(custodyManifest).toBeDefined();
-      expect(custodyManifest?.availability).toBe('coming_soon');
+      expect(custodyManifest?.availability).toBe('builtin');
       expect(custodyManifest?.vertical).toBe('custody');
       expect(custodyManifest?.icon).toBe('wallet');
 
@@ -64,7 +64,7 @@ describe('Phase 9 / P9-T01: Decoupled NexCash & Catalog Availability', () => {
 
       // 2. Attempting to enable a coming_soon plugin MUST throw PLUGIN_NOT_AVAILABLE
       expect(() => {
-        harness.setPluginEnabled(db, branchId, 'nexcore.plugin.nexcustody', true, {
+        harness.setPluginEnabled(db, branchId, 'nexcore.plugin.nexcontracting', true, {
           actorId: 'user_manager_1',
           deviceId: 'dev_1',
         });

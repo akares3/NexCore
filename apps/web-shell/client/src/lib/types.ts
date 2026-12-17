@@ -40,6 +40,7 @@ export type NavRoute =
   | 'purchases'
   | 'customers'
   | 'accounting'
+  | 'custody'
   | 'reports'
   | 'settings';
 
@@ -359,7 +360,7 @@ export interface PaymentEntryRecordDto {
 }
 
 export interface PartyOpenDocumentDto {
-  document_type: 'purchase_invoice' | 'sales_order';
+  document_type: 'purchase_invoice' | 'supplier_bill' | 'sales_order';
   document_id: string;
   document_number: string;
   document_date: string;
@@ -961,6 +962,13 @@ export interface AccountingOverviewData {
     payment_method: string;
     total_piasters: number;
   }>;
+  cash_and_custody_accounts?: Array<{
+    id: string;
+    code: string;
+    name: string;
+    system_role: string | null;
+  }>;
+  operational_day_cutoff_time?: string;
 }
 
 export interface BackupLogRecord {
@@ -1031,4 +1039,226 @@ export interface CartItem {
   modifier_names?: string[];
   modifiers_total_piasters?: number;
   notes?: string;
+}
+
+export interface CustodyWalletRecord {
+  wallet_id: string;
+  branch_id: string;
+  code: string;
+  name: string;
+  wallet_kind: 'main_safe' | 'sub_safe' | 'personal_custody';
+  account_id: string;
+  account_code: string;
+  account_name: string;
+  holder_name: string | null;
+  holder_user_id: string | null;
+  allow_negative: boolean;
+  is_active: boolean;
+  notes: string | null;
+  balance_piasters: number;
+  total_inflow_piasters: number;
+  total_outflow_piasters: number;
+  is_negative_owed_to_holder: boolean;
+}
+
+export interface CustodyRevenueSourceRecord {
+  revenue_source_id: string;
+  branch_id: string;
+  code: string;
+  name: string;
+  source_kind: 'tickets' | 'tenant_rent' | 'utility_recovery' | 'sub_activity' | 'other';
+  revenue_account_id: string;
+  revenue_account_code: string;
+  revenue_account_name: string;
+  default_sub_category: string | null;
+  is_active: boolean;
+  notes: string | null;
+}
+
+export type CustodyTxType =
+  | 'transfer'
+  | 'expense'
+  | 'fixed_asset'
+  | 'supplier_payment'
+  | 'employee_advance'
+  | 'advance_recovery'
+  | 'revenue_collection'
+  | 'owner_financing_in'
+  | 'owner_financing_out';
+
+export interface CustodyTransactionRecord {
+  tx_id: string;
+  tx_number: string;
+  branch_id: string;
+  tx_type: CustodyTxType;
+  operational_date: string;
+  recorded_at: string;
+  wallet_id: string;
+  wallet_name: string;
+  counterparty_wallet_id: string | null;
+  counterparty_wallet_name: string | null;
+  target_account_id: string | null;
+  target_account_name: string | null;
+  supplier_id: string | null;
+  supplier_name: string | null;
+  revenue_source_id: string | null;
+  revenue_source_name: string | null;
+  employee_name: string | null;
+  category_label: string | null;
+  sub_category_label: string | null;
+  amount_piasters: number;
+  payment_method: string;
+  ref_no: string | null;
+  description: string;
+  cost_center_id: string | null;
+  docstatus: 0 | 1 | 2;
+  reversal_of_tx_id: string | null;
+  journal_entry_id: string | null;
+  reversal_journal_entry_id: string | null;
+  payment_entry_id: string | null;
+  fixed_asset_id: string | null;
+  cancel_reason: string | null;
+  created_at: string;
+}
+
+export interface CustodySummaryData {
+  branch_id: string;
+  from_date: string;
+  to_date: string;
+  total_liquidity_piasters: number;
+  safes_liquidity_piasters: number;
+  custodies_net_piasters: number;
+  month_revenue_piasters: number;
+  month_opex_piasters: number;
+  month_net_operating_profit_piasters: number;
+  supplier_payable_piasters: number;
+  owner_financing_balance_piasters: number;
+  employee_advances_balance_piasters: number;
+  fixed_assets_total_piasters: number;
+  trial_balance_variance_piasters: number;
+  wallets: CustodyWalletRecord[];
+  revenue_by_source: Array<{ source_name: string; amount_piasters: number }>;
+  operational_day_cutoff_time: string;
+}
+
+export interface CustodySettlementReportData {
+  wallet: CustodyWalletRecord;
+  from_date: string;
+  to_date: string;
+  opening_balance_piasters: number;
+  total_inflow_piasters: number;
+  total_outflow_piasters: number;
+  direct_gl_adjustments_piasters: number;
+  closing_balance_piasters: number;
+  gl_account_balance_piasters: number;
+  variance_piasters: number;
+  system_trial_balance_variance_piasters: number;
+  inflow_count: number;
+  outflow_count: number;
+  inflow_by_source: Array<{ label: string; amount_piasters: number; count: number }>;
+  outflow_by_category: Array<{ category: string; amount_piasters: number; count: number }>;
+  outflow_by_subcategory: Array<{
+    category: string;
+    sub_category: string;
+    amount_piasters: number;
+    count: number;
+  }>;
+  daily_summary: Array<{
+    date: string;
+    inflow_piasters: number;
+    inflow_count: number;
+    outflow_piasters: number;
+    outflow_count: number;
+    net_piasters: number;
+  }>;
+  ledger_rows: Array<
+    CustodyTransactionRecord & {
+      direction: 'in' | 'out';
+      signed_amount_piasters: number;
+      running_balance_piasters: number;
+    }
+  >;
+}
+
+export interface BackofficeExpenseRecord {
+  backoffice_expense_id: string;
+  voucher_number: string;
+  branch_id: string;
+  expense_date: string;
+  expense_account_id: string;
+  expense_account_code: string;
+  expense_account_name: string;
+  paid_from_account_id: string;
+  paid_from_account_code: string;
+  paid_from_account_name: string;
+  cost_center_id: string | null;
+  amount_piasters: number;
+  payment_method: string;
+  ref_no: string | null;
+  category_label: string | null;
+  sub_category_label: string | null;
+  notes: string | null;
+  docstatus: 0 | 1 | 2;
+  amended_from: string | null;
+  journal_entry_id: string | null;
+  reversal_journal_entry_id: string | null;
+  created_at: string;
+}
+
+export interface SupplierBillLineRecord {
+  id: string;
+  line_kind: 'service_expense' | 'fixed_asset';
+  target_account_id: string;
+  description: string;
+  quantity: number;
+  unit_price_piasters: number;
+  line_vat_piasters: number;
+  asset_name?: string;
+  line_net_piasters: number;
+  line_total_piasters: number;
+  account_code: string;
+  account_name: string;
+}
+
+export interface SupplierBillRecord {
+  supplier_bill_id: string;
+  bill_number: string;
+  branch_id: string;
+  supplier_id: string;
+  supplier_name: string;
+  supplier_invoice_no: string | null;
+  bill_date: string;
+  due_date: string | null;
+  subtotal_piasters: number;
+  vat_piasters: number;
+  total_piasters: number;
+  paid_amount_piasters: number;
+  remaining_piasters: number;
+  status: 'draft' | 'posted' | 'partially_paid' | 'paid' | 'cancelled';
+  docstatus: 0 | 1 | 2;
+  amended_from: string | null;
+  cost_center_id: string | null;
+  journal_entry_id: string | null;
+  reversal_journal_entry_id: string | null;
+  notes: string | null;
+  lines: SupplierBillLineRecord[];
+}
+
+export interface FixedAssetRecord {
+  fixed_asset_id: string;
+  asset_code: string;
+  branch_id: string;
+  name: string;
+  asset_account_id: string;
+  asset_account_code: string;
+  asset_account_name: string;
+  acquisition_date: string;
+  acquisition_cost_piasters: number;
+  source_type: 'supplier_bill' | 'custody_tx' | 'opening_import' | 'manual';
+  source_id: string | null;
+  supplier_id: string | null;
+  journal_entry_id: string | null;
+  status: 'active' | 'disposed' | 'cancelled';
+  notes: string | null;
+  created_at: string;
 }

@@ -3,6 +3,8 @@ import { defineAction, executeRegisteredAction } from '@nexcore/core';
 export const PREVIEWABLE_LEDGER_ACTIONS = [
   'accounting.journal.post',
   'accounting.expense.record',
+  'accounting.backofficeExpense.create',
+  'accounting.supplierBill.create',
   'accounting.safe.transfer',
   'inventory.purchase.recordWithGl',
   'inventory.stock.reconcile',

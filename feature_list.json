@@ -406,6 +406,59 @@
           "description": "Live HTTP Web Shell & CLI/MCP parity + Plugin Entitlements (403 PLUGIN_DISABLED): /api/bootstrap exposes cost_centers, fiscal_years, and hierarchical accounts (1220), accounting.period.reopen works via HTTP /api/action with owner_pin, disabling nexcore.plugin.nexbooks returns 403 PLUGIN_DISABLED, ADR-024 exists, and packages/nexpilot remains untouched"
         }
       ]
+    },
+    "14": {
+      "name": "Phase 14 — NexCustody, Non-POS NexBooks & Manual Everything-is-a-Plugin (v2.7 Additive Schema)",
+      "tests": [
+        {
+          "test_id": "P14-T01",
+          "description": "v2.7 forward-only additive migrations (user_version = 4, idempotent re-run, 16 baseline triggers & 35 system roles intact, COA 1500..1540, 1150, 2050, 4070) and 9 builtin plugins active in Manual Mode"
+        },
+        {
+          "test_id": "P14-T02",
+          "description": "Shift-free accounting.backofficeExpense.{create,submit,cancel,amend,list} from any cash/bank/custody account with balanced GL and reversal-only cancellation"
+        },
+        {
+          "test_id": "P14-T03",
+          "description": "Arbitrary cash/bank/custody leaf COA account selection in accounting.safe.transfer and accounting.paymentEntry.create with bill allocations"
+        },
+        {
+          "test_id": "P14-T04",
+          "description": "Non-stock accounting.supplierBill.* (service_expense vs fixed_asset), duplicate invoice guard, AP aging & party statement 0-piaster reconciliation, and fixed_assets register"
+        },
+        {
+          "test_id": "P14-T05",
+          "description": "NexCustody wallet lifecycle, auto-COA hierarchy under 1001/1100, allow_negative lock enforcement, and inter-wallet transfers"
+        },
+        {
+          "test_id": "P14-T06",
+          "description": "All 4 custody.spend.record modes (expense, fixed_asset, supplier_payment, employee_advance in 1150) plus custody.advance.recover"
+        },
+        {
+          "test_id": "P14-T07",
+          "description": "Non-POS revenue sources and branch operational_day_cutoff_time (03:30) rollover date calculation"
+        },
+        {
+          "test_id": "P14-T08",
+          "description": "Owner Financing (2050) strictly gated on live Owner PIN and reversal-only cancellation preserving custody_transactions audit trail"
+        },
+        {
+          "test_id": "P14-T09",
+          "description": "Manual plugin independence: full NexBooks & NexCustody HTTP workflow with NexCash/NexKitchen disabled, plus 403 PLUGIN_DISABLED enforcement across HTTP & MCP"
+        },
+        {
+          "test_id": "P14-T10",
+          "description": "Expanded Excel onboarding importer (accounts, custody_wallets with +/- opening balance, revenue_sources, fixed_assets, supplier_opening_balances) idempotently with 0 variance"
+        },
+        {
+          "test_id": "P14-T11",
+          "description": "Generic Shadow Month monthly close verification reproducing exact October benchmark figures (-34,000 opening, 507,860 rev, 262,520 OpEx, +245,340 OpProfit, 360,000 asset, 246,200 license, 73,500 supplier pay, 287,385 owner financing, +220.00 closing) at 0-piaster variance"
+        },
+        {
+          "test_id": "P14-T12",
+          "description": "Governance & Freeze: ADR-025 exists, CLI --list equals lint:parity count, zero hardcoded benchmark names, and packages/nexpilot untouched"
+        }
+      ]
     }
   }
 }

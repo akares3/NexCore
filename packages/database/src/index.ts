@@ -23,6 +23,15 @@ export {
   isV26SchemaApplied,
 } from './migrations-v26.js';
 export type { V26MigrationResult } from './migrations-v26.js';
+export {
+  V27_SCHEMA_VERSION,
+  V27_TABLES_DDL_SQL,
+  V27_TABLE_NAMES_DROP_ORDER,
+  applyV27Phase14Migrations,
+  ensureV27Schema,
+  isV27SchemaApplied,
+} from './migrations-v27.js';
+export type { V27MigrationResult } from './migrations-v27.js';
 export { runMigration } from './migrate.js';
 export type { MigrationRunResult } from './migrate.js';
 export { runRollback } from './rollback.js';

@@ -8,16 +8,23 @@ import type {
 } from '@nexcore/plugin-harness';
 import type {
   AuthUser,
+  BackofficeExpenseRecord,
   BackupScheduleConfigDto,
   BackupSchedulerStatusDto,
   BootstrapData,
   BranchShiftControlsDto,
   CloudSyncStatusDto,
   CustomerDirectoryRecord,
+  CustodyRevenueSourceRecord,
+  CustodySettlementReportData,
+  CustodySummaryData,
+  CustodyTransactionRecord,
+  CustodyWalletRecord,
   DirectApiMaskedConfigDto,
   DocumentContextResponse,
   DocumentContextTimelineItem,
   DocumentContextType,
+  FixedAssetRecord,
   LicenseStatusSnapshot,
   PilotChatSession,
   PilotQuickPrompt,
@@ -28,6 +35,7 @@ import type {
   PublicLoginInfo,
   QuickPromptCategory,
   SecurityAutoLockConfigDto,
+  SupplierBillRecord,
   UserNexPilotPolicyDto,
 } from './types';
 
@@ -1767,4 +1775,377 @@ export async function savePilotMemoryApi(params: {
     params,
   );
   return res.memory;
+}
+
+// ============================================================
+// Phase 14: NexCustody & Non-POS NexBooks API Helpers
+// ============================================================
+export async function fetchCustodySummaryApi(params: {
+  branch_id: string;
+  from_date?: string;
+  to_date?: string;
+}): Promise<CustodySummaryData> {
+  const sp = new URLSearchParams({ branch_id: params.branch_id });
+  if (params.from_date) sp.set('from_date', params.from_date);
+  if (params.to_date) sp.set('to_date', params.to_date);
+  const res = await apiGet<{ ok: boolean } & CustodySummaryData>(
+    `/api/custody/summary?${sp.toString()}`,
+  );
+  return res;
+}
+
+export async function fetchCustodyWalletsApi(
+  branchId: string,
+  includeInactive = false,
+): Promise<CustodyWalletRecord[]> {
+  const sp = new URLSearchParams({ branch_id: branchId });
+  if (includeInactive) sp.set('include_inactive', '1');
+  const res = await apiGet<{ ok: boolean; wallets: CustodyWalletRecord[] }>(
+    `/api/custody/wallets?${sp.toString()}`,
+  );
+  return res.wallets;
+}
+
+export async function createCustodyWalletApi(params: {
+  branch_id: string;
+  name: string;
+  wallet_kind: 'main_safe' | 'sub_safe' | 'personal_custody';
+  holder_name?: string;
+  holder_user_id?: string;
+  allow_negative?: boolean;
+  opening_balance_piasters?: number;
+  opening_counterpart_account_code?: string;
+  notes?: string;
+}): Promise<CustodyWalletRecord> {
+  const res = await apiPost<{ ok: boolean; wallet: CustodyWalletRecord }>(
+    '/api/custody/wallets',
+    params,
+  );
+  return res.wallet;
+}
+
+export async function updateCustodyWalletApi(
+  walletId: string,
+  params: {
+    name?: string;
+    holder_name?: string;
+    allow_negative?: boolean;
+    is_active?: boolean;
+    notes?: string;
+  },
+): Promise<CustodyWalletRecord> {
+  const res = await apiPut<{ ok: boolean; wallet: CustodyWalletRecord }>(
+    `/api/custody/wallets/${encodeURIComponent(walletId)}`,
+    params,
+  );
+  return res.wallet;
+}
+
+export async function fetchCustodyRevenueSourcesApi(
+  branchId: string,
+  includeInactive = false,
+): Promise<CustodyRevenueSourceRecord[]> {
+  const sp = new URLSearchParams({ branch_id: branchId });
+  if (includeInactive) sp.set('include_inactive', '1');
+  const res = await apiGet<{
+    ok: boolean;
+    revenue_sources: CustodyRevenueSourceRecord[];
+  }>(`/api/custody/revenue-sources?${sp.toString()}`);
+  return res.revenue_sources;
+}
+
+export async function createCustodyRevenueSourceApi(params: {
+  branch_id: string;
+  name: string;
+  source_kind: 'tickets' | 'tenant_rent' | 'utility_recovery' | 'sub_activity' | 'other';
+  default_sub_category?: string;
+  notes?: string;
+}): Promise<CustodyRevenueSourceRecord> {
+  const res = await apiPost<{
+    ok: boolean;
+    revenue_source: CustodyRevenueSourceRecord;
+  }>('/api/custody/revenue-sources', params);
+  return res.revenue_source;
+}
+
+export async function recordCustodyTransferApi(params: {
+  branch_id: string;
+  from_wallet_id: string;
+  to_wallet_id: string;
+  amount_piasters: number;
+  operational_date?: string;
+  ref_no?: string;
+  description?: string;
+}): Promise<CustodyTransactionRecord> {
+  const res = await apiPost<{
+    ok: boolean;
+    transaction: CustodyTransactionRecord;
+  }>('/api/custody/transfers', params);
+  return res.transaction;
+}
+
+export async function recordCustodySpendApi(params: {
+  branch_id: string;
+  wallet_id: string;
+  spend_kind: 'expense' | 'fixed_asset' | 'supplier_payment' | 'employee_advance';
+  amount_piasters: number;
+  operational_date?: string;
+  target_account_id?: string;
+  asset_name?: string;
+  supplier_id?: string;
+  employee_name?: string;
+  category_label?: string;
+  sub_category_label?: string;
+  cost_center_id?: string;
+  ref_no?: string;
+  description?: string;
+}): Promise<CustodyTransactionRecord> {
+  const res = await apiPost<{
+    ok: boolean;
+    transaction: CustodyTransactionRecord;
+  }>('/api/custody/spend', params);
+  return res.transaction;
+}
+
+export async function recoverCustodyAdvanceApi(params: {
+  branch_id: string;
+  wallet_id: string;
+  amount_piasters: number;
+  employee_name: string;
+  operational_date?: string;
+  ref_no?: string;
+  description?: string;
+}): Promise<CustodyTransactionRecord> {
+  const res = await apiPost<{
+    ok: boolean;
+    transaction: CustodyTransactionRecord;
+  }>('/api/custody/advances/recover', params);
+  return res.transaction;
+}
+
+export async function recordCustodyRevenueApi(params: {
+  branch_id: string;
+  revenue_source_id: string;
+  wallet_id: string;
+  amount_piasters: number;
+  operational_date?: string;
+  payment_method?: string;
+  category_label?: string;
+  sub_category_label?: string;
+  cost_center_id?: string;
+  ref_no?: string;
+  description?: string;
+}): Promise<CustodyTransactionRecord> {
+  const res = await apiPost<{
+    ok: boolean;
+    transaction: CustodyTransactionRecord;
+  }>('/api/custody/revenues', params);
+  return res.transaction;
+}
+
+export async function recordCustodyOwnerFinancingApi(params: {
+  branch_id: string;
+  wallet_id: string;
+  direction: 'in' | 'out';
+  amount_piasters: number;
+  owner_pin: string;
+  operational_date?: string;
+  ref_no?: string;
+  description?: string;
+}): Promise<CustodyTransactionRecord> {
+  const res = await apiPost<{
+    ok: boolean;
+    transaction: CustodyTransactionRecord;
+  }>('/api/custody/owner-financing', params);
+  return res.transaction;
+}
+
+export async function fetchCustodyTransactionsApi(params: {
+  branch_id: string;
+  wallet_id?: string;
+  tx_type?: string;
+  from_date?: string;
+  to_date?: string;
+  include_cancelled?: boolean;
+}): Promise<CustodyTransactionRecord[]> {
+  const sp = new URLSearchParams({ branch_id: params.branch_id });
+  if (params.wallet_id) sp.set('wallet_id', params.wallet_id);
+  if (params.tx_type) sp.set('tx_type', params.tx_type);
+  if (params.from_date) sp.set('from_date', params.from_date);
+  if (params.to_date) sp.set('to_date', params.to_date);
+  if (params.include_cancelled === false) sp.set('include_cancelled', '0');
+  const res = await apiGet<{
+    ok: boolean;
+    transactions: CustodyTransactionRecord[];
+  }>(`/api/custody/transactions?${sp.toString()}`);
+  return res.transactions;
+}
+
+export async function cancelCustodyTransactionApi(
+  txId: string,
+  reason: string,
+): Promise<CustodyTransactionRecord> {
+  const res = await apiPost<{
+    ok: boolean;
+    transaction: CustodyTransactionRecord;
+  }>(`/api/custody/transactions/${encodeURIComponent(txId)}/cancel`, { cancel_reason: reason });
+  return res.transaction;
+}
+
+export async function fetchCustodySettlementApi(params: {
+  wallet_id: string;
+  from_date?: string;
+  to_date?: string;
+}): Promise<CustodySettlementReportData> {
+  const sp = new URLSearchParams({ wallet_id: params.wallet_id });
+  if (params.from_date) sp.set('from_date', params.from_date);
+  if (params.to_date) sp.set('to_date', params.to_date);
+  const res = await apiGet<{
+    ok: boolean;
+    settlement: CustodySettlementReportData;
+  }>(`/api/custody/reports/settlement?${sp.toString()}`);
+  return res.settlement;
+}
+
+export async function fetchBackofficeExpensesApi(
+  branchId: string,
+): Promise<BackofficeExpenseRecord[]> {
+  const res = await apiGet<{
+    ok: boolean;
+    backoffice_expenses: BackofficeExpenseRecord[];
+  }>(`/api/accounting/backoffice-expenses?branch_id=${encodeURIComponent(branchId)}`);
+  return res.backoffice_expenses;
+}
+
+export async function createBackofficeExpenseApi(params: {
+  branch_id: string;
+  expense_date?: string;
+  expense_account_id: string;
+  paid_from_account_id: string;
+  cost_center_id?: string;
+  amount_piasters: number;
+  payment_method: string;
+  ref_no?: string;
+  category_label?: string;
+  sub_category_label?: string;
+  notes?: string;
+  save_as_draft?: boolean;
+}): Promise<BackofficeExpenseRecord> {
+  const res = await apiPost<{
+    ok: boolean;
+    expense: BackofficeExpenseRecord;
+  }>('/api/accounting/backoffice-expenses', params);
+  return res.expense;
+}
+
+export async function cancelBackofficeExpenseApi(
+  expenseId: string,
+  reason: string,
+): Promise<BackofficeExpenseRecord> {
+  const res = await apiPost<{
+    ok: boolean;
+    expense: BackofficeExpenseRecord;
+  }>(`/api/accounting/backoffice-expenses/${encodeURIComponent(expenseId)}/cancel`, { cancel_reason: reason });
+  return res.expense;
+}
+
+export async function fetchSupplierBillsApi(
+  branchId: string,
+): Promise<SupplierBillRecord[]> {
+  const res = await apiGet<{
+    ok: boolean;
+    supplier_bills: SupplierBillRecord[];
+  }>(`/api/accounting/supplier-bills?branch_id=${encodeURIComponent(branchId)}`);
+  return res.supplier_bills;
+}
+
+export async function createSupplierBillApi(params: {
+  branch_id: string;
+  supplier_id: string;
+  supplier_invoice_no?: string;
+  bill_date?: string;
+  due_date?: string;
+  cost_center_id?: string;
+  notes?: string;
+  save_as_draft?: boolean;
+  lines: Array<{
+    line_kind: 'service_expense' | 'fixed_asset';
+    target_account_id: string;
+    description: string;
+    quantity: number;
+    unit_price_piasters: number;
+    line_vat_piasters: number;
+    asset_name?: string;
+  }>;
+}): Promise<SupplierBillRecord> {
+  const res = await apiPost<{
+    ok: boolean;
+    supplier_bill: SupplierBillRecord;
+  }>('/api/accounting/supplier-bills', params);
+  return res.supplier_bill;
+}
+
+export async function cancelSupplierBillApi(
+  billId: string,
+  reason: string,
+): Promise<SupplierBillRecord> {
+  const res = await apiPost<{
+    ok: boolean;
+    supplier_bill: SupplierBillRecord;
+  }>(`/api/accounting/supplier-bills/${encodeURIComponent(billId)}/cancel`, { cancel_reason: reason });
+  return res.supplier_bill;
+}
+
+export async function fetchFixedAssetsApi(
+  branchId: string,
+): Promise<FixedAssetRecord[]> {
+  const res = await apiGet<{
+    ok: boolean;
+    fixed_assets: FixedAssetRecord[];
+  }>(`/api/accounting/fixed-assets?branch_id=${encodeURIComponent(branchId)}`);
+  return res.fixed_assets;
+}
+
+export async function registerFixedAssetApi(params: {
+  branch_id: string;
+  name: string;
+  asset_account_id: string;
+  acquisition_date?: string;
+  acquisition_cost_piasters: number;
+  source_type?: 'manual';
+  paid_from_account_id?: string;
+  notes?: string;
+}): Promise<FixedAssetRecord> {
+  const res = await apiPost<{
+    ok: boolean;
+    fixed_asset: FixedAssetRecord;
+  }>('/api/accounting/fixed-assets', { source_type: 'manual', ...params });
+  return res.fixed_asset;
+}
+
+export async function fetchBranchCutoffApi(
+  branchId: string,
+): Promise<{ branch_id: string; operational_day_cutoff_time: string; current_operational_date: string }> {
+  const res = await apiGet<{
+    ok: boolean;
+    branch_id: string;
+    operational_day_cutoff_time: string;
+    current_operational_date: string;
+  }>(`/api/accounting/branch-cutoff?branch_id=${encodeURIComponent(branchId)}`);
+  return res;
+}
+
+export async function updateBranchCutoffApi(params: {
+  branch_id: string;
+  cutoff_time: string;
+}): Promise<{ branch_id: string; operational_day_cutoff_time: string }> {
+  const res = await apiPut<{
+    ok: boolean;
+    branch_id: string;
+    operational_day_cutoff_time: string;
+  }>('/api/accounting/branch-cutoff', {
+    branch_id: params.branch_id,
+    operational_day_cutoff_time: params.cutoff_time,
+  });
+  return res;
 }

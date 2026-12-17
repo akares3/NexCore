@@ -30,6 +30,7 @@ import {
   Sun,
   Truck,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -84,6 +85,8 @@ function renderSidebarIcon(iconName: string): ReactNode {
       return <Users className={cls} strokeWidth={1.5} aria-hidden="true" />;
     case 'ledger':
       return <BarChart3 className={cls} strokeWidth={1.5} aria-hidden="true" />;
+    case 'wallet':
+      return <Wallet className={cls} strokeWidth={1.5} aria-hidden="true" />;
     case 'bar-chart':
       return <SlidersHorizontal className={cls} strokeWidth={1.5} aria-hidden="true" />;
     case 'bot':
@@ -196,6 +199,8 @@ export function AppLayout(props: {
         return t('routeCustomers');
       case 'accounting':
         return t('routeAccounting');
+      case 'custody':
+        return t('routeCustody');
       case 'reports':
         return t('routeReports');
       case 'pilot':

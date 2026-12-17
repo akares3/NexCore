@@ -384,11 +384,35 @@ export const OFFICIAL_CLIENT_PLUGIN_METADATA: readonly ClientPluginMetadata[] = 
     titleEn: 'NexCustody',
     icon: 'wallet',
     navGroup: 'finance',
-    availability: 'coming_soon',
-    routes: [],
-    tiles: [],
+    availability: 'builtin',
+    routes: [
+      {
+        route: 'custody',
+        labelAr: 'العهد والخزائن',
+        labelEn: 'Custody & Safes',
+        icon: 'wallet',
+      },
+    ],
+    tiles: [
+      {
+        id: 'nexcustody-wallets',
+        route: 'custody',
+        titleKey: 'routeCustody',
+        descriptionKey: 'launcherDescCustody',
+        icon: 'wallet',
+      },
+    ],
     uiSlots: [],
-    shortcuts: [],
+    shortcuts: [
+      {
+        id: 'nexcustody.overview',
+        labelAr: 'العهد والخزائن',
+        labelEn: 'Custody & Safes',
+        keywords: ['custody', 'wallet', 'safe', 'عهدة', 'خزينة', 'تصفية'],
+        route: 'custody',
+        roles: ['owner', 'manager', 'accountant'],
+      },
+    ],
   },
   {
     pluginId: 'nexcore.plugin.nexcontracting',

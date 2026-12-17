@@ -88,6 +88,7 @@ export const UI_STRINGS = {
   routePurchases: { ar: 'المشتريات', en: 'Purchases' },
   routeCustomers: { ar: 'العملاء', en: 'Customers' },
   routeAccounting: { ar: 'الحسابات', en: 'Accounting' },
+  routeCustody: { ar: 'العهد', en: 'Custody' },
   routeReports: { ar: 'التقارير', en: 'Reports' },
   routePlugins: { ar: 'متجر الإضافات', en: 'App Store' },
   routePilot: { ar: 'NexPilot', en: 'NexPilot' },
@@ -132,6 +133,7 @@ export const UI_STRINGS = {
   launcherDescPurchases: { ar: 'الموردون وفواتير الشراء والذمم', en: 'Suppliers, purchase invoices, and payables' },
   launcherDescCustomers: { ar: 'العملاء والولاء وأرصدة الآجل', en: 'Customer profiles, loyalty, and credit' },
   launcherDescAccounting: { ar: 'الحسابات والقيود والتقارير المالية', en: 'Accounts, journals, and financial reports' },
+  launcherDescCustody: { ar: 'الخزائن والعهد والسلف والإيراد اليومي والتصفية', en: 'Safes, personal custody, advances, and daily revenue' },
   launcherDescReports: { ar: 'التقارير الديناميكية وتحليلات الربح والمخزون', en: 'Dynamic filtered reports and margin insights' },
   launcherDescPilot: { ar: 'ربط المساعد الذكي ومقترحات المالك', en: 'AI assistant setup and owner approvals' },
   launcherDescSettings: { ar: 'الفروع والفريق والطباعة والنسخ', en: 'Branches, staff, printing, and backups' },
@@ -253,6 +255,16 @@ export const UI_STRINGS = {
   pilotAccessLabel: { ar: 'صلاحيات المساعد', en: 'Pilot Access' },
   pilotDirectApiLabel: { ar: 'مفتاح API مباشر', en: 'Direct API' },
   pilotMemoryLabel: { ar: 'ذاكرة المستخدم', en: 'User Memory' },
+
+  // Phase 14 NexCustody & Non-POS Accounting
+  custodyTitle: { ar: 'العهد والخزائن', en: 'Safes & Custody' },
+  custodyTabOverview: { ar: 'ملخص السيولة', en: 'Liquidity' },
+  custodyTabWallets: { ar: 'الخزائن والعهد', en: 'Wallets' },
+  custodyTabSpend: { ar: 'الصرف والسلف', en: 'Spend' },
+  custodyTabRevenues: { ar: 'الإيراد اليومي', en: 'Daily Revenue' },
+  custodyTabSettlement: { ar: 'تصفية العهدة', en: 'Settlement' },
+  accountingTabBills: { ar: 'فواتير الموردين', en: 'Supplier Bills' },
+  accountingTabAssets: { ar: 'الأصول الثابتة', en: 'Fixed Assets' },
 } as const satisfies Record<string, BilingualText>;
 
 export type TranslationKey = keyof typeof UI_STRINGS;

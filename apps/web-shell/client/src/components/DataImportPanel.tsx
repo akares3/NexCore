@@ -26,6 +26,11 @@ interface PreviewResponse {
     suppliers: SectionCount;
     opening_stock: SectionCount;
     opening_cash: SectionCount;
+    accounts?: SectionCount;
+    custody_wallets?: SectionCount;
+    revenue_sources?: SectionCount;
+    fixed_assets?: SectionCount;
+    supplier_opening_balances?: SectionCount;
   };
   opening_summary: {
     total_stock_value_piasters: number;
@@ -204,6 +209,11 @@ export function DataImportPanel(props: {
     { key: 'suppliers', label: tx('الموردين', 'Suppliers') },
     { key: 'opening_stock', label: tx('أرصدة المخزون الافتتاحية', 'Opening Stock') },
     { key: 'opening_cash', label: tx('أرصدة الخزينة/النقدية الافتتاحية', 'Opening Cash/Safe') },
+    { key: 'accounts', label: tx('حسابات الشجرة الإضافية', 'Additional COA Accounts') },
+    { key: 'custody_wallets', label: tx('الخزائن والعهد الشخصية', 'Custody Wallets & Safes') },
+    { key: 'revenue_sources', label: tx('مصادر الإيراد', 'Revenue Sources') },
+    { key: 'fixed_assets', label: tx('الأصول الثابتة الافتتاحية', 'Opening Fixed Assets') },
+    { key: 'supplier_opening_balances', label: tx('أرصدة الموردين الافتتاحية', 'Supplier Balances') },
   ];
 
   return (
@@ -310,7 +320,7 @@ export function DataImportPanel(props: {
               </thead>
               <tbody className="divide-y divide-[var(--outline-subtle)] tabular-nums">
                 {sectionRows.map((row) => {
-                  const stat = preview.counts[row.key];
+                  const stat = preview.counts[row.key] ?? { total: 0, to_create: 0, to_skip: 0 };
                   return (
                     <tr key={row.key}>
                       <td className="px-3 py-2 font-semibold text-[var(--ink-primary)]">{row.label}</td>

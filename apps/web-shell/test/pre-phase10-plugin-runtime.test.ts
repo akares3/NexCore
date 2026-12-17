@@ -247,8 +247,9 @@ describe('Pre-Phase 10 Pillar 2: Everything-is-a-Plugin Runtime, 403 Lock, 5 Sea
         runtime_loaded_plugins: string[];
       };
     };
-    expect(bootJson.data.runtime_loaded_plugins).toHaveLength(8);
+    expect(bootJson.data.runtime_loaded_plugins).toHaveLength(9);
     expect(bootJson.data.runtime_loaded_plugins).toContain('nexcore.plugin.nexreports');
+    expect(bootJson.data.runtime_loaded_plugins).toContain('nexcore.plugin.nexcustody');
     let shiftId = bootJson.data.open_shift?.id;
     if (!shiftId) {
       const taxPolicyId =
@@ -369,6 +370,8 @@ describe('Pre-Phase 10 Pillar 2: Everything-is-a-Plugin Runtime, 403 Lock, 5 Sea
         expect(resolved).toBe('nexcore.plugin.nexstock');
       } else if (meta.name.startsWith('nexpilot.')) {
         expect(resolved).toBe('nexcore.plugin.nexpilot');
+      } else if (meta.name.startsWith('custody.')) {
+        expect(resolved).toBe('nexcore.plugin.nexcustody');
       } else if (meta.name.startsWith('pos.')) {
         expect(['nexcore.plugin.nexcash', 'nexcore.plugin.nexkitchen']).toContain(resolved);
       }

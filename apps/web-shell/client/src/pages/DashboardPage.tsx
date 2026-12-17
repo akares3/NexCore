@@ -12,17 +12,26 @@ import {
   ShoppingBag,
   Sparkles,
   TrendingUp,
+  Wallet,
 } from 'lucide-react';
 import { HorizontalBarChart, PaymentDonutChart } from '../components/Charts';
 import { ManagerPinModal, type ManagerPinApproval } from '../components/ManagerPinModal';
 import { Badge, Button, Card, Modal, PageHeader, StatCard } from '../components/UiPrimitives';
-import { apiGet, apiPost, resetSystemDatabase } from '../lib/api';
+import {
+  apiGet,
+  apiPost,
+  fetchCustodySummaryApi,
+  resetSystemDatabase,
+} from '../lib/api';
 import { formatEgp, formatNumber, translateErrorAr } from '../lib/format';
 import { useI18n } from '../lib/i18n';
+import { isBootstrapPluginEnabled } from '../lib/uxHelpers';
 import { PluginSlotHost } from '../plugins/slot-registry';
 import type {
+  AccountingOverviewData,
   AuthUser,
   BootstrapData,
+  CustodySummaryData,
   NavRoute,
   OwnerSummaryData,
   ProposalRecord,
@@ -37,7 +46,12 @@ export function DashboardPage(props: {
   notify: (kind: 'success' | 'error' | 'info', text: string) => void;
 }): JSX.Element {
   const { t, tx } = useI18n();
+  const isPosEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexcash');
+  const isCustodyEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexcustody');
+  const isStockEnabled = isBootstrapPluginEnabled(props.bootstrap, 'nexcore.plugin.nexstock');
   const [ownerData, setOwnerData] = useState<OwnerSummaryData | null>(null);
+  const [custodySummary, setCustodySummary] = useState<CustodySummaryData | null>(null);
+  const [accOverview, setAccOverview] = useState<AccountingOverviewData | null>(null);
   const [loadingOwner, setLoadingOwner] = useState<boolean>(false);
   const [resetModalMode, setResetModalMode] = useState<'empty' | 'demo' | null>(null);
   const [newOrgName, setNewOrgName] = useState<string>('شركتي الجديدة');
@@ -52,16 +66,40 @@ export function DashboardPage(props: {
   const loadOwnerSummary = async (): Promise<void> => {
     setLoadingOwner(true);
     try {
-      const res = await apiGet<{ ok: boolean; error?: string } & OwnerSummaryData>(
-        `/api/owner/summary?branch_id=${encodeURIComponent(props.bootstrap.active_branch_id)}`,
-      );
-      setOwnerData({
-        branch_id: res.branch_id,
-        summary: res.summary,
-        parity: res.parity,
-        stock_parity: res.stock_parity,
-        outbox_counts: res.outbox_counts,
-      });
+      const today = new Date().toISOString().slice(0, 10);
+      const monthStart = `${today.slice(0, 7)}-01`;
+      const [ownerRes, custodyRes, accRes] = await Promise.all([
+        apiGet<{ ok: boolean; error?: string } & OwnerSummaryData>(
+          `/api/owner/summary?branch_id=${encodeURIComponent(props.bootstrap.active_branch_id)}`,
+        ).catch(() => null),
+        isCustodyEnabled
+          ? fetchCustodySummaryApi({
+              branch_id: props.bootstrap.active_branch_id,
+              from_date: monthStart,
+              to_date: today,
+            }).catch(() => null)
+          : Promise.resolve(null),
+        !isPosEnabled
+          ? apiGet<{ ok: boolean } & AccountingOverviewData>(
+              `/api/accounting/overview?branch_id=${encodeURIComponent(props.bootstrap.active_branch_id)}&from_date=${encodeURIComponent(monthStart)}&to_date=${encodeURIComponent(today)}`,
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (ownerRes) {
+        setOwnerData({
+          branch_id: ownerRes.branch_id,
+          summary: ownerRes.summary,
+          parity: ownerRes.parity,
+          stock_parity: ownerRes.stock_parity,
+          outbox_counts: ownerRes.outbox_counts,
+        });
+      }
+      if (custodyRes) {
+        setCustodySummary(custodyRes);
+      }
+      if (accRes?.balances) {
+        setAccOverview(accRes);
+      }
     } catch {
       // Non-fatal while initializing
     } finally {
@@ -71,7 +109,7 @@ export function DashboardPage(props: {
 
   useEffect(() => {
     void loadOwnerSummary();
-  }, [props.bootstrap.active_branch_id, props.bootstrap.setup_progress.orders_count]);
+  }, [props.bootstrap.active_branch_id, props.bootstrap.setup_progress.orders_count, isPosEnabled, isCustodyEnabled]);
 
   const progress = props.bootstrap.setup_progress;
   const checklist: Array<{
@@ -114,14 +152,18 @@ export function DashboardPage(props: {
       route: 'purchases',
       cta: 'تسجيل شراء',
     },
-    {
-      key: 'sales',
-      title: '5. فتح الوردية وإتمام أول فاتورة بيع بالـ POS',
-      detail: `فواتير مكتملة: ${progress.orders_count} فاتورة`,
-      done: progress.orders_count >= 1,
-      route: 'pos',
-      cta: 'فتح الكاشير',
-    },
+    ...(isPosEnabled
+      ? [
+          {
+            key: 'sales',
+            title: '5. فتح الوردية وإتمام أول فاتورة بيع بالـ POS',
+            detail: `فواتير مكتملة: ${progress.orders_count} فاتورة`,
+            done: progress.orders_count >= 1,
+            route: 'pos' as NavRoute,
+            cta: 'فتح الكاشير',
+          },
+        ]
+      : []),
   ];
 
   const completedSteps = checklist.filter((c) => c.done).length;
@@ -234,70 +276,148 @@ export function DashboardPage(props: {
             >
               {t('refresh')}
             </Button>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={() => props.onNavigate('pos')}
-              icon={<ShoppingBag className="h-4 w-4" />}
-            >
-              {t('routePos')}
-            </Button>
+            {isPosEnabled ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => props.onNavigate('pos')}
+                icon={<ShoppingBag className="h-4 w-4" />}
+              >
+                {t('routePos')}
+              </Button>
+            ) : (
+              <>
+                {isCustodyEnabled ? (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => props.onNavigate('custody')}
+                    icon={<Wallet className="h-4 w-4" />}
+                  >
+                    {t('routeCustody')}
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => props.onNavigate('accounting')}
+                >
+                  {t('routeAccounting')}
+                </Button>
+              </>
+            )}
           </>
         }
       />
 
-      {/* Top KPI Cards First (Clean Executive Overview) */}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard
-          label={tx('إجمالي مبيعات الفرع', 'Branch Sales')}
-          value={formatEgp(ownerData?.summary.total_sales_piasters ?? 0)}
-          hint={tx(
-            `${formatNumber(ownerData?.summary.completed_orders_count ?? 0)} فاتورة مكتملة`,
-            `${formatNumber(ownerData?.summary.completed_orders_count ?? 0)} completed invoices`,
-          )}
-          icon={<TrendingUp className="h-5 w-5" />}
-          tone="info"
-        />
-        <StatCard
-          label={tx('نقدية الدرج المتوقعة', 'Expected Drawer Cash')}
-          value={formatEgp(
-            props.bootstrap.open_shift
-              ? (ownerData?.summary.open_shift_expected_cash_piasters ??
-                  ownerData?.summary.expected_cash_total_piasters ??
-                  0)
-              : (ownerData?.summary.expected_cash_total_piasters ?? 0),
-          )}
-          hint={
-            props.bootstrap.open_shift
-              ? tx('الوردية المفتوحة + المبيعات النقدية', 'Open shift + cash sales')
-              : tx('إجمالي نقدية الورديات المتوقعة', 'All shifts expected cash')
-          }
-          icon={<FileCheck2 className="h-5 w-5" />}
-          tone="success"
-        />
-        <StatCard
-          label={tx('إجمالي المخزون بكل المخازن', 'Total Stock Units')}
-          value={tx(`${formatNumber(totalPieces)} قطعة`, `${formatNumber(totalPieces)} pcs`)}
-          hint={tx(
-            `${props.bootstrap.stock_matrix.items.length} صنف مسجّل`,
-            `${props.bootstrap.stock_matrix.items.length} active items`,
-          )}
-          icon={<Boxes className="h-5 w-5" />}
-          tone="neutral"
-        />
-        <StatCard
-          label={tx('نواقص تحتاج تغذية', 'Low Stock Items')}
-          value={formatNumber(lowStockItems.length)}
-          hint={
-            ownerData?.parity.ok && ownerData?.stock_parity.ok
-              ? tx('تطابق المحاسبة والمخزون: 0 قرش فرق', 'GL & Stock parity: 0 diff')
-              : tx('مراجعة حالة التطابق', 'Check parity status')
-          }
-          icon={<AlertTriangle className="h-5 w-5" />}
-          tone={lowStockItems.length > 0 ? 'warning' : 'success'}
-        />
-      </div>
+      {/* Top KPI Cards First (Adaptive for POS vs General Business Mode) */}
+      {isPosEnabled ? (
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <StatCard
+            label={tx('إجمالي مبيعات الفرع', 'Branch Sales')}
+            value={formatEgp(ownerData?.summary.total_sales_piasters ?? 0)}
+            hint={tx(
+              `${formatNumber(ownerData?.summary.completed_orders_count ?? 0)} فاتورة مكتملة`,
+              `${formatNumber(ownerData?.summary.completed_orders_count ?? 0)} completed invoices`,
+            )}
+            icon={<TrendingUp className="h-5 w-5" />}
+            tone="info"
+          />
+          <StatCard
+            label={tx('نقدية الدرج المتوقعة', 'Expected Drawer Cash')}
+            value={formatEgp(
+              props.bootstrap.open_shift
+                ? (ownerData?.summary.open_shift_expected_cash_piasters ??
+                    ownerData?.summary.expected_cash_total_piasters ??
+                    0)
+                : (ownerData?.summary.expected_cash_total_piasters ?? 0),
+            )}
+            hint={
+              props.bootstrap.open_shift
+                ? tx('الوردية المفتوحة + المبيعات النقدية', 'Open shift + cash sales')
+                : tx('إجمالي نقدية الورديات المتوقعة', 'All shifts expected cash')
+            }
+            icon={<FileCheck2 className="h-5 w-5" />}
+            tone="success"
+          />
+          <StatCard
+            label={tx('إجمالي المخزون بكل المخازن', 'Total Stock Units')}
+            value={tx(`${formatNumber(totalPieces)} قطعة`, `${formatNumber(totalPieces)} pcs`)}
+            hint={tx(
+              `${props.bootstrap.stock_matrix.items.length} صنف مسجّل`,
+              `${props.bootstrap.stock_matrix.items.length} active items`,
+            )}
+            icon={<Boxes className="h-5 w-5" />}
+            tone="neutral"
+          />
+          <StatCard
+            label={tx('نواقص تحتاج تغذية', 'Low Stock Items')}
+            value={formatNumber(lowStockItems.length)}
+            hint={
+              ownerData?.parity.ok && ownerData?.stock_parity.ok
+                ? tx('تطابق المحاسبة والمخزون: 0 قرش فرق', 'GL & Stock parity: 0 diff')
+                : tx('مراجعة حالة التطابق', 'Check parity status')
+            }
+            icon={<AlertTriangle className="h-5 w-5" />}
+            tone={lowStockItems.length > 0 ? 'warning' : 'success'}
+          />
+        </div>
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <StatCard
+            label={tx('إجمالي السيولة والخزائن', 'Total Liquidity')}
+            value={formatEgp(custodySummary?.total_liquidity_piasters ?? 0)}
+            hint={tx(
+              `خزائن: ${formatEgp(custodySummary?.safes_liquidity_piasters ?? 0)} · عهد: ${formatEgp(custodySummary?.custodies_net_piasters ?? 0)}`,
+              `Safes: ${formatEgp(custodySummary?.safes_liquidity_piasters ?? 0)}`,
+            )}
+            icon={<Wallet className="h-5 w-5" />}
+            tone="info"
+          />
+          <StatCard
+            label={tx('إيرادات الشهر التشغيلية', 'Monthly Revenue')}
+            value={formatEgp(
+              custodySummary?.month_revenue_piasters ?? accOverview?.pnl.total_revenue_piasters ?? 0,
+            )}
+            hint={tx('من مصادر الإيراد التشغيلية والنشاط', 'From non-POS revenue sources & GL')}
+            icon={<TrendingUp className="h-5 w-5" />}
+            tone="success"
+          />
+          <StatCard
+            label={tx('صافي التشغيل للمدة', 'Net Operating Profit')}
+            value={formatEgp(
+              custodySummary?.month_net_operating_profit_piasters ??
+                accOverview?.pnl.net_profit_piasters ??
+                0,
+            )}
+            hint={tx(
+              `مصروفات تشغيلية: ${formatEgp(custodySummary?.month_opex_piasters ?? accOverview?.pnl.total_expense_piasters ?? 0)}`,
+              `OpEx: ${formatEgp(custodySummary?.month_opex_piasters ?? accOverview?.pnl.total_expense_piasters ?? 0)}`,
+            )}
+            icon={<FileCheck2 className="h-5 w-5" />}
+            tone={
+              (custodySummary?.month_net_operating_profit_piasters ??
+                accOverview?.pnl.net_profit_piasters ??
+                0) >= 0
+                ? 'success'
+                : 'warning'
+            }
+          />
+          <StatCard
+            label={tx('مستحقات الموردين (2010)', 'Supplier Payables (2010)')}
+            value={formatEgp(custodySummary?.supplier_payable_piasters ?? 0)}
+            hint={tx(
+              `أصول ثابتة: ${formatEgp(custodySummary?.fixed_assets_total_piasters ?? 0)}`,
+              `Fixed assets: ${formatEgp(custodySummary?.fixed_assets_total_piasters ?? 0)}`,
+            )}
+            icon={<Boxes className="h-5 w-5" />}
+            tone="neutral"
+          />
+        </div>
+      )}
 
       {/* Compact Single-Row System & Data Status Strip (Onboarding Checklist Collapsible) */}
       <Card className="px-4 py-3">
@@ -413,62 +533,82 @@ export function DashboardPage(props: {
           <div className="mb-4 flex items-center justify-between">
             <div>
               <h3 className="text-sm font-bold text-[var(--ink-primary)]">
-                توزيع المبيعات حسب وسيلة الدفع
+                {isPosEnabled
+                  ? tx('توزيع المبيعات حسب وسيلة الدفع', 'Sales by Payment Method')
+                  : tx('إيرادات الشهر حسب المصدر', 'Monthly Revenue by Source')}
               </h3>
-              <p className="text-xs text-[var(--ink-muted)]">تجميع لحظي من فواتير الفرع النشط</p>
+              <p className="text-xs text-[var(--ink-muted)]">
+                {isPosEnabled
+                  ? tx('تجميع لحظي من فواتير الفرع النشط', 'Real-time branch invoice split')
+                  : tx('تجميع لحظي من مصادر الإيراد والخزائن', 'Non-POS operating revenue split')}
+              </p>
             </div>
             <button
               type="button"
-              onClick={() => props.onNavigate('accounting')}
+              onClick={() => props.onNavigate(isPosEnabled ? 'accounting' : isCustodyEnabled ? 'custody' : 'accounting')}
               className="text-xs font-bold text-[var(--ink-primary)] underline-offset-4 hover:underline"
             >
-              التفاصيل المالية ←
+              {tx('التفاصيل المالية ←', 'Financial Details ←')}
             </button>
           </div>
-          <PaymentDonutChart
-            slices={[
-              {
-                label: 'نقدي (كاش)',
-                valuePiasters: ownerData?.summary.cash_sales_piasters ?? 0,
-                color: '#171717',
-              },
-              {
-                label: 'فيزا / بطاقة',
-                valuePiasters: ownerData?.summary.card_sales_piasters ?? 0,
-                color: '#0369a1',
-              },
-              {
-                label: 'محفظة إلكترونية',
-                valuePiasters: ownerData?.summary.wallet_sales_piasters ?? 0,
-                color: '#146c43',
-              },
-              {
-                label: 'إنستاباي InstaPay',
-                valuePiasters: ownerData?.summary.instapay_sales_piasters ?? 0,
-                color: '#9a3412',
-              },
-            ]}
-          />
+          {isPosEnabled ? (
+            <PaymentDonutChart
+              slices={[
+                {
+                  label: 'نقدي (كاش)',
+                  valuePiasters: ownerData?.summary.cash_sales_piasters ?? 0,
+                  color: '#171717',
+                },
+                {
+                  label: 'فيزا / بطاقة',
+                  valuePiasters: ownerData?.summary.card_sales_piasters ?? 0,
+                  color: '#0369a1',
+                },
+                {
+                  label: 'محفظة إلكترونية',
+                  valuePiasters: ownerData?.summary.wallet_sales_piasters ?? 0,
+                  color: '#146c43',
+                },
+                {
+                  label: 'إنستاباي InstaPay',
+                  valuePiasters: ownerData?.summary.instapay_sales_piasters ?? 0,
+                  color: '#9a3412',
+                },
+              ]}
+            />
+          ) : (
+            <HorizontalBarChart
+              items={(custodySummary?.revenue_by_source ?? []).map((rs) => ({
+                label: rs.source_name,
+                sublabel: tx('إيراد تشغيلي', 'Operating revenue'),
+                value: Math.max(rs.amount_piasters, 0),
+                formattedValue: formatEgp(rs.amount_piasters),
+                colorClass: 'bg-[var(--ink-primary)]',
+              }))}
+            />
+          )}
         </Card>
 
-        <Card className="p-5">
-          <div className="mb-4 flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-bold text-[var(--ink-primary)]">
-                توزيع الكميات وقيمة المخزون بالمخازن
-              </h3>
-              <p className="text-xs text-[var(--ink-muted)]">الرصيد الفعلي المتاح في كل مخزن</p>
+        {isStockEnabled ? (
+          <Card className="p-5">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                  توزيع الكميات وقيمة المخزون بالمخازن
+                </h3>
+                <p className="text-xs text-[var(--ink-muted)]">الرصيد الفعلي المتاح في كل مخزن</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => props.onNavigate('stock')}
+                className="text-xs font-bold text-[var(--ink-primary)] underline-offset-4 hover:underline"
+              >
+                مصفوفة الفروع ←
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => props.onNavigate('stock')}
-              className="text-xs font-bold text-[var(--ink-primary)] underline-offset-4 hover:underline"
-            >
-              مصفوفة الفروع ←
-            </button>
-          </div>
-          <HorizontalBarChart items={stockByWarehouse} />
-        </Card>
+            <HorizontalBarChart items={stockByWarehouse} />
+          </Card>
+        ) : null}
       </div>
 
       {/* Bottom Row: Low Stock Table + NexPilot AI Dry-Run Proposals */}

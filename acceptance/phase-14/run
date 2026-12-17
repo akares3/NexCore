@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export NEXCORE_ACCEPTANCE_DIR="${NEXCORE_ACCEPTANCE_DIR:-$HOME/nexcore-acceptance}"
+node scripts/verify-signoff.mjs --phase 13
+test -z "$(git status --porcelain)"
+pnpm verify && node scripts/lint-forbidden.mjs && node scripts/lint-plugin-boundaries.mjs
+pnpm scan:dead && pnpm weigh:dist && pnpm test:mutation
+pnpm docs:sync && pnpm docs:check
+pnpm test:e2e
+mkdir -p "$NEXCORE_ACCEPTANCE_DIR/phase-14"
+pnpm vitest run --reporter=junit --outputFile="$NEXCORE_ACCEPTANCE_DIR/phase-14/junit.xml"
+pnpm vitest run apps/web-shell/test/phase14-nexcustody-non-pos.test.ts
+test -s docs/architecture/adr/ADR-025-phase14-nexcustody-non-pos-erp.md
+
+# Verify CLI --list matches lint:parity (zero drift) and zero CDN refs in offline build assets
+node - <<'EOF'
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const cliOut = JSON.parse(execFileSync('node', ['packages/core/dist/cli.js', '--list', '--json'], { encoding: 'utf8' }));
+const parityOut = execFileSync('node', ['scripts/lint-agent-parity.mjs'], { encoding: 'utf8' });
+const match = parityOut.match(/(\d+)\s+registered actions/);
+if (!match || Number(match[1]) !== cliOut.count) {
+  throw new Error(`CLI parity count mismatch: cli=${cliOut.count} vs lint:parity=${match ? match[1] : 'unknown'}`);
+}
+const targets = [];
+for (const baseDir of ['apps/web-shell/dist/public', 'apps/owner-pwa/public']) {
+  if (!fs.existsSync(path.join(baseDir, 'index.html'))) {
+    throw new Error('Missing built offline index.html in ' + baseDir);
+  }
+  for (const entry of fs.readdirSync(baseDir, { recursive: true })) {
+    const full = path.join(baseDir, String(entry));
+    if (fs.statSync(full).isFile() && /\.(html|js|css|webmanifest)$/i.test(full)) {
+      targets.push(full);
+    }
+  }
+}
+for (const file of targets) {
+  const text = fs.readFileSync(file, 'utf8');
+  if (/(fonts\.googleapis|fonts\.gstatic|cdn\.|unpkg\.com|jsdelivr\.net)/i.test(text)) {
+    throw new Error('Disallowed CDN reference in offline build asset: ' + file);
+  }
+}
+console.log(`Offline zero-CDN & CLI parity (${cliOut.count} actions) verified across ${targets.length} files`);
+EOF
+
+# Verify non-regression across Phase 0..13 and full Phase 14 manifest P14-T01..P14-T12
+for p in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do
+  node scripts/verify-manifest.mjs --phase "$p" --manifest feature_list.json --junit "$NEXCORE_ACCEPTANCE_DIR/phase-14/junit.xml"
+done
+node scripts/write-acceptance-result.mjs --phase 14 --junit "$NEXCORE_ACCEPTANCE_DIR/phase-14/junit.xml" --out "$NEXCORE_ACCEPTANCE_DIR/phase-14/acceptance-result.json"
+test -z "$(git status --porcelain)"

@@ -68,8 +68,29 @@ export const nexbooksServerPlugin: RuntimePluginDefinition = {
       pluginId: 'nexcore.plugin.nexbooks',
       matches: (method, pathname) =>
         (method === 'GET' &&
-          (pathname === '/api/accounting/overview' || pathname === '/api/accounting/export')) ||
-        (method === 'POST' && pathname === '/api/accounting/ledger-preview'),
+          (pathname === '/api/accounting/overview' ||
+            pathname === '/api/accounting/export' ||
+            pathname === '/api/accounting/backoffice-expenses' ||
+            pathname === '/api/accounting/supplier-bills' ||
+            pathname === '/api/accounting/fixed-assets' ||
+            pathname === '/api/accounting/branch-cutoff')) ||
+        (method === 'POST' &&
+          (pathname === '/api/accounting/ledger-preview' ||
+            pathname === '/api/accounting/backoffice-expenses' ||
+            (pathname.startsWith('/api/accounting/backoffice-expenses/') &&
+              (pathname.endsWith('/submit') ||
+                pathname.endsWith('/cancel') ||
+                pathname.endsWith('/amend'))) ||
+            pathname === '/api/accounting/supplier-bills' ||
+            (pathname.startsWith('/api/accounting/supplier-bills/') &&
+              (pathname.endsWith('/submit') ||
+                pathname.endsWith('/cancel') ||
+                pathname.endsWith('/amend'))) ||
+            pathname === '/api/accounting/fixed-assets' ||
+            (pathname.startsWith('/api/accounting/fixed-assets/') &&
+              pathname.endsWith('/dispose')) ||
+            pathname === '/api/accounting/branch-cutoff')) ||
+        (method === 'PUT' && pathname === '/api/accounting/branch-cutoff'),
       async handle(reqCtx) {
         const { method, pathname, req, reqUrl, res, db, session, defaultBranchId, defaultDeviceId } = reqCtx;
         reqCtx.requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
@@ -113,6 +134,152 @@ export const nexbooksServerPlugin: RuntimePluginDefinition = {
         );
         reqCtx.assertBranchAccess(session, branchId);
         const deviceId = reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId);
+        const execCtx = {
+          db,
+          actorType: 'user' as const,
+          actorId: session.userId,
+          deviceId,
+          enforcePluginEntitlements: true,
+          branchId,
+        };
+
+        if (method === 'GET' && pathname === '/api/accounting/backoffice-expenses') {
+          const data = executeRegisteredAction(
+            'accounting.backofficeExpense.list',
+            { branch_id: branchId },
+            execCtx,
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, ...(data as Record<string, unknown>) });
+          return;
+        }
+        if (method === 'POST' && pathname === '/api/accounting/backoffice-expenses') {
+          const body = await reqCtx.readJsonBody(req);
+          const data = executeRegisteredAction(
+            'accounting.backofficeExpense.create',
+            { ...body, branch_id: branchId },
+            execCtx,
+          ).data;
+          reqCtx.sendJson(res, 201, { ok: true, expense: data });
+          return;
+        }
+        if (method === 'POST' && pathname.startsWith('/api/accounting/backoffice-expenses/')) {
+          const body = await reqCtx.readJsonBody(req);
+          const parts = pathname.slice('/api/accounting/backoffice-expenses/'.length).split('/');
+          const expenseId = decodeURIComponent(parts[0] ?? '').trim();
+          const op = parts[1];
+          const actionName =
+            op === 'submit'
+              ? 'accounting.backofficeExpense.submit'
+              : op === 'cancel'
+                ? 'accounting.backofficeExpense.cancel'
+                : 'accounting.backofficeExpense.amend';
+          const data = executeRegisteredAction(
+            actionName,
+            { ...body, backoffice_expense_id: expenseId },
+            execCtx,
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, expense: data });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/accounting/supplier-bills') {
+          const data = executeRegisteredAction(
+            'accounting.supplierBill.list',
+            {
+              branch_id: branchId,
+              supplier_id: reqUrl.searchParams.get('supplier_id') ?? undefined,
+            },
+            execCtx,
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, ...(data as Record<string, unknown>) });
+          return;
+        }
+        if (method === 'POST' && pathname === '/api/accounting/supplier-bills') {
+          const body = await reqCtx.readJsonBody(req);
+          const data = executeRegisteredAction(
+            'accounting.supplierBill.create',
+            { ...body, branch_id: branchId },
+            execCtx,
+          ).data;
+          reqCtx.sendJson(res, 201, { ok: true, supplier_bill: data });
+          return;
+        }
+        if (method === 'POST' && pathname.startsWith('/api/accounting/supplier-bills/')) {
+          const body = await reqCtx.readJsonBody(req);
+          const parts = pathname.slice('/api/accounting/supplier-bills/'.length).split('/');
+          const billId = decodeURIComponent(parts[0] ?? '').trim();
+          const op = parts[1];
+          const actionName =
+            op === 'submit'
+              ? 'accounting.supplierBill.submit'
+              : op === 'cancel'
+                ? 'accounting.supplierBill.cancel'
+                : 'accounting.supplierBill.amend';
+          const data = executeRegisteredAction(
+            actionName,
+            { ...body, supplier_bill_id: billId },
+            execCtx,
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, supplier_bill: data });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/accounting/fixed-assets') {
+          const data = executeRegisteredAction(
+            'accounting.fixedAsset.list',
+            { branch_id: branchId },
+            execCtx,
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, ...(data as Record<string, unknown>) });
+          return;
+        }
+        if (method === 'POST' && pathname === '/api/accounting/fixed-assets') {
+          const body = await reqCtx.readJsonBody(req);
+          const data = executeRegisteredAction(
+            'accounting.fixedAsset.register',
+            { ...body, branch_id: branchId },
+            execCtx,
+          ).data;
+          reqCtx.sendJson(res, 201, { ok: true, fixed_asset: data });
+          return;
+        }
+        if (
+          method === 'POST' &&
+          pathname.startsWith('/api/accounting/fixed-assets/') &&
+          pathname.endsWith('/dispose')
+        ) {
+          const assetId = decodeURIComponent(
+            pathname.slice('/api/accounting/fixed-assets/'.length, -'/dispose'.length),
+          ).trim();
+          const body = await reqCtx.readJsonBody(req);
+          const data = executeRegisteredAction(
+            'accounting.fixedAsset.dispose',
+            { ...body, fixed_asset_id: assetId },
+            execCtx,
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, fixed_asset: data });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/accounting/branch-cutoff') {
+          const data = executeRegisteredAction(
+            'accounting.branchCutoff.get',
+            { branch_id: branchId },
+            execCtx,
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, ...(data as Record<string, unknown>) });
+          return;
+        }
+        if ((method === 'POST' || method === 'PUT') && pathname === '/api/accounting/branch-cutoff') {
+          const body = await reqCtx.readJsonBody(req);
+          const data = executeRegisteredAction(
+            'accounting.branchCutoff.set',
+            { ...body, branch_id: branchId },
+            execCtx,
+          ).data;
+          reqCtx.sendJson(res, 200, { ok: true, ...(data as Record<string, unknown>) });
+          return;
+        }
 
         if (pathname === '/api/accounting/overview') {
           const now = new Date();

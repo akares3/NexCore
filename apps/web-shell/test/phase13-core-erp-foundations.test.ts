@@ -2292,14 +2292,24 @@ describe('Phase 13-Core — ERPNext-Aligned Accounting & Inventory Foundations (
       for (const depPlugin of [
         'nexcore.plugin.nexpulse',
         'nexcore.plugin.nexreports',
+        'nexcore.plugin.nexkitchen',
         'nexcore.plugin.nexcash',
+        'nexcore.plugin.nexcustody',
         'nexcore.plugin.nexbooks',
       ]) {
         if (harnessBr2.isPluginEnabled(db, branch2Setup.branch_id, depPlugin)) {
-          harnessBr2.setPluginEnabled(db, branch2Setup.branch_id, depPlugin, false, {
-            actorId: 'user_owner_default',
-            deviceId: branch2Setup.device_id,
-          });
+          harnessBr2.setPluginEnabled(
+            db,
+            branch2Setup.branch_id,
+            depPlugin,
+            false,
+            {
+              actorId: 'user_owner_default',
+              deviceId: branch2Setup.device_id,
+            },
+            {},
+            { cascadeDependents: true },
+          );
         }
       }
       // Unscoped call (branchId: null, enforcePluginEntitlements: 'explicit_only') MUST still resolve branch_br2 and throw PLUGIN_DISABLED!
@@ -2323,14 +2333,24 @@ describe('Phase 13-Core — ERPNext-Aligned Accounting & Inventory Foundations (
       for (const depPlugin of [
         'nexcore.plugin.nexpulse',
         'nexcore.plugin.nexreports',
+        'nexcore.plugin.nexkitchen',
         'nexcore.plugin.nexcash',
+        'nexcore.plugin.nexcustody',
         'nexcore.plugin.nexbooks',
       ]) {
         if (harness.isPluginEnabled(db, 'branch_br1', depPlugin)) {
-          harness.setPluginEnabled(db, 'branch_br1', depPlugin, false, {
-            actorId: 'user_owner_default',
-            deviceId: 'device_srv_br1',
-          });
+          harness.setPluginEnabled(
+            db,
+            'branch_br1',
+            depPlugin,
+            false,
+            {
+              actorId: 'user_owner_default',
+              deviceId: 'device_srv_br1',
+            },
+            {},
+            { cascadeDependents: true },
+          );
         }
       }
 

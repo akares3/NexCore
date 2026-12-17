@@ -3,7 +3,11 @@ import '@nexcore/accounting';
 import '@nexcore/inventory';
 import '@nexcore/pos';
 import { executeRegisteredAction, hashPinOrPassword } from '@nexcore/core';
-import { applySchemaAndSeeds, applyV26CoreMigrations } from '@nexcore/database';
+import {
+  applySchemaAndSeeds,
+  applyV26CoreMigrations,
+  applyV27Phase14Migrations,
+} from '@nexcore/database';
 import { NexCorePluginHarness, createDryRunProposal } from '@nexcore/plugin-harness';
 
 export interface CairoDemoSeedResult {
@@ -60,6 +64,7 @@ export function seedFreshCompanyDatabase(
     applySchemaAndSeeds(db);
   }
   applyV26CoreMigrations(db);
+  applyV27Phase14Migrations(db);
 
   const orgName = options?.organizationName?.trim() || 'شركتي الجديدة — NexCore';
   const branchName = options?.branchName?.trim() || 'الفرع الرئيسي';
@@ -80,11 +85,16 @@ export function seedFreshCompanyDatabase(
   seedDefaultExpenseCategories(db);
 
   const harness = new NexCorePluginHarness();
-  harness.applyVerticalPreset(db, 'branch_br1', 'retail', {
-    actorId: 'user_owner_default',
-    deviceId: 'device_srv_br1',
-    idempotencyKeyPrefix: 'fresh_init_retail',
-  });
+  const builtinOrdered = harness
+    .listPlugins(db, 'branch_br1')
+    .filter((p) => p.manifest.availability === 'builtin');
+  for (const p of builtinOrdered) {
+    harness.setPluginEnabled(db, 'branch_br1', p.manifest.id, true, {
+      actorId: 'user_owner_default',
+      deviceId: 'device_srv_br1',
+      idempotencyKeyPrefix: `fresh_init_manual:${p.manifest.id}`,
+    });
+  }
 
   db.prepare(
     `INSERT OR REPLACE INTO settings (key, branch_id, value_json, updated_at)
@@ -114,6 +124,7 @@ export function seedCairoDemoDatabase(db: DatabaseSync): CairoDemoSeedResult {
     applySchemaAndSeeds(db);
   }
   applyV26CoreMigrations(db);
+  applyV27Phase14Migrations(db);
 
   const modeRow = db
     .prepare("SELECT value_json FROM settings WHERE key = 'app:data_mode'")

@@ -318,6 +318,11 @@ describe('Station 3 — Generic Excel Data Importer & Full Cafe/Restaurant Shado
         suppliers: 0,
         opening_stock: 0,
         opening_cash: 0,
+        accounts: 0,
+        custody_wallets: 0,
+        revenue_sources: 0,
+        fixed_assets: 0,
+        supplier_opening_balances: 0,
       });
       expect(out2.skipped.items).toBe(4);
       expect(out2.skipped.opening_stock).toBe(5);
