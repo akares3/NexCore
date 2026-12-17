@@ -473,6 +473,11 @@ export const accountingBackofficeExpenseSubmitAction = defineAction<
     if (!row) {
       throw new Error(`BACKOFFICE_EXPENSE_NOT_FOUND: '${input.backoffice_expense_id}'`);
     }
+    if (ctx.branchId && row.branch_id !== ctx.branchId) {
+      throw new Error(
+        `CROSS_BRANCH: backoffice expense '${row.id}' belongs to '${row.branch_id}', not '${ctx.branchId}'`,
+      );
+    }
     if (row.docstatus !== 0) {
       throw new Error(
         `BACKOFFICE_EXPENSE_NOT_DRAFT: '${row.voucher_number}' has docstatus=${String(row.docstatus)}`,
@@ -522,6 +527,11 @@ export const accountingBackofficeExpenseCancelAction = defineAction<
       .get(input.backoffice_expense_id) as unknown as BackofficeExpenseDbRow | undefined;
     if (!row) {
       throw new Error(`BACKOFFICE_EXPENSE_NOT_FOUND: '${input.backoffice_expense_id}'`);
+    }
+    if (ctx.branchId && row.branch_id !== ctx.branchId) {
+      throw new Error(
+        `CROSS_BRANCH: backoffice expense '${row.id}' belongs to '${row.branch_id}', not '${ctx.branchId}'`,
+      );
     }
     if (row.docstatus !== 1 || !row.journal_entry_id) {
       throw new Error(
@@ -609,6 +619,11 @@ export const accountingBackofficeExpenseAmendAction = defineAction<
       .get(input.backoffice_expense_id) as unknown as BackofficeExpenseDbRow | undefined;
     if (!orig) {
       throw new Error(`BACKOFFICE_EXPENSE_NOT_FOUND: '${input.backoffice_expense_id}'`);
+    }
+    if (ctx.branchId && orig.branch_id !== ctx.branchId) {
+      throw new Error(
+        `CROSS_BRANCH: backoffice expense '${orig.id}' belongs to '${orig.branch_id}', not '${ctx.branchId}'`,
+      );
     }
     if (orig.docstatus !== 2) {
       throw new Error(
@@ -1213,6 +1228,11 @@ export const accountingSupplierBillSubmitAction = defineAction<
     if (!bill) {
       throw new Error(`SUPPLIER_BILL_NOT_FOUND: '${input.supplier_bill_id}'`);
     }
+    if (ctx.branchId && bill.branch_id !== ctx.branchId) {
+      throw new Error(
+        `CROSS_BRANCH: supplier bill '${bill.id}' belongs to '${bill.branch_id}', not '${ctx.branchId}'`,
+      );
+    }
     if (bill.docstatus !== 0) {
       throw new Error(
         `SUPPLIER_BILL_NOT_DRAFT: '${bill.bill_number}' has docstatus=${String(bill.docstatus)}`,
@@ -1258,6 +1278,11 @@ export const accountingSupplierBillCancelAction = defineAction<
       .get(input.supplier_bill_id) as unknown as SupplierBillDbRow | undefined;
     if (!bill) {
       throw new Error(`SUPPLIER_BILL_NOT_FOUND: '${input.supplier_bill_id}'`);
+    }
+    if (ctx.branchId && bill.branch_id !== ctx.branchId) {
+      throw new Error(
+        `CROSS_BRANCH: supplier bill '${bill.id}' belongs to '${bill.branch_id}', not '${ctx.branchId}'`,
+      );
     }
     if (bill.docstatus !== 1 || !bill.journal_entry_id) {
       throw new Error(
@@ -1346,6 +1371,11 @@ export const accountingSupplierBillAmendAction = defineAction<
       .get(input.supplier_bill_id) as unknown as SupplierBillDbRow | undefined;
     if (!orig) {
       throw new Error(`SUPPLIER_BILL_NOT_FOUND: '${input.supplier_bill_id}'`);
+    }
+    if (ctx.branchId && orig.branch_id !== ctx.branchId) {
+      throw new Error(
+        `CROSS_BRANCH: supplier bill '${orig.id}' belongs to '${orig.branch_id}', not '${ctx.branchId}'`,
+      );
     }
     if (orig.docstatus !== 2) {
       throw new Error(
@@ -1715,10 +1745,15 @@ export const accountingFixedAssetDisposeAction = defineAction<
     ensureV27Schema(ctx.db);
     assertOwnerOrDelegatedCapability(ctx, 'erp.document.cancel', 'accounting.fixedAsset.dispose');
     const row = ctx.db
-      .prepare('SELECT id FROM fixed_assets WHERE id = ?')
-      .get(input.fixed_asset_id) as { id: string } | undefined;
+      .prepare('SELECT id, branch_id FROM fixed_assets WHERE id = ?')
+      .get(input.fixed_asset_id) as { id: string; branch_id: string } | undefined;
     if (!row) {
       throw new Error(`FIXED_ASSET_NOT_FOUND: '${input.fixed_asset_id}'`);
+    }
+    if (ctx.branchId && row.branch_id !== ctx.branchId) {
+      throw new Error(
+        `CROSS_BRANCH: fixed asset '${row.id}' belongs to '${row.branch_id}', not '${ctx.branchId}'`,
+      );
     }
     ctx.db
       .prepare('UPDATE fixed_assets SET status = ?, notes = COALESCE(?, notes) WHERE id = ?')

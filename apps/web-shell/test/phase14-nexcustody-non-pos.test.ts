@@ -755,6 +755,8 @@ describe('Phase 14 — NexCustody, Non-POS NexBooks, Manual Plugin Mode & Shadow
       }),
     });
     expect(walRes.status).toBe(201);
+    const walJson = (await walRes.json()) as { wallet: { wallet_id: string } };
+    const walletId = walJson.wallet.wallet_id;
 
     const boRes = await fetch(`${server.url}/api/accounting/backoffice-expenses`, {
       method: 'POST',
@@ -769,8 +771,26 @@ describe('Phase 14 — NexCustody, Non-POS NexBooks, Manual Plugin Mode & Shadow
       }),
     });
     expect(boRes.status).toBe(201);
+    const boJson = (await boRes.json()) as { expense: { backoffice_expense_id: string } };
+    const backofficeExpenseId = boJson.expense.backoffice_expense_id;
 
-    // Disable NexCustody -> 403 PLUGIN_DISABLED on HTTP & MCP while NexBooks remains 200
+    // Seed second branch (branch_br2) with active plugins & its own wallet for cross-branch isolation checks
+    db.prepare(
+      `INSERT INTO branches (id, organization_id, code, name, is_active, is_local_server, created_at)
+       VALUES ('branch_br2', 'org_default', 'BR2', 'الفرع الثاني', 1, 0, '2026-01-01T00:00:00Z')`,
+    ).run();
+    const walBr2Res = await fetch(`${server.url}/api/custody/wallets`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        branch_id: 'branch_br2',
+        name: 'عهدة الفرع الثاني',
+        wallet_kind: 'sub_safe',
+      }),
+    });
+    expect(walBr2Res.status).toBe(201);
+
+    // Disable NexCustody on branch_br1 -> 403 PLUGIN_DISABLED on HTTP & MCP (even when branch_id is omitted) while NexBooks remains 200
     await fetch(`${server.url}/api/plugins/toggle`, {
       method: 'POST',
       headers,
@@ -786,6 +806,61 @@ describe('Phase 14 — NexCustody, Non-POS NexBooks, Manual Plugin Mode & Shadow
     const lockedJson = (await lockedHttp.json()) as { code?: string };
     expect(lockedJson.code).toBe('PLUGIN_DISABLED');
 
+    // Parameterized & query routes without branch_id still resolve entity branch_id and enforce PLUGIN_DISABLED
+    const lockedPutWallet = await fetch(`${server.url}/api/custody/wallets/${walletId}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ name: 'محاولة تعديل بعد التعطيل' }),
+    });
+    expect(lockedPutWallet.status).toBe(403);
+    expect(((await lockedPutWallet.json()) as { code?: string }).code).toBe('PLUGIN_DISABLED');
+
+    const lockedSettlement = await fetch(
+      `${server.url}/api/custody/reports/settlement?wallet_id=${encodeURIComponent(walletId)}&from_date=2026-10-01&to_date=2026-10-31`,
+      { headers },
+    );
+    expect(lockedSettlement.status).toBe(403);
+    expect(((await lockedSettlement.json()) as { code?: string }).code).toBe('PLUGIN_DISABLED');
+
+    const lockedUnifiedAction = await fetch(`${server.url}/api/action`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'custody.wallet.update',
+        input: { wallet_id: walletId, name: 'x' },
+      }),
+    });
+    expect(lockedUnifiedAction.status).toBe(403);
+    expect(((await lockedUnifiedAction.json()) as { code?: string }).code).toBe('PLUGIN_DISABLED');
+
+    // Cross-branch ownership guards: mismatched branch_id or branch-scoped MCP token targeting branch_br1 wallet from branch_br2
+    const crossBranchWallet = await fetch(`${server.url}/api/custody/wallets/${walletId}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ branch_id: 'branch_br2', name: 'cross' }),
+    });
+    expect(crossBranchWallet.status).toBe(403);
+
+    const crossBranchExpense = await fetch(
+      `${server.url}/api/accounting/backoffice-expenses/${backofficeExpenseId}/cancel`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ branch_id: 'branch_br2', cancel_reason: 'cross' }),
+      },
+    );
+    expect(crossBranchExpense.status).toBe(403);
+
+    const unknownSubRoute = await fetch(
+      `${server.url}/api/accounting/backoffice-expenses/${backofficeExpenseId}/unknown-op`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ branch_id: 'branch_br1' }),
+      },
+    );
+    expect(unknownSubRoute.status).toBe(404);
+
     const mcpAuth: McpTokenAuthResult = { authorized: true, source: 'static', allBranches: true };
     const lockedMcp = handleMcpJsonRpcRequest(
       {
@@ -797,6 +872,44 @@ describe('Phase 14 — NexCustody, Non-POS NexBooks, Manual Plugin Mode & Shadow
       { db, auth: mcpAuth },
     );
     expect(lockedMcp?.error?.code).toBe(-32003);
+
+    const scopedMcpAuth: McpTokenAuthResult = {
+      authorized: true,
+      source: 'static',
+      allBranches: false,
+      branchId: 'branch_br2',
+    };
+    const crossMcpSettlement = handleMcpJsonRpcRequest(
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'custody.report.settlement',
+          arguments: { wallet_id: walletId, from_date: '2026-10-01', to_date: '2026-10-31' },
+        },
+      },
+      { db, auth: scopedMcpAuth },
+    );
+    expect(crossMcpSettlement?.error?.code).toBe(-32003);
+
+    const blockedProposal = handleMcpJsonRpcRequest(
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'nexpilot.proposal.create',
+          arguments: {
+            branch_id: 'branch_br1',
+            action_name: 'custody.ownerFinancing.record',
+            payload: { wallet_id: walletId, direction: 'in', amount_piasters: 10000 },
+          },
+        },
+      },
+      { db, auth: mcpAuth },
+    );
+    expect(blockedProposal?.error?.code).toBe(-32003);
 
     const booksStillOk = await fetch(`${server.url}/api/accounting/overview?branch_id=branch_br1`, { headers });
     expect(booksStillOk.status).toBe(200);

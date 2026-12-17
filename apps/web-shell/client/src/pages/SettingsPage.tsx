@@ -708,7 +708,7 @@ export function SettingsPage(props: {
         await updateBranchCutoffApi({
           branch_id: editingBranch.id,
           cutoff_time: editBranchCutoff.trim(),
-        }).catch(() => undefined);
+        });
       }
       setEditingBranch(null);
       props.notify('success', tx('تم تحديث بيانات الفرع', 'Branch updated'));

@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { executeRegisteredAction } from '@nexcore/core';
+import { assertBranchExists, executeRegisteredAction, resolveBranchIdFromPayload } from '@nexcore/core';
+import { isV27SchemaApplied } from '@nexcore/database';
 import type { RuntimePluginDefinition } from '@nexcore/plugin-harness';
 import type { BootstrapEnrichContext, PluginRouteRegistry } from './route-context.js';
 
@@ -91,6 +92,59 @@ export const nexbooksServerPlugin: RuntimePluginDefinition = {
               pathname.endsWith('/dispose')) ||
             pathname === '/api/accounting/branch-cutoff')) ||
         (method === 'PUT' && pathname === '/api/accounting/branch-cutoff'),
+      async resolveBranchId(reqCtx) {
+        const { method, pathname, req, reqUrl, db, session, defaultBranchId } = reqCtx;
+        const body = method === 'GET' ? ({} as Record<string, unknown>) : await reqCtx.readJsonBody(req);
+        const rawPayload: Record<string, unknown> = { ...body };
+        if (pathname.startsWith('/api/accounting/backoffice-expenses/')) {
+          rawPayload['backoffice_expense_id'] = decodeURIComponent(
+            pathname.slice('/api/accounting/backoffice-expenses/'.length).split('/')[0] ?? '',
+          ).trim();
+        } else if (pathname.startsWith('/api/accounting/supplier-bills/')) {
+          rawPayload['supplier_bill_id'] = decodeURIComponent(
+            pathname.slice('/api/accounting/supplier-bills/'.length).split('/')[0] ?? '',
+          ).trim();
+        } else if (
+          pathname.startsWith('/api/accounting/fixed-assets/') &&
+          pathname.endsWith('/dispose')
+        ) {
+          rawPayload['fixed_asset_id'] = decodeURIComponent(
+            pathname.slice('/api/accounting/fixed-assets/'.length, -'/dispose'.length),
+          ).trim();
+        }
+        const resolvedEntityBranch = isV27SchemaApplied(db)
+          ? resolveBranchIdFromPayload(db, { ...rawPayload, branch_id: undefined })
+          : null;
+        const nestedPayloadObj =
+          typeof body['payload'] === 'object' && body['payload'] !== null && !Array.isArray(body['payload'])
+            ? (body['payload'] as Record<string, unknown>)
+            : null;
+        const explicitBranch =
+          reqUrl.searchParams.get('branch_id')?.trim() ||
+          (typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+            ? body['branch_id'].trim()
+            : nestedPayloadObj &&
+                typeof nestedPayloadObj['branch_id'] === 'string' &&
+                nestedPayloadObj['branch_id'].trim()
+              ? nestedPayloadObj['branch_id'].trim()
+              : null);
+        if (explicitBranch) {
+          reqCtx.assertBranchAccess(session, explicitBranch);
+          assertBranchExists(db, explicitBranch);
+        }
+        if (explicitBranch && resolvedEntityBranch && explicitBranch !== resolvedEntityBranch) {
+          throw new Error(
+            `CROSS_BRANCH: target accounting entity belongs to '${resolvedEntityBranch}', not '${explicitBranch}'`,
+          );
+        }
+        if (resolvedEntityBranch) {
+          return assertBranchExists(db, resolvedEntityBranch);
+        }
+        if (explicitBranch) {
+          return explicitBranch;
+        }
+        return reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+      },
       async handle(reqCtx) {
         const { method, pathname, req, reqUrl, res, db, session, defaultBranchId, defaultDeviceId } = reqCtx;
         reqCtx.requireRole(session.roleCode, ['owner', 'manager', 'accountant']);
@@ -128,10 +182,10 @@ export const nexbooksServerPlugin: RuntimePluginDefinition = {
           reqCtx.sendJson(res, 200, { ok: true, preview });
           return;
         }
-        const branchId = reqCtx.resolveEffectiveBranchId(
-          db,
-          reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
-        );
+        const queryBranch = reqUrl.searchParams.get('branch_id')?.trim() || null;
+        const branchId = queryBranch
+          ? assertBranchExists(db, queryBranch)
+          : reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
         reqCtx.assertBranchAccess(session, branchId);
         const deviceId = reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId);
         const execCtx = {
@@ -167,6 +221,10 @@ export const nexbooksServerPlugin: RuntimePluginDefinition = {
           const parts = pathname.slice('/api/accounting/backoffice-expenses/'.length).split('/');
           const expenseId = decodeURIComponent(parts[0] ?? '').trim();
           const op = parts[1];
+          if (op !== 'submit' && op !== 'cancel' && op !== 'amend') {
+            reqCtx.sendJson(res, 404, { ok: false, error: 'NOT_FOUND' });
+            return;
+          }
           const actionName =
             op === 'submit'
               ? 'accounting.backofficeExpense.submit'
@@ -209,6 +267,10 @@ export const nexbooksServerPlugin: RuntimePluginDefinition = {
           const parts = pathname.slice('/api/accounting/supplier-bills/'.length).split('/');
           const billId = decodeURIComponent(parts[0] ?? '').trim();
           const op = parts[1];
+          if (op !== 'submit' && op !== 'cancel' && op !== 'amend') {
+            reqCtx.sendJson(res, 404, { ok: false, error: 'NOT_FOUND' });
+            return;
+          }
           const actionName =
             op === 'submit'
               ? 'accounting.supplierBill.submit'

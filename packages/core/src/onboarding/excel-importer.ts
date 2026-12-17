@@ -1563,7 +1563,11 @@ export function previewOnboardingImport(
 
   let walletOpeningCashCount = 0;
   for (const w of custodyWalletsInput) {
-    if (w.opening_balance_egp !== 0 && !existingWallets.has(normKey(w.name))) {
+    if (
+      w.opening_balance_egp !== 0 &&
+      !existingWallets.has(normKey(w.name)) &&
+      (!w.code || !existingWallets.has(normKey(w.code)))
+    ) {
       walletOpeningCashCount += 1;
       totalCashValuePiasters += Math.round(w.opening_balance_egp * 100);
     }

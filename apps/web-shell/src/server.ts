@@ -33,6 +33,7 @@ import {
   applyV26CoreMigrations,
   applyV27Phase14Migrations,
   isV26SchemaApplied,
+  isV27SchemaApplied,
   openDatabase,
 } from '@nexcore/database';
 import {
@@ -427,6 +428,27 @@ function collectTargetBranchesFromPayload(
         .prepare('SELECT branch_id FROM period_closing_vouchers WHERE id = ?')
         .get(pcvId) as { branch_id: string } | undefined;
       recordBranch(pcv?.branch_id);
+    }
+  }
+
+  if (isV27SchemaApplied(db)) {
+    const v27Lookup: ReadonlyArray<readonly [field: string, table: string]> = [
+      ['backoffice_expense_id', 'backoffice_expenses'],
+      ['supplier_bill_id', 'supplier_bills'],
+      ['fixed_asset_id', 'fixed_assets'],
+      ['wallet_id', 'custody_wallets'],
+      ['from_wallet_id', 'custody_wallets'],
+      ['to_wallet_id', 'custody_wallets'],
+      ['revenue_source_id', 'custody_revenue_sources'],
+      ['tx_id', 'custody_transactions'],
+    ];
+    for (const [field, table] of v27Lookup) {
+      const entityId = readStr(field);
+      if (!entityId) continue;
+      const row = db
+        .prepare(`SELECT branch_id FROM ${table} WHERE id = ?`)
+        .get(entityId) as { branch_id: string } | undefined;
+      recordBranch(row?.branch_id);
     }
   }
 

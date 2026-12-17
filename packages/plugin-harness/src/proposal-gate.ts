@@ -44,6 +44,7 @@ const DEVELOPER_GATED_ACTIONS: ReadonlySet<string> = new Set([
 ]);
 const OWNER_PIN_DIRECT_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   'accounting.openingBalance.set',
+  'custody.ownerFinancing.record',
 ]);
 const BLOCKED_PROPOSAL_ACTIONS: ReadonlySet<string> = new Set([
   'pos.shift.closeBlind',

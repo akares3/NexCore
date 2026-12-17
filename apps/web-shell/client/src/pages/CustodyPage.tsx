@@ -28,6 +28,7 @@ import {
 } from '../components/UiPrimitives';
 import {
   apiGet,
+  callKernelAction,
   cancelCustodyTransactionApi,
   createCustodyRevenueSourceApi,
   createCustodyWalletApi,
@@ -275,6 +276,7 @@ export function CustodyPage(props: {
   const [walletHolder, setWalletHolder] = useState('');
   const [walletAllowNegative, setWalletAllowNegative] = useState(true);
   const [walletOpeningEgp, setWalletOpeningEgp] = useState('');
+  const [walletOpeningPin, setWalletOpeningPin] = useState('');
   const [walletNotes, setWalletNotes] = useState('');
 
   // Transfer form state
@@ -461,23 +463,59 @@ export function CustodyPage(props: {
       props.notify('error', tx('اكتب اسم الخزينة أو العهدة', 'Enter wallet name'));
       return;
     }
+    const rawOpen = walletOpeningEgp.trim();
+    const openPiasters = rawOpen
+      ? rawOpen.startsWith('-')
+        ? -parseEgpToPiasters(rawOpen.slice(1))
+        : parseEgpToPiasters(rawOpen)
+      : 0;
+    if (openPiasters !== 0 && props.user.role_code !== 'owner') {
+      props.notify(
+        'error',
+        tx('الرصيد الافتتاحي متاح للمالك فقط', 'Opening balance requires Owner role'),
+      );
+      return;
+    }
+    if (openPiasters !== 0 && !walletOpeningPin.trim()) {
+      props.notify(
+        'error',
+        tx('أدخل رمز المالك (Owner PIN) لترحيل الرصيد الافتتاحي', 'Enter Owner PIN for opening balance'),
+      );
+      return;
+    }
     setSubmitting(true);
     try {
-      const openPiasters = walletOpeningEgp.trim()
-        ? parseEgpToPiasters(walletOpeningEgp.trim())
-        : 0;
-      await createCustodyWalletApi({
+      const created = await createCustodyWalletApi({
         branch_id: activeBranchId,
         name: walletName.trim(),
         wallet_kind: walletKind,
         holder_name: walletHolder.trim() || undefined,
         allow_negative: walletAllowNegative,
-        opening_balance_piasters: openPiasters,
         notes: walletNotes.trim() || undefined,
       });
+      if (openPiasters !== 0) {
+        await callKernelAction({
+          action: 'accounting.openingBalance.set',
+          payload: {
+            branch_id: activeBranchId,
+            account_id: created.account_id,
+            contra_equity_account_id: 'acc_3010',
+            amount_piasters: openPiasters,
+            as_of_date: today,
+            owner_pin: walletOpeningPin.trim(),
+            description: `رصيد افتتاحي ${created.name}`,
+          },
+          actorId: props.user.id,
+          deviceId:
+            props.bootstrap.devices.find((d) => d.branch_id === activeBranchId)?.id ??
+            props.bootstrap.devices[0]?.id ??
+            'device_srv_br1',
+        });
+      }
       setWalletName('');
       setWalletHolder('');
       setWalletOpeningEgp('');
+      setWalletOpeningPin('');
       setWalletNotes('');
       props.notify('success', tx('تم فتح الخزينة / العهدة', 'Wallet created'));
       await loadAll();
@@ -1117,17 +1155,35 @@ export function CustodyPage(props: {
                   className="w-full rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] px-3 py-2"
                 />
               </div>
-              <div>
-                <label className="mb-1 block font-semibold">
-                  {tx('رصيد افتتاحي (ج.م، يقبل السالب)', 'Opening Balance (EGP, +/-)')}
-                </label>
-                <input
-                  value={walletOpeningEgp}
-                  onChange={(e) => setWalletOpeningEgp(e.target.value)}
-                  placeholder="0.00"
-                  className="w-full rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] px-3 py-2 tabular-nums"
-                />
-              </div>
+              {props.user.role_code === 'owner' ? (
+                <>
+                  <div>
+                    <label className="mb-1 block font-semibold">
+                      {tx('رصيد افتتاحي (ج.م، يقبل السالب)', 'Opening Balance (EGP, +/-)')}
+                    </label>
+                    <input
+                      value={walletOpeningEgp}
+                      onChange={(e) => setWalletOpeningEgp(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] px-3 py-2 tabular-nums"
+                    />
+                  </div>
+                  {walletOpeningEgp.trim() !== '' && walletOpeningEgp.trim() !== '0' ? (
+                    <div>
+                      <label className="mb-1 block font-semibold">
+                        {tx('رمز المالك (للرصيد الافتتاحي)', 'Owner PIN (Opening Balance)')}
+                      </label>
+                      <input
+                        type="password"
+                        value={walletOpeningPin}
+                        onChange={(e) => setWalletOpeningPin(e.target.value)}
+                        placeholder="••••"
+                        className="w-full rounded-[var(--radius-control)] border border-[var(--outline-subtle)] bg-[var(--surface-base)] px-3 py-2"
+                      />
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
               <label className="flex items-center gap-2">
                 <input
                   type="checkbox"

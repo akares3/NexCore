@@ -1813,8 +1813,6 @@ export async function createCustodyWalletApi(params: {
   holder_name?: string;
   holder_user_id?: string;
   allow_negative?: boolean;
-  opening_balance_piasters?: number;
-  opening_counterpart_account_code?: string;
   notes?: string;
 }): Promise<CustodyWalletRecord> {
   const res = await apiPost<{ ok: boolean; wallet: CustodyWalletRecord }>(

@@ -228,14 +228,46 @@ interface CustodyWalletDbRow {
   created_at: string;
 }
 
-function loadActiveWallet(db: DatabaseSync, walletId: string): CustodyWalletDbRow {
+function loadActiveWallet(
+  db: DatabaseSync,
+  walletId: string,
+  expectedBranchId?: string,
+): CustodyWalletDbRow {
   const row = db
     .prepare('SELECT * FROM custody_wallets WHERE id = ?')
     .get(walletId) as unknown as CustodyWalletDbRow | undefined;
   if (!row || row.is_active !== 1) {
     throw new Error(`CUSTODY_WALLET_NOT_FOUND_OR_INACTIVE: '${walletId}'`);
   }
+  if (expectedBranchId && row.branch_id !== expectedBranchId) {
+    throw new Error(
+      `CROSS_BRANCH: wallet '${row.id}' belongs to '${row.branch_id}', not '${expectedBranchId}'`,
+    );
+  }
   return row;
+}
+
+function isAccountUnderCashOrCustodySubtree(db: DatabaseSync, accountId: string): boolean {
+  let cursor: string | null = accountId;
+  for (let depth = 0; depth < 12 && cursor; depth += 1) {
+    const acc = db
+      .prepare('SELECT id, parent_account_id, system_role FROM accounts WHERE id = ?')
+      .get(cursor) as { id: string; parent_account_id: string | null; system_role: string | null } | undefined;
+    if (!acc) return false;
+    if (
+      acc.id === 'acc_grp_1001' ||
+      acc.id === 'acc_grp_1100' ||
+      acc.system_role === 'main_safe' ||
+      acc.system_role === 'cash_drawer' ||
+      acc.system_role === 'bank_card_pos' ||
+      acc.system_role === 'instapay' ||
+      acc.system_role === 'mobile_wallet'
+    ) {
+      return true;
+    }
+    cursor = acc.parent_account_id;
+  }
+  return false;
 }
 
 function assertWalletOutflowAllowed(
@@ -413,8 +445,16 @@ export const custodyWalletCreateAction = defineAction<
         .get(accountId) as
         | { id: string; account_type: string; is_group: number; is_active: number }
         | undefined;
-      if (!acc || acc.is_active !== 1 || Number(acc.is_group) === 1 || acc.account_type !== 'asset') {
-        throw new Error(`INVALID_WALLET_ACCOUNT: '${accountId}' must be an active leaf asset account`);
+      if (
+        !acc ||
+        acc.is_active !== 1 ||
+        Number(acc.is_group) === 1 ||
+        acc.account_type !== 'asset' ||
+        !isAccountUnderCashOrCustodySubtree(ctx.db, acc.id)
+      ) {
+        throw new Error(
+          `INVALID_WALLET_ACCOUNT: '${accountId}' must be an active leaf asset account under Cash/Banks (1001) or Custody (1100)`,
+        );
       }
       const alreadyBound = ctx.db
         .prepare('SELECT id FROM custody_wallets WHERE account_id = ?')
@@ -523,6 +563,11 @@ export const custodyWalletUpdateAction = defineAction<
       .get(input.wallet_id) as unknown as CustodyWalletDbRow | undefined;
     if (!existing) {
       throw new Error(`CUSTODY_WALLET_NOT_FOUND: '${input.wallet_id}'`);
+    }
+    if (ctx.branchId && existing.branch_id !== ctx.branchId) {
+      throw new Error(
+        `CROSS_BRANCH: wallet '${existing.id}' belongs to '${existing.branch_id}', not '${ctx.branchId}'`,
+      );
     }
 
     ctx.db
@@ -808,6 +853,11 @@ export const custodyRevenueSourceUpdateAction = defineAction<
     if (!row) {
       throw new Error(`REVENUE_SOURCE_NOT_FOUND: '${input.revenue_source_id}'`);
     }
+    if (ctx.branchId && row.branch_id !== ctx.branchId) {
+      throw new Error(
+        `CROSS_BRANCH: revenue source '${row.id}' belongs to '${row.branch_id}', not '${ctx.branchId}'`,
+      );
+    }
     ctx.db
       .prepare(
         `UPDATE custody_revenue_sources
@@ -1073,8 +1123,8 @@ export const custodyTransferRecordAction = defineAction<
     assertOwnerOrAccountantOrDelegated(ctx, 'erp.payment.entry', 'custody.transfer.record');
     assertBranchExists(ctx.db, input.branch_id);
 
-    const fromWallet = loadActiveWallet(ctx.db, input.from_wallet_id);
-    const toWallet = loadActiveWallet(ctx.db, input.to_wallet_id);
+    const fromWallet = loadActiveWallet(ctx.db, input.from_wallet_id, input.branch_id);
+    const toWallet = loadActiveWallet(ctx.db, input.to_wallet_id, input.branch_id);
     assertWalletOutflowAllowed(ctx.db, fromWallet, input.amount_piasters);
 
     const opDate = resolveBranchOperationalDate(ctx.db, input.branch_id, input.operational_date);
@@ -1257,7 +1307,7 @@ export const custodySpendRecordAction = defineAction<
     assertOwnerOrAccountantOrDelegated(ctx, 'erp.payment.entry', 'custody.spend.record');
     assertBranchExists(ctx.db, input.branch_id);
 
-    const wallet = loadActiveWallet(ctx.db, input.wallet_id);
+    const wallet = loadActiveWallet(ctx.db, input.wallet_id, input.branch_id);
     assertWalletOutflowAllowed(ctx.db, wallet, input.amount_piasters);
     const opDate = resolveBranchOperationalDate(ctx.db, input.branch_id, input.operational_date);
 
@@ -1539,7 +1589,7 @@ export const custodyAdvanceRecoverAction = defineAction<
     assertOwnerOrAccountantOrDelegated(ctx, 'erp.payment.entry', 'custody.advance.recover');
     assertBranchExists(ctx.db, input.branch_id);
 
-    const wallet = loadActiveWallet(ctx.db, input.wallet_id);
+    const wallet = loadActiveWallet(ctx.db, input.wallet_id, input.branch_id);
     const advAcc = ctx.db
       .prepare("SELECT id FROM accounts WHERE system_role = 'employee_advances' LIMIT 1")
       .get() as { id: string } | undefined;
@@ -1669,12 +1719,17 @@ export const custodyRevenueRecordAction = defineAction<
     assertOwnerOrAccountantOrDelegated(ctx, 'erp.payment.entry', 'custody.revenue.record');
     assertBranchExists(ctx.db, input.branch_id);
 
-    const wallet = loadActiveWallet(ctx.db, input.wallet_id);
+    const wallet = loadActiveWallet(ctx.db, input.wallet_id, input.branch_id);
     const rs = ctx.db
       .prepare('SELECT * FROM custody_revenue_sources WHERE id = ?')
       .get(input.revenue_source_id) as unknown as CustodyRevenueSourceDbRow | undefined;
     if (!rs || rs.is_active !== 1) {
       throw new Error(`REVENUE_SOURCE_NOT_FOUND_OR_INACTIVE: '${input.revenue_source_id}'`);
+    }
+    if (rs.branch_id !== input.branch_id) {
+      throw new Error(
+        `CROSS_BRANCH: revenue source '${rs.id}' belongs to '${rs.branch_id}', not '${input.branch_id}'`,
+      );
     }
 
     const opDate = resolveBranchOperationalDate(ctx.db, input.branch_id, input.operational_date);
@@ -1829,7 +1884,7 @@ export const custodyOwnerFinancingRecordAction = defineAction<
     }
 
     assertBranchExists(ctx.db, input.branch_id);
-    const wallet = loadActiveWallet(ctx.db, input.wallet_id);
+    const wallet = loadActiveWallet(ctx.db, input.wallet_id, input.branch_id);
     if (input.direction === 'out') {
       assertWalletOutflowAllowed(ctx.db, wallet, input.amount_piasters);
     }
@@ -2048,6 +2103,11 @@ export const custodyTransactionCancelAction = defineAction<
     if (!orig) {
       throw new Error(`CUSTODY_TX_NOT_FOUND: '${input.tx_id}'`);
     }
+    if (ctx.branchId && orig.branch_id !== ctx.branchId) {
+      throw new Error(
+        `CROSS_BRANCH: custody transaction '${orig.id}' belongs to '${orig.branch_id}', not '${ctx.branchId}'`,
+      );
+    }
     if (orig.docstatus !== 1) {
       throw new Error(`CUSTODY_TX_NOT_ACTIVE: '${orig.tx_number}' has docstatus=${String(orig.docstatus)}`);
     }
@@ -2242,6 +2302,11 @@ export const custodyReportSettlementAction = defineAction<
       .get(input.wallet_id) as unknown as CustodyWalletDbRow | undefined;
     if (!walletRow) {
       throw new Error(`CUSTODY_WALLET_NOT_FOUND: '${input.wallet_id}'`);
+    }
+    if (ctx.branchId && walletRow.branch_id !== ctx.branchId) {
+      throw new Error(
+        `CROSS_BRANCH: wallet '${walletRow.id}' belongs to '${walletRow.branch_id}', not '${ctx.branchId}'`,
+      );
     }
 
     // 1. Opening balance strictly before from_date from GL

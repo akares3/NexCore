@@ -2205,6 +2205,11 @@ function submitPaymentEntryInternal(
       if (!inv) {
         throw new Error(`PURCHASE_INVOICE_NOT_FOUND: '${ref.reference_id}'`);
       }
+      if (inv.branch_id !== pe.branch_id) {
+        throw new Error(
+          `CROSS_BRANCH: purchase invoice '${inv.id}' belongs to '${inv.branch_id}', not '${pe.branch_id}'`,
+        );
+      }
       if (inv.supplier_id !== pe.party_id) {
         throw new Error(
           `INVOICE_PARTY_MISMATCH: purchase invoice '${inv.id}' belongs to supplier '${inv.supplier_id}', not '${pe.party_id}'`,
@@ -2249,6 +2254,11 @@ function submitPaymentEntryInternal(
       if (!ord) {
         throw new Error(`SALES_ORDER_NOT_FOUND: '${ref.reference_id}'`);
       }
+      if (ord.branch_id !== pe.branch_id) {
+        throw new Error(
+          `CROSS_BRANCH: sales order '${ord.id}' belongs to '${ord.branch_id}', not '${pe.branch_id}'`,
+        );
+      }
       if (ord.customer_id !== pe.party_id) {
         throw new Error(
           `ORDER_PARTY_MISMATCH: order '${ord.id}' belongs to customer '${ord.customer_id ?? 'none'}', not '${pe.party_id}'`,
@@ -2291,13 +2301,14 @@ function submitPaymentEntryInternal(
     for (const balloc of billAllocations) {
       const bill = ctx.db
         .prepare(
-          `SELECT id, supplier_id, total_piasters, paid_amount_piasters, status, docstatus
+          `SELECT id, branch_id, supplier_id, total_piasters, paid_amount_piasters, status, docstatus
            FROM supplier_bills
            WHERE id = ?`,
         )
         .get(balloc.supplier_bill_id) as
         | {
             id: string;
+            branch_id: string;
             supplier_id: string;
             total_piasters: number;
             paid_amount_piasters: number;
@@ -2307,6 +2318,11 @@ function submitPaymentEntryInternal(
         | undefined;
       if (!bill) {
         throw new Error(`SUPPLIER_BILL_NOT_FOUND: '${balloc.supplier_bill_id}'`);
+      }
+      if (bill.branch_id !== pe.branch_id) {
+        throw new Error(
+          `CROSS_BRANCH: supplier bill '${bill.id}' belongs to '${bill.branch_id}', not '${pe.branch_id}'`,
+        );
       }
       if (bill.supplier_id !== pe.party_id) {
         throw new Error(

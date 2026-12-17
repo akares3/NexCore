@@ -1,4 +1,5 @@
-import { executeRegisteredAction } from '@nexcore/core';
+import { assertBranchExists, executeRegisteredAction, resolveBranchIdFromPayload } from '@nexcore/core';
+import { isV27SchemaApplied } from '@nexcore/database';
 import type { RuntimePluginDefinition } from '@nexcore/plugin-harness';
 import type { PluginRouteRegistry } from './route-context.js';
 
@@ -30,6 +31,52 @@ export const nexcustodyServerPlugin: RuntimePluginDefinition = {
         (method === 'PUT' &&
           (pathname.startsWith('/api/custody/wallets/') ||
             pathname.startsWith('/api/custody/revenue-sources/'))),
+      async resolveBranchId(reqCtx) {
+        const { method, pathname, req, reqUrl, db, session, defaultBranchId } = reqCtx;
+        const body = method === 'GET' ? ({} as Record<string, unknown>) : await reqCtx.readJsonBody(req);
+        const rawPayload: Record<string, unknown> = { ...body };
+        if (pathname.startsWith('/api/custody/wallets/')) {
+          rawPayload['wallet_id'] = decodeURIComponent(pathname.slice('/api/custody/wallets/'.length)).trim();
+        } else if (pathname.startsWith('/api/custody/revenue-sources/')) {
+          rawPayload['revenue_source_id'] = decodeURIComponent(
+            pathname.slice('/api/custody/revenue-sources/'.length),
+          ).trim();
+        } else if (
+          pathname.startsWith('/api/custody/transactions/') &&
+          pathname.endsWith('/cancel')
+        ) {
+          rawPayload['tx_id'] = decodeURIComponent(
+            pathname.slice('/api/custody/transactions/'.length, -'/cancel'.length),
+          ).trim();
+        } else if (reqUrl.searchParams.get('wallet_id')) {
+          rawPayload['wallet_id'] = reqUrl.searchParams.get('wallet_id')!.trim();
+        }
+
+        const resolvedEntityBranch = isV27SchemaApplied(db)
+          ? resolveBranchIdFromPayload(db, { ...rawPayload, branch_id: undefined })
+          : null;
+        const explicitBranch =
+          reqUrl.searchParams.get('branch_id')?.trim() ||
+          (typeof body['branch_id'] === 'string' && body['branch_id'].trim()
+            ? body['branch_id'].trim()
+            : null);
+        if (explicitBranch) {
+          reqCtx.assertBranchAccess(session, explicitBranch);
+          assertBranchExists(db, explicitBranch);
+        }
+        if (explicitBranch && resolvedEntityBranch && explicitBranch !== resolvedEntityBranch) {
+          throw new Error(
+            `CROSS_BRANCH: target custody entity belongs to '${resolvedEntityBranch}', not '${explicitBranch}'`,
+          );
+        }
+        if (resolvedEntityBranch) {
+          return assertBranchExists(db, resolvedEntityBranch);
+        }
+        if (explicitBranch) {
+          return explicitBranch;
+        }
+        return reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
+      },
       async handle(reqCtx) {
         const {
           method,
@@ -54,10 +101,9 @@ export const nexcustodyServerPlugin: RuntimePluginDefinition = {
             ? body['branch_id'].trim()
             : undefined);
 
-        const branchId = reqCtx.resolveEffectiveBranchId(
-          db,
-          rawBranch ?? session.branchId ?? defaultBranchId,
-        );
+        const branchId = rawBranch
+          ? assertBranchExists(db, rawBranch)
+          : reqCtx.resolveEffectiveBranchId(db, session.branchId ?? defaultBranchId);
         reqCtx.assertBranchAccess(session, branchId);
         const deviceId = reqCtx.resolveBranchDeviceId(db, branchId, defaultDeviceId);
 

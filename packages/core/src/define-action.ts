@@ -28,6 +28,7 @@ export interface ActionTransactionContext {
   actorId: string | null;
   subjectUserId?: string | null;
   deviceId: string | null;
+  branchId?: string | null;
   idempotencyKey: string;
   overrideByUserId: string | null;
 }
@@ -542,6 +543,7 @@ export function defineAction<TInput, TOutput>(
       actorId,
       subjectUserId,
       deviceId,
+      branchId: options.branchId ?? null,
       idempotencyKey,
       overrideByUserId,
     };

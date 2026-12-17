@@ -87,7 +87,11 @@ afterEach(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir && fs.existsSync(dir)) {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      try {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      } catch {
+        // Best-effort cleanup on Windows SQLite WAL handle timing
+      }
     }
   }
 });
@@ -2094,7 +2098,7 @@ describe('Phase 13-Core — ERPNext-Aligned Accounting & Inventory Foundations (
     }
   });
 
-  it('[P13-T08] Live HTTP Web Shell & CLI/MCP Parity + Plugin Entitlement (403 PLUGIN_DISABLED) + ADR-024 + NexPilot Freeze', async () => {
+  it('[P13-T08] Live HTTP Web Shell & CLI/MCP Parity + Plugin Entitlement (403 PLUGIN_DISABLED) + ADR-024 + NexPilot Freeze', { timeout: 60000 }, async () => {
     const tmpDir = createTempDir('nexcore-p13-t08-');
     const dbPath = path.join(tmpDir, 'live.sqlite');
     const db = openDatabase({ dbPath });

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
-import { isV26SchemaApplied } from '@nexcore/database';
+import { isV26SchemaApplied, isV27SchemaApplied } from '@nexcore/database';
 import {
   assertActionPluginEntitlement,
   executeRegisteredAction,
@@ -484,6 +484,27 @@ function assertBranchScope(
       }
     }
 
+    if (isV27SchemaApplied(db)) {
+      const v27Lookup: ReadonlyArray<readonly [field: string, table: string]> = [
+        ['backoffice_expense_id', 'backoffice_expenses'],
+        ['supplier_bill_id', 'supplier_bills'],
+        ['fixed_asset_id', 'fixed_assets'],
+        ['wallet_id', 'custody_wallets'],
+        ['from_wallet_id', 'custody_wallets'],
+        ['to_wallet_id', 'custody_wallets'],
+        ['revenue_source_id', 'custody_revenue_sources'],
+        ['tx_id', 'custody_transactions'],
+      ];
+      for (const [field, table] of v27Lookup) {
+        const entityId = readStr(field);
+        if (!entityId) continue;
+        const row = db
+          .prepare(`SELECT branch_id FROM ${table} WHERE id = ?`)
+          .get(entityId) as { branch_id: string } | undefined;
+        assertEntityBranchMatch(auth, row?.branch_id, field);
+      }
+    }
+
     const ticketId = readStr('ticket_id');
     if (ticketId) {
       const kt = db
@@ -648,10 +669,10 @@ function createScopedProposalRecord(
       -32003,
     );
   }
-  if (actionName === 'accounting.openingBalance.set') {
+  if (actionName === 'accounting.openingBalance.set' || actionName === 'custody.ownerFinancing.record') {
     throw new McpGuardError(
       'OWNER_PIN_REQUIRED',
-      'accounting.openingBalance.set requires direct Owner PIN verification and cannot be proposed via MCP',
+      `${actionName} requires direct Owner PIN verification and cannot be proposed via MCP`,
       403,
       -32003,
     );
