@@ -9,7 +9,7 @@ You build **NexCore**, an Offline-First, Agent-Native, `Everything-is-a-Plugin` 
 
 ## Context Pointers (Load Only What Your Branch Needs)
 - [`OWNER_VISION.md`](./OWNER_VISION.md) — **Always read first in a fresh chat.** Product, business, security, and launch compass. Update it (with a dated Arabic entry in its Vision Change Log) whenever the founder shifts product or business direction.
-- [`PROJECT_STATUS.md`](./PROJECT_STATUS.md) — **Always read in a fresh chat.** Current verified baseline (`phase-0-accepted` → `phase-13-accepted`) and the immediate next step.
+- [`PROJECT_STATUS.md`](./PROJECT_STATUS.md) — **Always read in a fresh chat.** Current verified baseline (`phase-0-accepted` → `phase-14-accepted`) and the immediate next step.
 - [`openspec/specs/`](./openspec/specs/) — **Read the matching domain spec before editing behavior.** Literal source of truth for every system capability.
 - [`docs/architecture/PROCESS.md`](./docs/architecture/PROCESS.md) — **Read ONLY when entering the Protected Track.** Full `OpenSpec + Clarify + Swarm + Fresh Independent Reviewer + Sign-Off` procedure.
 - [`docs/business/ROADMAP-AND-BACKLOG.md`](./docs/business/ROADMAP-AND-BACKLOG.md) — **Read ONLY when discussing post-`.exe` features or `NexPilot v2`.** Deferred roadmap and backlog outside strict gate checks.
@@ -35,7 +35,7 @@ Choose the track before planning or editing:
 - **Done criteria:** Implement the change → add or update automated tests → run `pnpm gate:fast` until exit `0` → update the exact affected line in `openspec/specs/` (if feature behavior changed) and one line in `PROJECT_STATUS.md`.
 
 ## Non-Negotiable Guardrails
-- **Immutable Baseline (`phase-0-accepted` → `phase-13-accepted`):** Keep all 61 base SQLite tables, 16 triggers, 35 original accounts, 7 roles, 66 base permissions, `v2.6` additive tables (`user_version = 3`), `acceptance/**`, and signed tags intact. Future schema growth uses forward-only additive migrations without altering the 16 triggers.
+- **Immutable Baseline (`phase-0-accepted` → `phase-14-accepted`):** Keep all 61 base SQLite tables, 16 triggers, 35 original accounts, 7 roles, 66 base permissions, `v2.6`/`v2.7` additive tables (`user_version = 4`), `acceptance/**`, and signed tags intact. Future schema growth uses forward-only additive migrations without altering the 16 triggers.
 - **Stock-vs-GL Parity & Closed Periods:** Every stock-value change posts balanced atomic double-entry GL lines in integer `piasters` (`SUM(debit) === SUM(credit)`) and rejects writes into closed periods.
 - **Strict TypeScript (`noInlineConfig: true`):** Write strict typed code across `packages/**`, `modules/**`, `apps/**`, and `e2e/**`. Never use `any`, `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, `vi.mock`, or `jest.mock`.
 - **Agent-Native Parity & Plugin Boundaries:** Route every Web Shell read/write through registered `defineAction` handlers so Web, CLI, and MCP share identical RBAC, branch isolation, and `403 PLUGIN_DISABLED` enforcement (`pnpm lint:parity` & `pnpm lint:boundaries`). Load client plugins lazily via `ClientPluginRegistry`.

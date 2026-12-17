@@ -1,7 +1,7 @@
 # NexCore ERP — فهرس التوثيق الشامل (NexSolutions)
 
 > **المنصة:** **NexCore** — نظام تشغيل بيزنس محلي (**Offline-First · Agent-Native · Everything-is-a-Plugin**).  
-> **الأساس المختوم:** **`phase-0-accepted` → `phase-13-accepted`** (`198` إجراءً موحداً · ترحيلات `v2.6` إضافية بـ `0` تعديل على الـ 16 Trigger · نظام المسارين + `Playwright E2E`).  
+> **الأساس المختوم:** **`phase-0-accepted` → `phase-14-accepted`** (`231` إجراءً موحداً · `9` إضافات رسمية · ترحيلات `v2.6`/`v2.7` إضافية بـ `0` تعديل على الـ 16 Trigger · نظام المسارين + `Playwright E2E`).  
 > **البداية لأي محادثة AI أو للمؤسس:** [OWNER_VISION.md](../OWNER_VISION.md) ← [AGENTS.md](../AGENTS.md) ← [PROJECT_STATUS.md](../PROJECT_STATUS.md) ← [openspec/specs/](../openspec/specs/).
 
 ---
@@ -26,12 +26,12 @@
 | [خارطة التنفيذ (`05-EXECUTION-ROADMAP.md`)](./architecture/05-EXECUTION-ROADMAP.md) | المسار المرقّم `Phase 0–12` ← `المحطة 1` ← `Phase 13-Core` ← `وقفة النظافة وNexCash` ← `Phase 14 (NexCore-Setup.exe)` ← ما بعد الإطلاق. |
 | [مصفوفة المقارنة مع ERPNext وTwenty (`06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md`)](./architecture/06-ERPNEXT-BENCHMARK-AND-GAP-MATRIX.md) | مقارنة Clean-Room مع `ERPNext` و`Twenty` و`SAP Fiori` وتغطية `Layer A` مقابل `Phase 13-Core` وما بعد الإطلاق. |
 | [دستور التصميم والواجهة (`DESIGN.md`)](./architecture/DESIGN.md) | نظام ألوان `Espresso-Fiori` وDark Mode WCAG 2.2 AA، ثبات الشريط الأيسر `52px`، ومعايير `Zero AI-Slop` للـ `AR/EN`. |
-| [سجل القرارات المعمارية (`adr/`)](./architecture/adr/ADR-024-phase13-core-erpnext-foundations.md) | `ADR-001` حتى `ADR-024` (القرارات المعمارية الموثقة). |
+| [سجل القرارات المعمارية (`adr/`)](./architecture/adr/ADR-025-phase14-nexcustody-non-pos-erp.md) | `ADR-001` حتى `ADR-025` (القرارات المعمارية الموثقة). |
 
 ---
 
 ## 3. أرشيف المراحل المختومة (`docs/history/`)
-> **سجل تاريخي ساكن للمراحل المختومة `phase-0-accepted` ← `phase-13-accepted` (من المرحلة 10 فصاعداً تعيش مواصفات التغييرات المؤرشفة داخل `openspec/changes/archive/`، ولا تُنتَج رسوميات `.mmd/.html` جديدة من المرحلة 13 فصاعداً).**
-- **تقارير المراجع المستقل:** [phase-7-review.md](./history/reviews/phase-7-review.md) · [phase-8-review.md](./history/reviews/phase-8-review.md) · [phase-9-review.md](./history/reviews/phase-9-review.md) · [phase-10-review.md](./history/reviews/phase-10-review.md) · [phase-11-review.md](./history/reviews/phase-11-review.md) · [phase-12-review.md](./history/reviews/phase-12-review.md) · [phase-13-review.md](./history/reviews/phase-13-review.md)
+> **سجل تاريخي ساكن للمراحل المختومة `phase-0-accepted` ← `phase-14-accepted` (من المرحلة 10 فصاعداً تعيش مواصفات التغييرات المؤرشفة داخل `openspec/changes/archive/`، ولا تُنتَج رسوميات `.mmd/.html` جديدة من المرحلة 13 فصاعداً).**
+- **تقارير المراجع المستقل:** [phase-7-review.md](./history/reviews/phase-7-review.md) · [phase-8-review.md](./history/reviews/phase-8-review.md) · [phase-9-review.md](./history/reviews/phase-9-review.md) · [phase-10-review.md](./history/reviews/phase-10-review.md) · [phase-11-review.md](./history/reviews/phase-11-review.md) · [phase-12-review.md](./history/reviews/phase-12-review.md) · [phase-13-review.md](./history/reviews/phase-13-review.md) · [phase-14-review.md](./history/reviews/phase-14-review.md)
 - **خطط المراحل التاريخية (`7–9`):** [phase-7-plan.md](./history/phases/phase-7-plan.md) · [phase-8-plan.md](./history/phases/phase-8-plan.md) · [phase-9-plan.md](./history/phases/phase-9-plan.md)
 - **أرشيف الخرائط المعمارية (`0–12` فقط):** [phase-8.html](./history/diagrams/phase-8.html) · [phase-9.html](./history/diagrams/phase-9.html) · [phase-10.html](./history/diagrams/phase-10.html) · [phase-11.html](./history/diagrams/phase-11.html) · [phase-12.html](./history/diagrams/phase-12.html)
