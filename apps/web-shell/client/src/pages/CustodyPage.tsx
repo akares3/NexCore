@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowLeftRight,
   Building2,
@@ -28,10 +28,10 @@ import {
 } from '../components/UiPrimitives';
 import {
   apiGet,
-  callKernelAction,
   cancelCustodyTransactionApi,
   createCustodyRevenueSourceApi,
   createCustodyWalletApi,
+  fetchBranchCutoffApi,
   fetchCustodyRevenueSourcesApi,
   fetchCustodySettlementApi,
   fetchCustodySummaryApi,
@@ -337,10 +337,12 @@ export function CustodyPage(props: {
   const [cancelReason, setCancelReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const opDateSyncedBranchRef = useRef<string | null>(null);
+  const [branchOpDate, setBranchOpDate] = useState(today);
   const loadAll = useCallback(async (): Promise<void> => {
     setLoading(true);
     try {
-      const [sumRes, walRes, rsRes, txRes, accRes] = await Promise.all([
+      const [sumRes, walRes, rsRes, txRes, accRes, cutoffRes] = await Promise.all([
         fetchCustodySummaryApi({ branch_id: activeBranchId, from_date: fromDate, to_date: toDate }),
         fetchCustodyWalletsApi(activeBranchId, true),
         fetchCustodyRevenueSourcesApi(activeBranchId, true),
@@ -352,7 +354,20 @@ export function CustodyPage(props: {
         apiGet<{ ok: boolean } & AccountingOverviewData>(
           `/api/accounting/overview?branch_id=${encodeURIComponent(activeBranchId)}&from_date=${encodeURIComponent(fromDate)}&to_date=${encodeURIComponent(toDate)}`,
         ).catch(() => null),
+        fetchBranchCutoffApi(activeBranchId).catch(() => null),
       ]);
+      const opDate = cutoffRes?.current_operational_date;
+      if (opDate && opDateSyncedBranchRef.current !== activeBranchId) {
+        opDateSyncedBranchRef.current = activeBranchId;
+        setBranchOpDate(opDate);
+        setFromDate(`${opDate.slice(0, 7)}-01`);
+        setToDate(opDate);
+        setTrDate(opDate);
+        setSpendDate(opDate);
+        setRecDate(opDate);
+        setRevDate(opDate);
+        setOfDate(opDate);
+      }
       setSummary(sumRes);
       setWallets(walRes);
       setRevenueSources(rsRes);
@@ -483,51 +498,23 @@ export function CustodyPage(props: {
       );
       return;
     }
-    const activeDeviceId =
-      props.bootstrap.devices.find((d) => d.branch_id === activeBranchId)?.id ??
-      props.bootstrap.devices[0]?.id ??
-      'device_srv_br1';
     setSubmitting(true);
     try {
-      if (openPiasters !== 0) {
-        const pinCheck = await callKernelAction<{ verified?: boolean }>({
-          action: 'core.auth.verifyPin',
-          payload: {
-            user_id: props.user.id,
-            pin_code: walletOpeningPin.trim(),
-            device_id: activeDeviceId,
-          },
-          actorId: props.user.id,
-          deviceId: activeDeviceId,
-        });
-        if (pinCheck?.verified !== true) {
-          throw new Error('OWNER_PIN_INVALID');
-        }
-      }
-      const created = await createCustodyWalletApi({
+      await createCustodyWalletApi({
         branch_id: activeBranchId,
         name: walletName.trim(),
         wallet_kind: walletKind,
         holder_name: walletHolder.trim() || undefined,
         allow_negative: walletAllowNegative,
+        ...(openPiasters !== 0
+          ? {
+              opening_balance_piasters: openPiasters,
+              opening_date: branchOpDate,
+              owner_pin: walletOpeningPin.trim(),
+            }
+          : {}),
         notes: walletNotes.trim() || undefined,
       });
-      if (openPiasters !== 0) {
-        await callKernelAction({
-          action: 'accounting.openingBalance.set',
-          payload: {
-            branch_id: activeBranchId,
-            account_id: created.account_id,
-            contra_equity_account_id: 'acc_3010',
-            amount_piasters: openPiasters,
-            as_of_date: today,
-            owner_pin: walletOpeningPin.trim(),
-            description: `رصيد افتتاحي ${created.name}`,
-          },
-          actorId: props.user.id,
-          deviceId: activeDeviceId,
-        });
-      }
       setWalletName('');
       setWalletHolder('');
       setWalletOpeningEgp('');

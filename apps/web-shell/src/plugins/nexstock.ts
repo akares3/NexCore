@@ -17,7 +17,14 @@ export const nexstockServerPlugin: RuntimePluginDefinition = {
         'nexcore.plugin.nexstock',
       );
       if (!enabled) {
-        enrichCtx.payload['suppliers'] = [];
+        const nexbooksEnabled = enrichCtx.harness.isPluginEnabled(
+          enrichCtx.db,
+          enrichCtx.branchId,
+          'nexcore.plugin.nexbooks',
+        );
+        if (!nexbooksEnabled) {
+          enrichCtx.payload['suppliers'] = [];
+        }
         enrichCtx.payload['transfers'] = [];
         enrichCtx.payload['item_modifiers'] = {};
         return;

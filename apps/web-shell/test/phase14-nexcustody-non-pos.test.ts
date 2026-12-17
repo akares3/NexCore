@@ -842,6 +842,46 @@ describe('Phase 14 — NexCustody, Non-POS NexBooks, Manual Plugin Mode & Shadow
     };
     expect(br2SettleJson.settlement.wallet.branch_id).toBe('branch_br2');
 
+    // P1-R3-01 regression: non-zero opening balance in custody.wallet.create enforces live Owner PIN atomically (rollback on bad PIN, balanced GL on valid PIN)
+    const badObWalRes = await fetch(`${server.url}/api/custody/wallets`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        branch_id: 'branch_br1',
+        name: 'عهدة رصيد افتتاحي خاطئ',
+        wallet_kind: 'personal_custody',
+        allow_negative: true,
+        opening_balance_piasters: -50000,
+        opening_date: '2026-10-01',
+        owner_pin: '9999',
+      }),
+    });
+    expect(badObWalRes.status).toBe(403);
+    const orphanWallet = db
+      .prepare("SELECT id FROM custody_wallets WHERE name = 'عهدة رصيد افتتاحي خاطئ'")
+      .get();
+    expect(orphanWallet).toBeUndefined();
+
+    const okObWalRes = await fetch(`${server.url}/api/custody/wallets`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        branch_id: 'branch_br1',
+        name: 'عهدة رصيد افتتاحي صحيح',
+        wallet_kind: 'personal_custody',
+        allow_negative: true,
+        opening_balance_piasters: -50000,
+        opening_date: '2026-10-01',
+        owner_pin: '1234',
+      }),
+    });
+    expect(okObWalRes.status).toBe(201);
+    const okObWalJson = (await okObWalRes.json()) as {
+      wallet: { balance_piasters: number };
+    };
+    expect(okObWalJson.wallet.balance_piasters).toBe(-50000);
+    expect(sumTrialBalanceVariance(db)).toBe(0);
+
     // Disable NexCustody on branch_br1 -> 403 PLUGIN_DISABLED on HTTP & MCP (even when branch_id is omitted) while NexBooks remains 200
     await fetch(`${server.url}/api/plugins/toggle`, {
       method: 'POST',
@@ -962,6 +1002,50 @@ describe('Phase 14 — NexCustody, Non-POS NexBooks, Manual Plugin Mode & Shadow
       { db, auth: mcpAuth },
     );
     expect(blockedProposal?.error?.code).toBe(-32003);
+
+    // P1-R3-02 regression: disabling NexStock (alongside NexCash & NexKitchen) preserves bootstrap.suppliers and supplier bills in NexBooks
+    insertGenericSupplier(db, 'sup_nonstock_1', 'SUP-NS1', 'مورد خدمات مستقل');
+    const stockOffRes = await fetch(`${server.url}/api/plugins/toggle`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        branch_id: 'branch_br1',
+        plugin_id: 'nexcore.plugin.nexstock',
+        enabled: false,
+      }),
+    });
+    expect(stockOffRes.status).toBe(200);
+
+    const bootAfterStockOff = await fetch(`${server.url}/api/bootstrap?branch_id=branch_br1`, {
+      headers,
+    });
+    expect(bootAfterStockOff.status).toBe(200);
+    const bootJson = (await bootAfterStockOff.json()) as {
+      data?: { suppliers?: Array<{ id: string; name: string }> };
+    };
+    expect(bootJson.data?.suppliers?.some((s) => s.id === 'sup_nonstock_1')).toBe(true);
+
+    const billWithStockOff = await fetch(`${server.url}/api/accounting/supplier-bills`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        branch_id: 'branch_br1',
+        supplier_id: 'sup_nonstock_1',
+        bill_date: '2026-10-15',
+        save_as_draft: false,
+        lines: [
+          {
+            line_kind: 'service_expense',
+            target_account_id: 'acc_6010',
+            description: 'خدمة صيانة بدون مخزون',
+            quantity: 1,
+            unit_price_piasters: 30000,
+            line_vat_piasters: 0,
+          },
+        ],
+      }),
+    });
+    expect(billWithStockOff.status).toBe(201);
 
     const booksStillOk = await fetch(`${server.url}/api/accounting/overview?branch_id=branch_br1`, { headers });
     expect(booksStillOk.status).toBe(200);

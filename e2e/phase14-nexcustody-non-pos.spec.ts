@@ -80,6 +80,14 @@ test.describe('Phase 14 — Non-POS NexCore & NexCustody Live E2E', () => {
     await page.getByRole('button', { name: 'حفظ العهدة' }).click();
     await expect(page.locator('span', { hasText: 'عهدة E2E الاختبارية' }).first()).toBeVisible();
 
+    // P1-R3-01 E2E: create a second custody wallet with non-zero opening balance + live Owner PIN
+    await page.getByPlaceholder('مثال: عهدة التشغيل الرئيسية').fill('خزينة افتتاحية E2E');
+    await page.getByPlaceholder('0.00').fill('2500');
+    await page.getByPlaceholder('••••').fill('0000');
+    await page.getByRole('button', { name: 'حفظ العهدة' }).click();
+    await expect(page.locator('span', { hasText: 'خزينة افتتاحية E2E' }).first()).toBeVisible();
+    await expect(page.locator('span', { hasText: /2,500\.00/ }).first()).toBeVisible();
+
     // Add revenue source + daily revenue
     await page.locator('[data-testid="custody-tab-revenues"]').click();
     await page.getByPlaceholder('اسم المصدر (مثال: تذاكر الدخول / إيجار)').fill('مصدر إيراد E2E');

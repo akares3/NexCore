@@ -1870,9 +1870,23 @@ export const accountingFixedAssetListAction = defineAction<
 // ============================================================
 const CUTOFF_HHMM_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
+function computeOperationalDateForCutoff(now: Date, cutoffHhMm: string): string {
+  const parts = cutoffHhMm.split(':');
+  const cutH = Number.parseInt(parts[0] ?? '0', 10);
+  const cutM = Number.parseInt(parts[1] ?? '0', 10);
+  const curMinutes = now.getHours() * 60 + now.getMinutes();
+  const cutMinutes = cutH * 60 + cutM;
+  const target =
+    curMinutes < cutMinutes ? new Date(now.getTime() - 24 * 60 * 60 * 1000) : new Date(now.getTime());
+  const y = target.getFullYear();
+  const m = String(target.getMonth() + 1).padStart(2, '0');
+  const d = String(target.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export const accountingBranchCutoffGetAction = defineAction<
   { branch_id: string },
-  { branch_id: string; operational_day_cutoff_time: string }
+  { branch_id: string; operational_day_cutoff_time: string; current_operational_date: string }
 >({
   name: 'accounting.branchCutoff.get',
   module: 'accounting',
@@ -1897,9 +1911,11 @@ export const accountingBranchCutoffGetAction = defineAction<
     const row = ctx.db
       .prepare('SELECT operational_day_cutoff_time FROM branches WHERE id = ?')
       .get(input.branch_id) as { operational_day_cutoff_time: string } | undefined;
+    const cutoff = row?.operational_day_cutoff_time ?? '00:00';
     return {
       branch_id: input.branch_id,
-      operational_day_cutoff_time: row?.operational_day_cutoff_time ?? '00:00',
+      operational_day_cutoff_time: cutoff,
+      current_operational_date: computeOperationalDateForCutoff(new Date(), cutoff),
     };
   },
 });

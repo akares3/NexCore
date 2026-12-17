@@ -247,6 +247,37 @@ function loadActiveWallet(
   return row;
 }
 
+function resolveActiveOwnerUserId(db: DatabaseSync, actorId: string | null): string {
+  if (actorId) {
+    const actorOwner = db
+      .prepare(
+        `SELECT u.id
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         WHERE u.id = ? AND u.is_active = 1 AND r.code = 'owner'
+         LIMIT 1`,
+      )
+      .get(actorId) as { id: string } | undefined;
+    if (actorOwner) {
+      return actorOwner.id;
+    }
+  }
+  const fallbackOwner = db
+    .prepare(
+      `SELECT u.id
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE r.code = 'owner' AND u.is_active = 1
+       ORDER BY u.created_at ASC
+       LIMIT 1`,
+    )
+    .get() as { id: string } | undefined;
+  if (!fallbackOwner) {
+    throw new Error('OWNER_USER_NOT_FOUND');
+  }
+  return fallbackOwner.id;
+}
+
 function isAccountUnderCashOrCustodySubtree(db: DatabaseSync, accountId: string): boolean {
   let cursor: string | null = accountId;
   for (let depth = 0; depth < 12 && cursor; depth += 1) {
@@ -381,18 +412,23 @@ function formatWalletRow(db: DatabaseSync, w: CustodyWalletDbRow): CustodyWallet
 // ============================================================
 // 1. custody.wallet.{create, update, list}
 // ============================================================
+export interface CustodyWalletCreateInput {
+  branch_id: string;
+  code?: string;
+  name: string;
+  wallet_kind: 'main_safe' | 'sub_safe' | 'personal_custody';
+  account_id?: string;
+  holder_name?: string;
+  holder_user_id?: string;
+  allow_negative: boolean;
+  opening_balance_piasters?: number;
+  opening_date?: string;
+  owner_pin?: string;
+  notes?: string;
+}
+
 export const custodyWalletCreateAction = defineAction<
-  {
-    branch_id: string;
-    code?: string;
-    name: string;
-    wallet_kind: 'main_safe' | 'sub_safe' | 'personal_custody';
-    account_id?: string;
-    holder_name?: string;
-    holder_user_id?: string;
-    allow_negative: boolean;
-    notes?: string;
-  },
+  CustodyWalletCreateInput,
   CustodyWalletOutput
 >({
   name: 'custody.wallet.create',
@@ -410,6 +446,11 @@ export const custodyWalletCreateAction = defineAction<
       throw new Error(`INVALID_WALLET_KIND: '${kind}'`);
     }
     const allowNeg = optionalBoolean(obj, 'allow_negative');
+    const openingRaw = optionalInt(obj, 'opening_balance_piasters');
+    const openingDate = optionalString(obj, 'opening_date');
+    if (openingDate && !/^\d{4}-\d{2}-\d{2}$/.test(openingDate)) {
+      throw new Error(`custody.wallet.create.opening_date must be YYYY-MM-DD (got '${openingDate}')`);
+    }
     return {
       branch_id: requireString(obj, 'branch_id', 'custody.wallet.create'),
       code: optionalString(obj, 'code'),
@@ -419,6 +460,9 @@ export const custodyWalletCreateAction = defineAction<
       holder_name: optionalString(obj, 'holder_name'),
       holder_user_id: optionalString(obj, 'holder_user_id'),
       allow_negative: allowNeg ?? (kind === 'personal_custody' || kind === 'sub_safe'),
+      opening_balance_piasters: openingRaw,
+      opening_date: openingDate,
+      owner_pin: optionalString(obj, 'owner_pin'),
       notes: optionalString(obj, 'notes'),
     };
   },
@@ -429,6 +473,25 @@ export const custodyWalletCreateAction = defineAction<
     ensureV27Schema(ctx.db);
     assertOwnerOrAccountantOrDelegated(ctx, 'erp.coa.manage', 'custody.wallet.create');
     assertBranchExists(ctx.db, input.branch_id);
+
+    const hasOpeningBalance =
+      input.opening_balance_piasters !== undefined && input.opening_balance_piasters !== 0;
+    if (hasOpeningBalance) {
+      assertOwnerOrDelegatedCapability(ctx, 'erp.fiscal.manage', 'custody.wallet.create');
+      if (ctx.actorType === 'user') {
+        if (!input.owner_pin) {
+          throw new Error(
+            'OWNER_PIN_REQUIRED: 403 Owner PIN is required when setting a non-zero wallet opening balance',
+          );
+        }
+        const ownerUserId = resolveActiveOwnerUserId(ctx.db, ctx.actorId);
+        verifyDbUserPinWithLockout(ctx.db, {
+          userId: ownerUserId,
+          rawPin: input.owner_pin,
+          errorPrefix: 'INVALID_PIN',
+        });
+      }
+    }
 
     const code = input.code ?? nextCustodyCode(ctx.db, 'custody_wallets', 'WAL');
     const dupCode = ctx.db
@@ -514,6 +577,32 @@ export const custodyWalletCreateAction = defineAction<
         ctx.actorId ?? 'user_owner_default',
         createdAt,
       );
+
+    if (hasOpeningBalance && input.opening_balance_piasters !== undefined) {
+      const asOfDate = input.opening_date ?? resolveBranchOperationalDate(ctx.db, input.branch_id);
+      executeRegisteredAction(
+        'accounting.openingBalance.set',
+        {
+          branch_id: input.branch_id,
+          account_id: accountId,
+          contra_equity_account_id: 'acc_3010',
+          amount_piasters: input.opening_balance_piasters,
+          as_of_date: asOfDate,
+          owner_pin: input.owner_pin,
+          description: `رصيد افتتاحي ${input.name}`,
+        },
+        {
+          db: ctx.db,
+          actorType: 'system',
+          actorId: ctx.actorId ?? 'user_owner_default',
+          deviceId: ctx.deviceId,
+          dryRun: ctx.dryRun,
+          idempotencyKey: `custody_wal_ob_${ctx.idempotencyKey}`,
+          enforcePluginEntitlements: true,
+          branchId: input.branch_id,
+        },
+      );
+    }
 
     const created = ctx.db
       .prepare('SELECT * FROM custody_wallets WHERE id = ?')
@@ -1863,21 +1952,9 @@ export const custodyOwnerFinancingRecordAction = defineAction<
       if (!input.owner_pin) {
         throw new Error('OWNER_PIN_REQUIRED: 403 Owner PIN is required for owner financing operations');
       }
-      const ownerUser = ctx.db
-        .prepare(
-          `SELECT u.id
-           FROM users u
-           JOIN roles r ON r.id = u.role_id
-           WHERE r.code = 'owner' AND u.is_active = 1
-           ORDER BY u.created_at ASC
-           LIMIT 1`,
-        )
-        .get() as { id: string } | undefined;
-      if (!ownerUser) {
-        throw new Error('OWNER_USER_NOT_FOUND');
-      }
+      const ownerUserId = resolveActiveOwnerUserId(ctx.db, ctx.actorId);
       verifyDbUserPinWithLockout(ctx.db, {
-        userId: ownerUser.id,
+        userId: ownerUserId,
         rawPin: input.owner_pin,
         errorPrefix: 'INVALID_PIN',
       });

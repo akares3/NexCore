@@ -24,6 +24,7 @@ export const nexbooksServerPlugin: RuntimePluginDefinition = {
         enrichCtx.payload['accounts'] = [];
         enrichCtx.payload['cost_centers'] = [];
         enrichCtx.payload['fiscal_years'] = [];
+        enrichCtx.payload['suppliers'] = [];
         return;
       }
       const expenseCategories = enrichCtx.db
@@ -58,10 +59,16 @@ export const nexbooksServerPlugin: RuntimePluginDefinition = {
            ORDER BY year_start_date DESC`,
         )
         .all() as unknown as Array<Record<string, unknown>>;
+      const supRes = executeRegisteredAction(
+        'inventory.supplier.list',
+        {},
+        { db: enrichCtx.db, actorType: 'system', branchId: enrichCtx.branchId },
+      ).data as { suppliers: unknown[] };
       enrichCtx.payload['expense_categories'] = expenseCategories;
       enrichCtx.payload['accounts'] = accounts;
       enrichCtx.payload['cost_centers'] = costCenters;
       enrichCtx.payload['fiscal_years'] = fiscalYears;
+      enrichCtx.payload['suppliers'] = supRes.suppliers ?? [];
     });
     ctx.effect(unregBootstrap);
 

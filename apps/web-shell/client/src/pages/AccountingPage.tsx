@@ -378,7 +378,9 @@ export function AccountingPage(props: {
       setFixedAssets(faList);
       const selectableCash = res.cash_and_custody_accounts ?? [];
       if (selectableCash.length > 0) {
-        setBoPaidFromAccountId((prev) => prev || selectableCash[0]!.id);
+        if (!props.bootstrap.open_shift) {
+          setBoPaidFromAccountId((prev) => prev || selectableCash[0]!.id);
+        }
         setPePaidAccountId((prev) => prev || selectableCash[0]!.id);
         setTransferFromAccountId((prev) => prev || selectableCash[0]!.id);
         setTransferToAccountId((prev) => prev || (selectableCash[1]?.id ?? selectableCash[0]!.id));
