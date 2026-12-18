@@ -587,6 +587,67 @@ export function App(): JSX.Element {
         keywords: ['قيد', 'محاسبة', 'journal', 'accounting'],
         onSelect: () => navigate({ route: 'accounting', tab: 'journals' }),
       });
+      const accSubTabs: Array<{ tab: string; ar: string; en: string; kw: string[] }> = [
+        { tab: 'expenses', ar: 'المصروفات الإدارية', en: 'Back-Office Expenses', kw: ['مصروف', 'مصروفات', 'نفقات', 'expense', 'expenses'] },
+        { tab: 'bills', ar: 'فواتير الموردين', en: 'Supplier Bills', kw: ['فاتورة', 'مورد', 'فواتير', 'مقاولات', 'خدمات', 'bill', 'supplier', 'bills'] },
+        { tab: 'assets', ar: 'الأصول الثابتة', en: 'Fixed Assets', kw: ['أصل', 'اصول', 'ثابتة', 'تجهيزات', 'asset', 'assets', 'fixed'] },
+        { tab: 'trial', ar: 'ميزان المراجعة', en: 'Trial Balance', kw: ['ميزان', 'مراجعة', 'حسابات', 'trial', 'balance'] },
+        { tab: 'pnl', ar: 'الأرباح والخسائر', en: 'Profit & Loss', kw: ['ربح', 'أرباح', 'خسائر', 'دخل', 'pnl', 'profit', 'loss'] },
+      ];
+      for (const sub of accSubTabs) {
+        items.push({
+          id: `route:accounting:${sub.tab}`,
+          category: 'route',
+          title: tx(`الحسابات ← ${sub.ar}`, `Accounting → ${sub.en}`),
+          subtitle: `/accounting/${sub.tab}`,
+          keywords: [...sub.kw, sub.ar, sub.en, 'accounting', 'nexbooks'],
+          onSelect: () => navigate({ route: 'accounting', tab: sub.tab }),
+        });
+      }
+    }
+
+    if (canBackOffice && isRouteEnabledForBootstrap(bootstrap, 'custody')) {
+      const custodySubTabs: Array<{ tab: string; ar: string; en: string; kw: string[] }> = [
+        { tab: 'wallets', ar: 'الخزائن والعهد', en: 'Safes & Custodies', kw: ['خزنة', 'خزائن', 'عهدة', 'عهد', 'تحويل', 'wallet', 'wallets', 'safe', 'safes', 'custody'] },
+        { tab: 'spend', ar: 'الصرف والسلف', en: 'Spend & Advances', kw: ['صرف', 'سلفة', 'سلف', 'سداد', 'spend', 'advance', 'advances'] },
+        { tab: 'revenues', ar: 'الإيراد اليومي وتمويل المالك', en: 'Daily Revenue & Owner Financing', kw: ['إيراد', 'ايراد', 'تذاكر', 'إيجار', 'تمويل', 'مالك', 'revenue', 'owner', 'financing'] },
+        { tab: 'settlement', ar: 'تصفية العهدة', en: 'Custody Settlement', kw: ['تصفية', 'طباعة', 'كشف', 'عهدة', 'settlement', 'print', 'custody'] },
+      ];
+      for (const sub of custodySubTabs) {
+        items.push({
+          id: `route:custody:${sub.tab}`,
+          category: 'route',
+          title: tx(`العهد ← ${sub.ar}`, `Custody → ${sub.en}`),
+          subtitle: `/custody/${sub.tab}`,
+          keywords: [...sub.kw, sub.ar, sub.en, 'custody', 'nexcustody'],
+          onSelect: () => navigate({ route: 'custody', tab: sub.tab }),
+        });
+      }
+    }
+
+    if (isRouteEnabledForBootstrap(bootstrap, 'settings')) {
+      const isOwner = user.role_code === 'owner';
+      const isManager = user.role_code === 'manager';
+      const settingsSubTabs: Array<{ tab: string; ar: string; en: string; kw: string[]; visible: boolean }> = [
+        { tab: 'printing', ar: 'الطباعة والقوالب', en: 'Print Templates', kw: ['طباعة', 'طابعة', 'قوالب', 'إيصال', 'print', 'printer', 'printing', 'templates', 'receipt'], visible: isOwner || isManager },
+        { tab: 'branches', ar: 'الفروع والمخازن', en: 'Branches & Warehouses', kw: ['فرع', 'فروع', 'مخازن', 'حد اليوم', 'نهاية اليوم', 'cutoff', 'branch', 'branches', 'warehouses'], visible: isOwner || isManager },
+        { tab: 'staff', ar: 'الفريق والصلاحيات', en: 'Team & Permissions', kw: ['موظفين', 'فريق', 'مستخدمين', 'صلاحيات', 'pin', 'staff', 'users', 'team', 'permissions'], visible: isOwner },
+        { tab: 'plugins', ar: 'إدارة الإضافات', en: 'Manage Plugins', kw: ['إضافة', 'إضافات', 'اضافات', 'تطبيقات', 'plugin', 'plugins', 'modules'], visible: isOwner },
+        { tab: 'backups', ar: 'النسخ الاحتياطي والبيانات', en: 'Backups & Data', kw: ['نسخ', 'نسخة', 'احتياطي', 'تصفير', 'استعادة', 'backup', 'backups', 'restore', 'reset'], visible: isOwner },
+        { tab: 'import', ar: 'استيراد البيانات (Excel)', en: 'Data Import (Excel)', kw: ['استيراد', 'اكسل', 'اكسيل', 'شيت', 'excel', 'xlsx', 'import'], visible: isOwner },
+        { tab: 'audit', ar: 'سجل الرقابة والتدقيق', en: 'Audit Log', kw: ['رقابة', 'تدقيق', 'سجل', 'audit', 'log', 'logs'], visible: canBackOffice },
+      ];
+      for (const sub of settingsSubTabs) {
+        if (!sub.visible) continue;
+        items.push({
+          id: `route:settings:${sub.tab}`,
+          category: 'route',
+          title: tx(`الإعدادات ← ${sub.ar}`, `Settings → ${sub.en}`),
+          subtitle: `/settings/${sub.tab}`,
+          keywords: [...sub.kw, sub.ar, sub.en, 'settings', 'إعدادات'],
+          onSelect: () => navigate({ route: 'settings', tab: sub.tab }),
+        });
+      }
     }
 
     if (canCustomers) {
