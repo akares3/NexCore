@@ -196,6 +196,8 @@ export function SettingsPage(props: {
   const [restoreOwnerPin, setRestoreOwnerPin] = useState<string>('');
   const [restoreBusy, setRestoreBusy] = useState<boolean>(false);
   const [resetModalMode, setResetModalMode] = useState<'empty' | 'demo' | null>(null);
+  const [resetOrgName, setResetOrgName] = useState<string>('');
+  const [resetBranchName, setResetBranchName] = useState<string>('الفرع الرئيسي');
   const [resetOwnerPin, setResetOwnerPin] = useState<string>('');
   const [resetBusy, setResetBusy] = useState<boolean>(false);
 
@@ -629,9 +631,15 @@ export function SettingsPage(props: {
       await resetSystemDatabase({
         mode: resetModalMode,
         ownerPin: resetOwnerPin.trim(),
+        organizationName:
+          resetModalMode === 'empty' ? resetOrgName.trim() || undefined : undefined,
+        branchName:
+          resetModalMode === 'empty' ? resetBranchName.trim() || undefined : undefined,
       });
       const doneMode = resetModalMode;
       setResetModalMode(null);
+      setResetOrgName('');
+      setResetBranchName('الفرع الرئيسي');
       setResetOwnerPin('');
       props.onResetComplete(
         null,
@@ -2246,6 +2254,8 @@ export function SettingsPage(props: {
         }
         onClose={() => {
           setResetModalMode(null);
+          setResetOrgName('');
+          setResetBranchName('الفرع الرئيسي');
           setResetOwnerPin('');
         }}
       >
@@ -2261,6 +2271,35 @@ export function SettingsPage(props: {
               'This resets system data and ends active sessions. Enter Owner PIN to confirm.',
             )}
           </p>
+          {resetModalMode === 'empty' ? (
+            <div className="space-y-3">
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  {tx('اسم الشركة / النشاط', 'Company / Business Name')}
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={resetOrgName}
+                  onChange={(e) => setResetOrgName(e.target.value)}
+                  placeholder={tx('مثال: شركتي', 'e.g. My Company')}
+                  className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
+                  {tx('اسم الفرع الرئيسي', 'Main Branch Name')}
+                </label>
+                <input
+                  type="text"
+                  value={resetBranchName}
+                  onChange={(e) => setResetBranchName(e.target.value)}
+                  placeholder={tx('الفرع الرئيسي', 'Main Branch')}
+                  className="min-h-[var(--control-height)] w-full rounded-[var(--radius-control)] border border-[var(--outline-strong)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--ink-primary)] outline-none focus:border-[var(--ink-primary)]"
+                />
+              </div>
+            </div>
+          ) : null}
           <div>
             <label className="mb-1 block font-semibold text-[var(--ink-secondary)]">
               {tx('الرقم السري للمالك (Owner PIN)', 'Owner PIN')}
@@ -2268,7 +2307,7 @@ export function SettingsPage(props: {
             <input
               type="password"
               inputMode="numeric"
-              autoFocus
+              autoFocus={resetModalMode !== 'empty'}
               value={resetOwnerPin}
               onChange={(e) => setResetOwnerPin(e.target.value)}
               placeholder="••••"
@@ -2283,6 +2322,8 @@ export function SettingsPage(props: {
               size="sm"
               onClick={() => {
                 setResetModalMode(null);
+                setResetOrgName('');
+                setResetBranchName('الفرع الرئيسي');
                 setResetOwnerPin('');
               }}
             >

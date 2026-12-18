@@ -454,16 +454,15 @@ export function DashboardPage(props: {
                 `Setup Guide (${completedSteps}/${checklist.length})`,
               )}
             </Button>
-            {props.bootstrap.data_mode === 'demo' ? (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => setResetModalMode('empty')}
-              >
-                {tx('شركة جديدة', 'New Company')}
-              </Button>
-            ) : (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setResetModalMode('empty')}
+            >
+              {tx('شركة جديدة', 'New Company')}
+            </Button>
+            {props.bootstrap.data_mode !== 'demo' ? (
               <Button
                 type="button"
                 variant="secondary"
@@ -472,7 +471,7 @@ export function DashboardPage(props: {
               >
                 {tx('بيانات تجريبية', 'Load Demo')}
               </Button>
-            )}
+            ) : null}
           </div>
         </div>
 
