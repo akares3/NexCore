@@ -5,6 +5,7 @@ import {
   assertOwnerOrDelegatedCapability,
   defineAction,
   executeRegisteredAction,
+  hasDelegatedCapability,
   verifyDbUserPinWithLockout,
   type ActionTransactionContext,
   type Phase13DelegatableCapability,
@@ -247,35 +248,38 @@ function loadActiveWallet(
   return row;
 }
 
-function resolveActiveOwnerUserId(db: DatabaseSync, actorId: string | null): string {
-  if (actorId) {
-    const actorOwner = db
-      .prepare(
-        `SELECT u.id
-         FROM users u
-         JOIN roles r ON r.id = u.role_id
-         WHERE u.id = ? AND u.is_active = 1 AND r.code = 'owner'
-         LIMIT 1`,
-      )
-      .get(actorId) as { id: string } | undefined;
-    if (actorOwner) {
-      return actorOwner.id;
-    }
-  }
-  const fallbackOwner = db
+function isActiveOwner(db: DatabaseSync, userId: string): boolean {
+  const row = db
     .prepare(
-      `SELECT u.id
+      `SELECT 1 AS ok
        FROM users u
        JOIN roles r ON r.id = u.role_id
-       WHERE r.code = 'owner' AND u.is_active = 1
-       ORDER BY u.created_at ASC
+       WHERE u.id = ? AND u.is_active = 1 AND r.code = 'owner'
        LIMIT 1`,
     )
-    .get() as { id: string } | undefined;
-  if (!fallbackOwner) {
-    throw new Error('OWNER_USER_NOT_FOUND');
+    .get(userId) as { ok: number } | undefined;
+  return Boolean(row);
+}
+
+function resolvePinVerificationUserId(
+  db: DatabaseSync,
+  actorId: string | null,
+  delegatedCaps: readonly Phase13DelegatableCapability[],
+): string {
+  if (actorId) {
+    if (isActiveOwner(db, actorId)) {
+      return actorId;
+    }
+    const activeUser = db
+      .prepare('SELECT id FROM users WHERE id = ? AND is_active = 1 LIMIT 1')
+      .get(actorId) as { id: string } | undefined;
+    if (activeUser && delegatedCaps.some((cap) => hasDelegatedCapability(db, activeUser.id, cap))) {
+      return activeUser.id;
+    }
   }
-  return fallbackOwner.id;
+  throw new Error(
+    `OWNER_OR_DELEGATION_REQUIRED: active owner or delegated user required for PIN verification (${delegatedCaps.join('|')})`,
+  );
 }
 
 function isAccountUnderCashOrCustodySubtree(db: DatabaseSync, accountId: string): boolean {
@@ -354,7 +358,9 @@ function postPluginJournal(
       actorType: 'system',
       actorId: ctx.actorId ?? 'user_owner_default',
       deviceId: ctx.deviceId,
-      dryRun: ctx.dryRun,
+      // Outer custody.* dryRun owns the enclosing transaction/SAVEPOINT rollback;
+      // nested dryRun: true would roll back inner rows prematurely and break FK validation.
+      dryRun: false,
       idempotencyKey: `custody_je_${params.idempotencySuffix}`,
       enforcePluginEntitlements: true,
       branchId: params.branch_id,
@@ -477,19 +483,38 @@ export const custodyWalletCreateAction = defineAction<
     const hasOpeningBalance =
       input.opening_balance_piasters !== undefined && input.opening_balance_piasters !== 0;
     if (hasOpeningBalance) {
-      assertOwnerOrDelegatedCapability(ctx, 'erp.fiscal.manage', 'custody.wallet.create');
+      if (ctx.actorType === 'ai_agent') {
+        throw new Error(
+          'RBAC_DENIED: ai_agent is not permitted to execute custody.wallet.create with opening balance',
+        );
+      }
       if (ctx.actorType === 'user') {
-        if (!input.owner_pin) {
+        const actorIsAuthorized =
+          Boolean(ctx.actorId) &&
+          (isActiveOwner(ctx.db, ctx.actorId!) ||
+            hasDelegatedCapability(ctx.db, ctx.actorId!, 'erp.opening.balance') ||
+            hasDelegatedCapability(ctx.db, ctx.actorId!, 'erp.fiscal.manage'));
+        if (!actorIsAuthorized) {
           throw new Error(
-            'OWNER_PIN_REQUIRED: 403 Owner PIN is required when setting a non-zero wallet opening balance',
+            "OWNER_OR_DELEGATION_REQUIRED: capability 'erp.opening.balance' for custody.wallet.create requires owner role or explicit owner delegation",
           );
         }
-        const ownerUserId = resolveActiveOwnerUserId(ctx.db, ctx.actorId);
-        verifyDbUserPinWithLockout(ctx.db, {
-          userId: ownerUserId,
-          rawPin: input.owner_pin,
-          errorPrefix: 'INVALID_PIN',
-        });
+        if (!(ctx.dryRun && !input.owner_pin)) {
+          if (!input.owner_pin) {
+            throw new Error(
+              'OWNER_PIN_REQUIRED: 403 Owner PIN is required when setting a non-zero wallet opening balance',
+            );
+          }
+          const pinUserId = resolvePinVerificationUserId(ctx.db, ctx.actorId, [
+            'erp.opening.balance',
+            'erp.fiscal.manage',
+          ]);
+          verifyDbUserPinWithLockout(ctx.db, {
+            userId: pinUserId,
+            rawPin: input.owner_pin,
+            errorPrefix: 'INVALID_PIN',
+          });
+        }
       }
     }
 
@@ -544,7 +569,8 @@ export const custodyWalletCreateAction = defineAction<
           actorType: 'system',
           actorId: ctx.actorId ?? 'user_owner_default',
           deviceId: ctx.deviceId,
-          dryRun: ctx.dryRun,
+          // Outer custody.* dryRun owns the enclosing rollback.
+          dryRun: false,
           idempotencyKey: `custody_coa_w_${ctx.idempotencyKey}`,
           enforcePluginEntitlements: true,
           branchId: input.branch_id,
@@ -596,7 +622,8 @@ export const custodyWalletCreateAction = defineAction<
           actorType: 'system',
           actorId: ctx.actorId ?? 'user_owner_default',
           deviceId: ctx.deviceId,
-          dryRun: ctx.dryRun,
+          // Outer custody.* dryRun owns the enclosing rollback.
+          dryRun: false,
           idempotencyKey: `custody_wal_ob_${ctx.idempotencyKey}`,
           enforcePluginEntitlements: true,
           branchId: input.branch_id,
@@ -864,7 +891,8 @@ export const custodyRevenueSourceCreateAction = defineAction<
           actorType: 'system',
           actorId: ctx.actorId ?? 'user_owner_default',
           deviceId: ctx.deviceId,
-          dryRun: ctx.dryRun,
+          // Outer custody.* dryRun owns the enclosing rollback.
+          dryRun: false,
           idempotencyKey: `custody_coa_r_${ctx.idempotencyKey}`,
           enforcePluginEntitlements: true,
           branchId: input.branch_id,
@@ -1496,7 +1524,8 @@ export const custodySpendRecordAction = defineAction<
           actorType: 'system',
           actorId: ctx.actorId ?? 'user_owner_default',
           deviceId: ctx.deviceId,
-          dryRun: ctx.dryRun,
+          // Outer custody.* dryRun owns the enclosing rollback.
+          dryRun: false,
           idempotencyKey: `custody_fa_${ctx.idempotencyKey}`,
           enforcePluginEntitlements: true,
           branchId: input.branch_id,
@@ -1525,7 +1554,8 @@ export const custodySpendRecordAction = defineAction<
           actorType: 'system',
           actorId: ctx.actorId ?? 'user_owner_default',
           deviceId: ctx.deviceId,
-          dryRun: ctx.dryRun,
+          // Outer custody.* dryRun owns the enclosing rollback.
+          dryRun: false,
           idempotencyKey: `custody_pe_${ctx.idempotencyKey}`,
           enforcePluginEntitlements: true,
           branchId: input.branch_id,
@@ -1946,15 +1976,15 @@ export const custodyOwnerFinancingRecordAction = defineAction<
   },
   handler(ctx, input) {
     ensureV27Schema(ctx.db);
-    assertOwnerOrDelegatedCapability(ctx, 'erp.payment.entry', 'custody.ownerFinancing.record');
+    assertOwnerOrDelegatedCapability(ctx, 'erp.owner.financing', 'custody.ownerFinancing.record');
 
-    if (ctx.actorType === 'user') {
+    if (ctx.actorType === 'user' && !(ctx.dryRun && !input.owner_pin)) {
       if (!input.owner_pin) {
         throw new Error('OWNER_PIN_REQUIRED: 403 Owner PIN is required for owner financing operations');
       }
-      const ownerUserId = resolveActiveOwnerUserId(ctx.db, ctx.actorId);
+      const pinUserId = resolvePinVerificationUserId(ctx.db, ctx.actorId, ['erp.owner.financing']);
       verifyDbUserPinWithLockout(ctx.db, {
-        userId: ownerUserId,
+        userId: pinUserId,
         rawPin: input.owner_pin,
         errorPrefix: 'INVALID_PIN',
       });
@@ -2203,7 +2233,8 @@ export const custodyTransactionCancelAction = defineAction<
           actorType: 'system',
           actorId: ctx.actorId ?? 'user_owner_default',
           deviceId: ctx.deviceId,
-          dryRun: ctx.dryRun,
+          // Outer custody.* dryRun owns the enclosing rollback.
+          dryRun: false,
           idempotencyKey: `custody_pecan_${ctx.idempotencyKey}`,
           enforcePluginEntitlements: true,
           branchId: orig.branch_id,
@@ -2264,7 +2295,8 @@ export const custodyTransactionCancelAction = defineAction<
             actorType: 'system',
             actorId: ctx.actorId ?? 'user_owner_default',
             deviceId: ctx.deviceId,
-            dryRun: ctx.dryRun,
+            // Outer custody.* dryRun owns the enclosing rollback.
+            dryRun: false,
             idempotencyKey: `custody_facan_${ctx.idempotencyKey}`,
             enforcePluginEntitlements: true,
             branchId: orig.branch_id,

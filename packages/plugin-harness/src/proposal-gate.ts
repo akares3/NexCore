@@ -4,8 +4,10 @@ import {
   defineAction,
   executeRegisteredAction,
   extractConfirmedEntityId,
+  hasDelegatedCapability,
   prepareProposalPayloadWithStableId,
   resolveBranchDeviceId,
+  type Phase13DelegatableCapability,
 } from '@nexcore/core';
 import type { DryRunProposalRecord, DryRunProposalStatus } from './types.js';
 import { resolveUserNexPilotPolicy } from './nexpilot-policy.js';
@@ -42,18 +44,18 @@ const DEVELOPER_GATED_ACTIONS: ReadonlySet<string> = new Set([
   'core.plugin.toggle',
   'core.module.toggle',
 ]);
-const OWNER_PIN_DIRECT_ONLY_ACTIONS: ReadonlySet<string> = new Set([
-  'accounting.openingBalance.set',
-  'custody.ownerFinancing.record',
-]);
+const OWNER_OR_DELEGATED_PROPOSAL_ACTIONS: Readonly<Record<string, Phase13DelegatableCapability>> = {
+  'accounting.openingBalance.set': 'erp.opening.balance',
+  'custody.ownerFinancing.record': 'erp.owner.financing',
+};
 const BLOCKED_PROPOSAL_ACTIONS: ReadonlySet<string> = new Set([
   'pos.shift.closeBlind',
   'pos.shift.closeWithExceptions',
 ]);
-const OWNER_APPROVAL_FINANCIAL_ACTIONS: ReadonlySet<string> = new Set([
-  'accounting.journal.post',
-  'accounting.safe.transfer',
-]);
+const OWNER_APPROVAL_FINANCIAL_ACTIONS: Readonly<Record<string, Phase13DelegatableCapability>> = {
+  'accounting.journal.post': 'erp.fiscal.manage',
+  'accounting.safe.transfer': 'erp.payment.entry',
+};
 
 function resolvePreviewHumanActorId(db: DatabaseSync, preferredActorId?: string | null): string {
   if (preferredActorId && preferredActorId.trim().length > 0) {
@@ -72,11 +74,46 @@ function resolvePreviewHumanActorId(db: DatabaseSync, preferredActorId?: string 
   return ownerRow?.id ?? 'user_owner_default';
 }
 
+const SENSITIVE_PIN_FIELDS: ReadonlySet<string> = new Set([
+  'owner_pin',
+  'approver_pin',
+  'pin_code',
+  'developer_pin',
+  'password',
+]);
+
+function assertNoPlaintextPinInPayload(value: unknown, pathLabel = 'payload'): void {
+  if (value === null || typeof value !== 'object') {
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      assertNoPlaintextPinInPayload(value[i], `${pathLabel}[${String(i)}]`);
+    }
+    return;
+  }
+  const obj = value as Record<string, unknown>;
+  for (const [key, val] of Object.entries(obj)) {
+    const hasCredentialValue =
+      typeof val === 'string'
+        ? val.trim().length > 0
+        : typeof val === 'number' || typeof val === 'boolean' || (val !== undefined && val !== null);
+    if (SENSITIVE_PIN_FIELDS.has(key.toLowerCase()) && hasCredentialValue) {
+      throw new Error(
+        `OWNER_PIN_REQUIRED: plaintext credential field '${key}' is forbidden inside proposal ${pathLabel}; enter PIN only at approval time`,
+      );
+    }
+    assertNoPlaintextPinInPayload(val, `${pathLabel}.${key}`);
+  }
+}
+
 function assertProposalActionAllowed(
   db: DatabaseSync,
   actionName: string,
   roleCode: string | null,
   phase: 'propose' | 'approve',
+  actorUserId: string | null,
+  payload?: Record<string, unknown>,
 ): void {
   const trimmed = actionName.trim();
   if (DEVELOPER_GATED_ACTIONS.has(trimmed)) {
@@ -84,9 +121,50 @@ function assertProposalActionAllowed(
       'DEVELOPER_PIN_REQUIRED: plugin and module entitlement changes cannot be proposed or executed via Owner PIN proposals',
     );
   }
-  if (OWNER_PIN_DIRECT_ONLY_ACTIONS.has(trimmed)) {
+  if (trimmed === 'custody.wallet.create' && payload) {
+    const rawOpening = payload['opening_balance_piasters'];
+    const parsedOpening =
+      typeof rawOpening === 'number'
+        ? rawOpening
+        : typeof rawOpening === 'string' && rawOpening.trim().length > 0
+          ? Number(rawOpening)
+          : 0;
+    if (Number.isFinite(parsedOpening) && parsedOpening !== 0) {
+      if (roleCode === 'owner') {
+        return;
+      }
+      const hasOpeningDelegation =
+        actorUserId !== null &&
+        (hasDelegatedCapability(db, actorUserId, 'erp.opening.balance') ||
+          hasDelegatedCapability(db, actorUserId, 'erp.fiscal.manage'));
+      const hasApproveEligibility =
+        phase !== 'approve' ||
+        roleCode === 'manager' ||
+        (actorUserId !== null && hasDelegatedCapability(db, actorUserId, 'nexpilot.proposal.approve'));
+      if (hasOpeningDelegation && hasApproveEligibility) {
+        return;
+      }
+      throw new Error(
+        `OWNER_PIN_REQUIRED: RBAC_DENIED (OPENING_BALANCE_DIRECT_ONLY) — '${trimmed}' with opening balance requires owner role or explicit owner delegation 'erp.opening.balance'`,
+      );
+    }
+  }
+  const ownerDelegatedCap = OWNER_OR_DELEGATED_PROPOSAL_ACTIONS[trimmed];
+  if (ownerDelegatedCap) {
+    if (roleCode === 'owner') {
+      return;
+    }
+    const hasActionDelegation =
+      actorUserId !== null && hasDelegatedCapability(db, actorUserId, ownerDelegatedCap);
+    const hasApproveEligibility =
+      phase !== 'approve' ||
+      roleCode === 'manager' ||
+      (actorUserId !== null && hasDelegatedCapability(db, actorUserId, 'nexpilot.proposal.approve'));
+    if (hasActionDelegation && hasApproveEligibility) {
+      return;
+    }
     throw new Error(
-      'OWNER_PIN_REQUIRED: accounting.openingBalance.set requires direct Owner PIN entry and cannot be executed via AI proposals',
+      `OWNER_PIN_REQUIRED: RBAC_DENIED (OPENING_BALANCE_DIRECT_ONLY) — '${trimmed}' requires owner role or explicit owner delegation '${ownerDelegatedCap}'`,
     );
   }
   if (BLOCKED_PROPOSAL_ACTIONS.has(trimmed)) {
@@ -94,15 +172,30 @@ function assertProposalActionAllowed(
       `PROPOSAL_ACTION_FORBIDDEN: '${trimmed}' requires direct human cashier/manager verification and cannot be proposed by AI`,
     );
   }
-  if (OWNER_APPROVAL_FINANCIAL_ACTIONS.has(trimmed)) {
-    if (phase === 'propose' && roleCode !== null && roleCode !== 'owner' && roleCode !== 'accountant') {
+  const financialCap = OWNER_APPROVAL_FINANCIAL_ACTIONS[trimmed];
+  if (financialCap) {
+    const hasFinancialDelegation =
+      actorUserId !== null && hasDelegatedCapability(db, actorUserId, financialCap);
+    if (
+      phase === 'propose' &&
+      roleCode !== null &&
+      roleCode !== 'owner' &&
+      roleCode !== 'accountant' &&
+      !hasFinancialDelegation
+    ) {
       throw new Error(
         `RBAC_DENIED: role '${roleCode}' cannot propose sensitive accounting action '${trimmed}'`,
       );
     }
-    if (phase === 'approve' && roleCode !== 'owner') {
+    const canApproveFinancial =
+      roleCode === 'owner' ||
+      (hasFinancialDelegation &&
+        (roleCode === 'manager' ||
+          (actorUserId !== null &&
+            hasDelegatedCapability(db, actorUserId, 'nexpilot.proposal.approve'))));
+    if (phase === 'approve' && !canApproveFinancial) {
       throw new Error(
-        `APPROVER_ROLE_FORBIDDEN: only owner may approve sensitive accounting action '${trimmed}' (got '${roleCode ?? 'unknown'}')`,
+        `APPROVER_ROLE_FORBIDDEN: only owner or delegated user may approve sensitive accounting action '${trimmed}' (got '${roleCode ?? 'unknown'}')`,
       );
     }
   }
@@ -145,6 +238,7 @@ export const nexpilotProposalCreateAction = defineAction<
   name: 'nexpilot.proposal.create',
   module: 'pilot',
   permissionCode: 'core.rbac.override',
+  additionalPermissionCodes: ['nexpilot.proposal.approve'],
   description: 'Persists a dry-run validated NexPilot proposal with full audit trail.',
   supportsIdempotency: true,
   supportsDryRun: true,
@@ -206,7 +300,15 @@ export const nexpilotProposalCreateAction = defineAction<
         }
       }
     }
-    assertProposalActionAllowed(ctx.db, targetAction, callerRole, 'propose');
+    assertNoPlaintextPinInPayload(input.record.payload);
+    assertProposalActionAllowed(
+      ctx.db,
+      targetAction,
+      callerRole,
+      'propose',
+      ctx.actorType === 'user' ? ctx.actorId : null,
+      input.record.payload,
+    );
     if (input.record.dry_run_preview === undefined) {
       throw new Error('DRY_RUN_REQUIRED: proposal record must contain dry_run_preview');
     }
@@ -246,6 +348,7 @@ export const nexpilotProposalRejectAction = defineAction<
   name: 'nexpilot.proposal.reject',
   module: 'pilot',
   permissionCode: 'core.rbac.override',
+  additionalPermissionCodes: ['nexpilot.proposal.approve'],
   description: 'Rejects a pending NexPilot proposal with reviewer RBAC validation and audit log.',
   supportsIdempotency: true,
   supportsDryRun: true,
@@ -341,7 +444,15 @@ export function createDryRunProposal(
       }
     }
   }
-  assertProposalActionAllowed(db, input.actionName, callerRole, 'propose');
+  assertNoPlaintextPinInPayload(input.payload);
+  assertProposalActionAllowed(
+    db,
+    input.actionName,
+    callerRole,
+    'propose',
+    input.actorType === 'user' ? (input.actorId ?? null) : null,
+    input.payload,
+  );
   const proposalId = `prop_${crypto.randomUUID()}`;
   const executionIdemKey = input.executionIdempotencyKey ?? `nexpilot_exec_${proposalId}`;
 
@@ -438,21 +549,32 @@ export function approveAndExecuteProposal(
   if (!approverRow || approverRow.is_active !== 1) {
     throw new Error(`APPROVER_NOT_FOUND_OR_INACTIVE: '${input.approverUserId}'`);
   }
-  if (approverRow.role_code !== 'owner' && approverRow.role_code !== 'manager') {
+  const canApproveProposal =
+    approverRow.role_code === 'owner' ||
+    approverRow.role_code === 'manager' ||
+    hasDelegatedCapability(db, approverRow.id, 'nexpilot.proposal.approve');
+  if (!canApproveProposal) {
     throw new Error(
-      `APPROVER_ROLE_FORBIDDEN: only owner or manager may approve AI proposals (got '${approverRow.role_code}')`,
+      `APPROVER_ROLE_FORBIDDEN: only owner, manager, or delegated user may approve AI proposals (got '${approverRow.role_code}')`,
     );
   }
   if (
-    approverRow.role_code === 'manager' &&
+    approverRow.role_code !== 'owner' &&
     approverRow.branch_id &&
     approverRow.branch_id !== branchId
   ) {
     throw new Error(
-      `CROSS_BRANCH_DENIED: manager '${approverRow.id}' cannot approve proposal for branch '${branchId}'`,
+      `CROSS_BRANCH_DENIED: user '${approverRow.id}' cannot approve proposal for branch '${branchId}'`,
     );
   }
-  assertProposalActionAllowed(db, record.action_name, approverRow.role_code, 'approve');
+  assertProposalActionAllowed(
+    db,
+    record.action_name,
+    approverRow.role_code,
+    'approve',
+    approverRow.id,
+    record.payload,
+  );
 
   // Enforce real Argon2id PIN + progressive lockout through Kernel auth action
   const pinCheck = executeRegisteredAction(
@@ -474,8 +596,15 @@ export function approveAndExecuteProposal(
     throw new Error('APPROVER_PIN_INVALID: proposal execution denied due to wrong PIN');
   }
 
+  // Inject live verified PIN only in memory for actions that enforce live PIN checks (never persisted).
+  const executionPayload =
+    record.action_name === 'custody.ownerFinancing.record' ||
+    record.action_name === 'custody.wallet.create'
+      ? { ...record.payload, owner_pin: input.approverPin }
+      : record.payload;
+
   // Execute the real write action strictly as the human approver
-  const execResult = executeRegisteredAction(record.action_name, record.payload, {
+  const execResult = executeRegisteredAction(record.action_name, executionPayload, {
     db,
     actorType: 'user',
     actorId: input.approverUserId,
@@ -526,21 +655,34 @@ export function rejectProposal(
 
   const reviewerRow = db
     .prepare(
-      `SELECT u.id, u.is_active, r.code AS role_code
+      `SELECT u.id, u.is_active, u.branch_id, r.code AS role_code
        FROM users u
        JOIN roles r ON r.id = u.role_id
        WHERE u.id = ?`,
     )
     .get(input.reviewerUserId) as unknown as
-    | { id: string; is_active: number; role_code: string }
+    | { id: string; is_active: number; branch_id: string | null; role_code: string }
     | undefined;
 
   if (!reviewerRow || reviewerRow.is_active !== 1) {
     throw new Error(`REVIEWER_NOT_FOUND_OR_INACTIVE: '${input.reviewerUserId}'`);
   }
-  if (reviewerRow.role_code !== 'owner' && reviewerRow.role_code !== 'manager') {
+  const canReviewProposal =
+    reviewerRow.role_code === 'owner' ||
+    reviewerRow.role_code === 'manager' ||
+    hasDelegatedCapability(db, reviewerRow.id, 'nexpilot.proposal.approve');
+  if (!canReviewProposal) {
     throw new Error(
-      `REVIEWER_ROLE_FORBIDDEN: only owner or manager may reject AI proposals (got '${reviewerRow.role_code}')`,
+      `REVIEWER_ROLE_FORBIDDEN: only owner, manager, or delegated user may reject AI proposals (got '${reviewerRow.role_code}')`,
+    );
+  }
+  if (
+    reviewerRow.role_code !== 'owner' &&
+    reviewerRow.branch_id &&
+    reviewerRow.branch_id !== branchId
+  ) {
+    throw new Error(
+      `CROSS_BRANCH_DENIED: user '${reviewerRow.id}' cannot reject proposal for branch '${branchId}'`,
     );
   }
 

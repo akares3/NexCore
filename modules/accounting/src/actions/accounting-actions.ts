@@ -3,7 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { assertPathWithinAllowedRoots, defineAction, type ActionTransactionContext } from '@nexcore/core';
+import {
+  assertOwnerOrDelegatedCapability,
+  assertPathWithinAllowedRoots,
+  defineAction,
+  hasDelegatedCapability,
+  type ActionTransactionContext,
+  type Phase13DelegatableCapability,
+} from '@nexcore/core';
 import { ensureV26Schema, isV26SchemaApplied, isV27SchemaApplied } from '@nexcore/database';
 import {
   buildCsvContent,
@@ -37,23 +44,32 @@ function assertSensitiveAccountingActorRole(
   ctx: ActionTransactionContext,
   allowedRoles: readonly string[],
   actionName: string,
+  delegatedCapability?: Phase13DelegatableCapability,
 ): void {
   if (ctx.actorType !== 'user') {
     return;
   }
   const actorRow = ctx.db
     .prepare(
-      `SELECT r.code AS role_code
+      `SELECT u.id, r.code AS role_code
        FROM users u
        JOIN roles r ON r.id = u.role_id
        WHERE u.id = ? AND u.is_active = 1`,
     )
-    .get(ctx.actorId ?? '') as { role_code: string } | undefined;
-  if (!actorRow || !allowedRoles.includes(actorRow.role_code)) {
-    throw new Error(
-      `RBAC_DENIED: role '${actorRow?.role_code ?? 'unknown'}' is not permitted to execute ${actionName}`,
-    );
+    .get(ctx.actorId ?? '') as { id: string; role_code: string } | undefined;
+  if (actorRow && allowedRoles.includes(actorRow.role_code)) {
+    return;
   }
+  if (
+    actorRow &&
+    delegatedCapability &&
+    hasDelegatedCapability(ctx.db, actorRow.id, delegatedCapability)
+  ) {
+    return;
+  }
+  throw new Error(
+    `RBAC_DENIED: role '${actorRow?.role_code ?? 'unknown'}' is not permitted to execute ${actionName}`,
+  );
 }
 
 function requireString(obj: Record<string, unknown>, field: string, actionName: string): string {
@@ -263,7 +279,7 @@ export const accountingJournalPostAction = defineAction<JournalPostInput, Journa
     };
   },
   handler(ctx, input) {
-    assertSensitiveAccountingActorRole(ctx, ['owner', 'accountant'], 'accounting.journal.post');
+    assertSensitiveAccountingActorRole(ctx, ['owner', 'accountant'], 'accounting.journal.post', 'erp.fiscal.manage');
     let lines = input.lines;
     if (!lines && input.reversal_of_entry_id) {
       const origLines = ctx.db
@@ -1012,7 +1028,7 @@ export const accountingSafeTransferAction = defineAction<SafeTransferInput, Safe
     return output.journal_entry_id;
   },
   handler(ctx, input) {
-    assertSensitiveAccountingActorRole(ctx, ['owner', 'accountant'], 'accounting.safe.transfer');
+    assertSensitiveAccountingActorRole(ctx, ['owner', 'accountant'], 'accounting.safe.transfer', 'erp.payment.entry');
     const fromAccount = input.from_account_id
       ? resolveSelectableCashOrCustodyAccount(ctx.db, input.from_account_id)
       : getAccountBySystemRole(ctx.db, input.from_account_role!);
@@ -1137,7 +1153,7 @@ export const accountingOpeningBalanceSetAction = defineAction<
     return output.opening_balance_id;
   },
   handler(ctx, input) {
-    assertSensitiveAccountingActorRole(ctx, ['owner'], 'accounting.openingBalance.set');
+    assertOwnerOrDelegatedCapability(ctx, 'erp.opening.balance', 'accounting.openingBalance.set');
     verifyAccountingChartIntegrity(ctx.db);
 
     const targetAccount = getAccountById(ctx.db, input.account_id);

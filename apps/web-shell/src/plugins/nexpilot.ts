@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { executeRegisteredAction } from '@nexcore/core';
+import { executeRegisteredAction, hasDelegatedCapability } from '@nexcore/core';
+import { isV26SchemaApplied } from '@nexcore/database';
 import {
   SUPPORTED_CHAT_ENGINES,
   inspectAntigravityWindowsTempCache,
@@ -18,6 +19,53 @@ import {
 } from '@nexcore/plugin-harness';
 import type { BootstrapEnrichContext, PluginRouteRegistry } from './route-context.js';
 
+function canAccessProposalQueue(
+  db: Parameters<typeof hasDelegatedCapability>[0],
+  session: { roleCode: string; userId: string },
+): boolean {
+  return (
+    session.roleCode === 'owner' ||
+    session.roleCode === 'manager' ||
+    hasDelegatedCapability(db, session.userId, 'nexpilot.proposal.approve')
+  );
+}
+
+function listProposalApproverUserIds(
+  db: Parameters<typeof hasDelegatedCapability>[0],
+  branchId: string,
+): string[] {
+  const baseRows = db
+    .prepare(
+      `SELECT u.id
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE u.is_active = 1
+         AND (
+           r.code = 'owner'
+           OR (r.code = 'manager' AND (u.branch_id IS NULL OR u.branch_id = ?))
+         )`,
+    )
+    .all(branchId) as Array<{ id: string }>;
+  const ids = new Set<string>(baseRows.map((r) => r.id));
+  if (isV26SchemaApplied(db)) {
+    const delegatedRows = db
+      .prepare(
+        `SELECT DISTINCT u.id
+         FROM user_delegated_permissions d
+         JOIN users u ON u.id = d.user_id
+         WHERE u.is_active = 1
+           AND (u.branch_id IS NULL OR u.branch_id = ?)
+           AND d.permission_code = 'nexpilot.proposal.approve'
+           AND d.revoked_at IS NULL`,
+      )
+      .all(branchId) as Array<{ id: string }>;
+    for (const row of delegatedRows) {
+      ids.add(row.id);
+    }
+  }
+  return Array.from(ids);
+}
+
 export const nexpilotServerPlugin: RuntimePluginDefinition = {
   id: 'nexcore.plugin.nexpilot',
   inject: ['http.routes'],
@@ -32,6 +80,9 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
       );
       enrichCtx.payload['proposals'] = enabled
         ? listProposals(enrichCtx.db, { branchId: enrichCtx.branchId })
+        : [];
+      enrichCtx.payload['proposal_approver_user_ids'] = enabled
+        ? listProposalApproverUserIds(enrichCtx.db, enrichCtx.branchId)
         : [];
     });
     ctx.effect(unregBootstrap);
@@ -846,7 +897,10 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
         }
 
         if (method === 'GET' && pathname === '/api/proposals') {
-          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          if (!canAccessProposalQueue(db, session)) {
+            reqCtx.sendJson(res, 403, { ok: false, error: 'APPROVER_ROLE_FORBIDDEN' });
+            return;
+          }
           const branchId = reqCtx.resolveEffectiveBranchId(
             db,
             reqUrl.searchParams.get('branch_id') ?? session.branchId ?? defaultBranchId,
@@ -857,7 +911,10 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
         }
 
         if (method === 'POST' && pathname === '/api/proposals/create') {
-          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          if (!canAccessProposalQueue(db, session)) {
+            reqCtx.sendJson(res, 403, { ok: false, error: 'APPROVER_ROLE_FORBIDDEN' });
+            return;
+          }
           const userPolicy = resolveUserNexPilotPolicy(db, session.userId);
           if (userPolicy.role_code !== 'owner' && userPolicy.access_level !== 'read_and_propose') {
             reqCtx.sendJson(res, 403, {
@@ -906,7 +963,10 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
         }
 
         if (method === 'POST' && pathname === '/api/proposals/approve') {
-          reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+          if (!canAccessProposalQueue(db, session)) {
+            reqCtx.sendJson(res, 403, { ok: false, error: 'APPROVER_ROLE_FORBIDDEN' });
+            return;
+          }
           const body = await reqCtx.readJsonBody(req);
           const proposalId =
             typeof body['proposal_id'] === 'string' ? body['proposal_id'].trim() : '';
@@ -953,7 +1013,10 @@ export const nexpilotServerPlugin: RuntimePluginDefinition = {
         }
 
         // POST /api/proposals/reject
-        reqCtx.requireRole(session.roleCode, ['owner', 'manager']);
+        if (!canAccessProposalQueue(db, session)) {
+          reqCtx.sendJson(res, 403, { ok: false, error: 'REVIEWER_ROLE_FORBIDDEN' });
+          return;
+        }
         const body = await reqCtx.readJsonBody(req);
         const proposalId =
           typeof body['proposal_id'] === 'string' ? body['proposal_id'].trim() : '';

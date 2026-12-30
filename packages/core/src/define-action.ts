@@ -314,9 +314,35 @@ export const PHASE13_DELEGATABLE_CAPABILITIES = [
   'erp.coa.manage',
   'erp.fiscal.manage',
   'erp.period.reopen',
+  'nexpilot.proposal.approve',
+  'erp.opening.balance',
+  'erp.owner.financing',
 ] as const;
 
 export type Phase13DelegatableCapability = (typeof PHASE13_DELEGATABLE_CAPABILITIES)[number];
+
+/**
+ * Returns true if the given active user holds an unrevoked Owner delegation
+ * for `capabilityCode` in `user_delegated_permissions`.
+ */
+export function hasDelegatedCapability(
+  db: DatabaseSync,
+  userId: string,
+  capabilityCode: Phase13DelegatableCapability,
+): boolean {
+  if (!userId || !isV26SchemaApplied(db)) {
+    return false;
+  }
+  const delegated = db
+    .prepare(
+      `SELECT 1 AS allowed
+       FROM user_delegated_permissions
+       WHERE user_id = ? AND permission_code = ? AND revoked_at IS NULL
+       LIMIT 1`,
+    )
+    .get(userId, capabilityCode) as { allowed: number } | undefined;
+  return Boolean(delegated);
+}
 
 /**
  * Enforces Founder's Owner-First Delegation policy:
@@ -774,7 +800,7 @@ export function defineAction<TInput, TOutput>(
       throw err;
     }
 
-    if (!deduplicated && outboxEventId !== null) {
+    if (!deduplicated && outboxEventId !== null && nestedSavepoint === null) {
       if (crashAt === 'after-commit-before-outbox') {
         throw new CrashInjectionError(
           'after-commit-before-outbox',

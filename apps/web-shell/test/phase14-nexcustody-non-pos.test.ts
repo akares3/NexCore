@@ -9,6 +9,7 @@ import {
   buildMultiSheetXlsxBuffer,
   executeRegisteredAction,
   handleMcpJsonRpcRequest,
+  hashPinOrPassword,
   listRegisteredActions,
   type McpTokenAuthResult,
 } from '@nexcore/core';
@@ -28,7 +29,10 @@ import type {
 } from '@nexcore/accounting';
 import {
   NexCorePluginHarness,
+  approveAndExecuteProposal,
   computeOperationalDate,
+  createDryRunProposal,
+  rejectProposal,
   type AgingReportOutput,
   type CustodyRevenueSourceOutput,
   type CustodySettlementOutput,
@@ -1390,5 +1394,705 @@ describe('Phase 14 — NexCustody, Non-POS NexBooks, Manual Plugin Mode & Shadow
       expect(content).not.toContain('thebridge');
       expect(content).not.toContain('the bridge');
     }
+  });
+
+  it('P14-T13: runs all NexCustody writes, Opening Balances, and Owner Financing through NexPilot dry-run proposals with 0 leakage and flexible Owner delegation double-lock', { timeout: 60000 }, async () => {
+    const { db, dbPath, actorId, deviceId, branchId } = setupFreshBranchWithOwner('nexcore-p14-t13-', '1234');
+    const server = await startWebShellServer({
+      db,
+      dbPath,
+      port: 0,
+      enforceDeveloperPin: false,
+      allowLegacyTestBypass: true,
+    });
+    activeServers.push(server);
+
+    const ownerCtx = { db, actorId, actorType: 'user' as const, deviceId, branchId, idempotencyKey: '' };
+    insertGenericSupplier(db, 'sup_p13_1', 'SUP-P13-1', 'مورد مقترحات عام');
+
+    // Seed an active accountant user with their own live PIN ('7788')
+    const accRole = db.prepare("SELECT id FROM roles WHERE code = 'accountant' LIMIT 1").get() as { id: string };
+    const accountantId = 'user_accountant_p14_t13';
+    db.prepare(
+      `INSERT INTO users (id, organization_id, branch_id, name, pin_code_hash, role_id, is_active, created_at)
+       VALUES (?, 'org_default', ?, 'محاسب مفوض للاختبار', ?, ?, 1, '2026-12-01T00:00:00Z')`,
+    ).run(accountantId, branchId, hashPinOrPassword('7788'), accRole.id);
+
+    const snapshotCounts = () => {
+      const count = (table: string): number =>
+        Number((db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c: number }).c);
+      return {
+        custody_wallets: count('custody_wallets'),
+        custody_revenue_sources: count('custody_revenue_sources'),
+        custody_transactions: count('custody_transactions'),
+        journal_entries: count('journal_entries'),
+        journal_lines: count('journal_lines'),
+        accounts: count('accounts'),
+        fixed_assets: count('fixed_assets'),
+        payment_entries: count('payment_entries'),
+      };
+    };
+
+    const proposeAndAssertZeroLeakage = (
+      actionName: string,
+      payload: Record<string, unknown>,
+      summaryAr: string,
+      proposerId = actorId,
+      proposerType: 'user' | 'ai_agent' = 'user',
+    ) => {
+      const before = snapshotCounts();
+      const proposal = createDryRunProposal(db, {
+        branchId,
+        actionName,
+        payload,
+        proposedByAgentId: 'opencode',
+        summaryAr,
+        actorType: proposerType,
+        actorId: proposerId,
+        deviceId,
+      });
+      const after = snapshotCounts();
+      expect(after).toEqual(before);
+      const saved = db
+        .prepare('SELECT value_json FROM settings WHERE key = ?')
+        .get(`nexpilot_proposal:${proposal.proposal_id}`) as { value_json: string };
+      expect(saved.value_json).not.toContain('1234');
+      expect(saved.value_json).not.toContain('7788');
+      expect(saved.value_json).not.toContain('"owner_pin"');
+      return proposal;
+    };
+
+    // 1. Create safe + personal custody wallet (one with opening balance and NO PIN in proposal payload)
+    const pSafe = proposeAndAssertZeroLeakage(
+      'custody.wallet.create',
+      {
+        branch_id: branchId,
+        name: 'خزنة المقترحات الرئيسية',
+        wallet_kind: 'main_safe',
+        allow_negative: false,
+        opening_balance_piasters: 1000000,
+        opening_date: '2026-12-01',
+      },
+      'إنشاء خزنة رئيسية برصيد افتتاحي 10,000 ج.م',
+    );
+    const execSafe = approveAndExecuteProposal(db, {
+      proposalId: pSafe.proposal_id,
+      approverUserId: actorId,
+      approverPin: '1234',
+      deviceId,
+    });
+    const safeWallet = execSafe.execution_result as CustodyWalletOutput;
+    expect(safeWallet.balance_piasters).toBe(1000000);
+
+    const pCustody = proposeAndAssertZeroLeakage(
+      'custody.wallet.create',
+      {
+        branch_id: branchId,
+        name: 'عهدة تشغيل المقترحات',
+        wallet_kind: 'personal_custody',
+        holder_name: 'أمين العهدة',
+        allow_negative: true,
+      },
+      'إنشاء عهدة شخصية بدون رصيد افتتاحي',
+    );
+    const custodyWallet = approveAndExecuteProposal(db, {
+      proposalId: pCustody.proposal_id,
+      approverUserId: actorId,
+      approverPin: '1234',
+      deviceId,
+    }).execution_result as CustodyWalletOutput;
+
+    // 2. Create revenue source + multi-day custody.revenue.record (reproducing Dec 1-4 flow)
+    const pRevSrc = proposeAndAssertZeroLeakage(
+      'custody.revenueSource.create',
+      {
+        branch_id: branchId,
+        name: 'مصدر إيراد تذاكر',
+        source_kind: 'tickets',
+      },
+      'فتح مصدر إيراد تذاكر',
+    );
+    const revSrc = approveAndExecuteProposal(db, {
+      proposalId: pRevSrc.proposal_id,
+      approverUserId: actorId,
+      approverPin: '1234',
+      deviceId,
+    }).execution_result as CustodyRevenueSourceOutput;
+
+    const decAmounts = [550000, 508000, 1676000, 2082000];
+    const revProposals = decAmounts.map((amt, idx) =>
+      proposeAndAssertZeroLeakage(
+        'custody.revenue.record',
+        {
+          branch_id: branchId,
+          wallet_id: custodyWallet.wallet_id,
+          revenue_source_id: revSrc.revenue_source_id,
+          amount_piasters: amt,
+          operational_date: `2026-12-0${idx + 1}`,
+          payment_method: 'cash',
+          description: `إغلاق يومي 0${idx + 1}-12-2026`,
+        },
+        `تسجيل إيراد يوم 0${idx + 1}-12-2026`,
+      ),
+    );
+    const revTxIds: string[] = [];
+    for (const rp of revProposals) {
+      const done = approveAndExecuteProposal(db, {
+        proposalId: rp.proposal_id,
+        approverUserId: actorId,
+        approverPin: '1234',
+        deviceId,
+      });
+      revTxIds.push((done.execution_result as CustodyTransactionOutput).tx_id);
+    }
+
+    // 3. Transfer between safe & custody
+    const pXfer = proposeAndAssertZeroLeakage(
+      'custody.transfer.record',
+      {
+        branch_id: branchId,
+        from_wallet_id: safeWallet.wallet_id,
+        to_wallet_id: custodyWallet.wallet_id,
+        amount_piasters: 200000,
+        operational_date: '2026-12-05',
+        description: 'تغذية العهدة من الخزنة',
+      },
+      'تحويل 2,000 ج.م من الخزنة للعهدة',
+    );
+    approveAndExecuteProposal(db, {
+      proposalId: pXfer.proposal_id,
+      approverUserId: actorId,
+      approverPin: '1234',
+      deviceId,
+    });
+
+    // 4. All 4 custody.spend.record modes + advance.recover
+    const pExp = proposeAndAssertZeroLeakage(
+      'custody.spend.record',
+      {
+        branch_id: branchId,
+        wallet_id: custodyWallet.wallet_id,
+        spend_kind: 'expense',
+        target_account_id: 'acc_6010',
+        amount_piasters: 50000,
+        operational_date: '2026-12-05',
+        description: 'مصروف تشغيل من العهدة',
+      },
+      'مصروف تشغيل 500 ج.م',
+    );
+    approveAndExecuteProposal(db, {
+      proposalId: pExp.proposal_id,
+      approverUserId: actorId,
+      approverPin: '1234',
+      deviceId,
+    });
+
+    const pFa = proposeAndAssertZeroLeakage(
+      'custody.spend.record',
+      {
+        branch_id: branchId,
+        wallet_id: custodyWallet.wallet_id,
+        spend_kind: 'fixed_asset',
+        target_account_id: 'acc_1510',
+        asset_name: 'تجهيز مكتبي ثابت',
+        amount_piasters: 150000,
+        operational_date: '2026-12-05',
+        description: 'شراء أصل ثابت من العهدة',
+      },
+      'شراء أصل ثابت 1,500 ج.م',
+    );
+    const faTx = approveAndExecuteProposal(db, {
+      proposalId: pFa.proposal_id,
+      approverUserId: actorId,
+      approverPin: '1234',
+      deviceId,
+    }).execution_result as CustodyTransactionOutput;
+
+    const pSup = proposeAndAssertZeroLeakage(
+      'custody.spend.record',
+      {
+        branch_id: branchId,
+        wallet_id: custodyWallet.wallet_id,
+        spend_kind: 'supplier_payment',
+        supplier_id: 'sup_p13_1',
+        amount_piasters: 100000,
+        operational_date: '2026-12-05',
+        description: 'دفعة مورد من العهدة',
+      },
+      'سداد مورد 1,000 ج.م',
+    );
+    const supTx = approveAndExecuteProposal(db, {
+      proposalId: pSup.proposal_id,
+      approverUserId: actorId,
+      approverPin: '1234',
+      deviceId,
+    }).execution_result as CustodyTransactionOutput;
+
+    const pAdv = proposeAndAssertZeroLeakage(
+      'custody.spend.record',
+      {
+        branch_id: branchId,
+        wallet_id: custodyWallet.wallet_id,
+        spend_kind: 'employee_advance',
+        employee_name: 'موظف تجريبي',
+        amount_piasters: 30000,
+        operational_date: '2026-12-05',
+        description: 'سلفة موظف',
+      },
+      'سلفة موظف 300 ج.م',
+    );
+    approveAndExecuteProposal(db, {
+      proposalId: pAdv.proposal_id,
+      approverUserId: actorId,
+      approverPin: '1234',
+      deviceId,
+    });
+
+    const pRec = proposeAndAssertZeroLeakage(
+      'custody.advance.recover',
+      {
+        branch_id: branchId,
+        wallet_id: custodyWallet.wallet_id,
+        employee_name: 'موظف تجريبي',
+        amount_piasters: 30000,
+        operational_date: '2026-12-06',
+        description: 'استرداد سلفة موظف',
+      },
+      'استرداد سلفة 300 ج.م',
+    );
+    approveAndExecuteProposal(db, {
+      proposalId: pRec.proposal_id,
+      approverUserId: actorId,
+      approverPin: '1234',
+      deviceId,
+    });
+
+    // 5. Reversal-only cancellations through proposal gate (normal + supplier_payment + fixed_asset)
+    for (const txId of [revTxIds[0]!, supTx.tx_id, faTx.tx_id]) {
+      const pCan = proposeAndAssertZeroLeakage(
+        'custody.transaction.cancel',
+        { tx_id: txId, cancel_reason: 'إلغاء عبر مقترح NexPilot' },
+        `إلغاء حركة ${txId}`,
+      );
+      const canDone = approveAndExecuteProposal(db, {
+        proposalId: pCan.proposal_id,
+        approverUserId: actorId,
+        approverPin: '1234',
+        deviceId,
+      });
+      expect((canDone.execution_result as CustodyTransactionOutput).docstatus).toBe(2);
+    }
+
+    // 6. Owner creates dry-run proposals for accounting.openingBalance.set & custody.ownerFinancing.record (NO PIN in payload)
+    const pOb = proposeAndAssertZeroLeakage(
+      'accounting.openingBalance.set',
+      {
+        branch_id: branchId,
+        account_id: 'acc_1020',
+        amount_piasters: 500000,
+        as_of_date: '2026-12-01',
+        description: 'رصيد افتتاحي عبر NexPilot',
+      },
+      'ضبط رصيد افتتاحي للخزنة 5,000 ج.م',
+    );
+    const obExec = approveAndExecuteProposal(db, {
+      proposalId: pOb.proposal_id,
+      approverUserId: actorId,
+      approverPin: '1234',
+      deviceId,
+    });
+    expect(obExec.status).toBe('executed');
+
+    const pOfin = proposeAndAssertZeroLeakage(
+      'custody.ownerFinancing.record',
+      {
+        branch_id: branchId,
+        wallet_id: custodyWallet.wallet_id,
+        direction: 'in',
+        amount_piasters: 400000,
+        operational_date: '2026-12-06',
+        description: 'تمويل مالك عبر NexPilot',
+      },
+      'ضخ تمويل مالك 4,000 ج.م',
+    );
+    const ofinExec = approveAndExecuteProposal(db, {
+      proposalId: pOfin.proposal_id,
+      approverUserId: actorId,
+      approverPin: '1234',
+      deviceId,
+    });
+    expect(ofinExec.status).toBe('executed');
+    expect(sumTrialBalanceVariance(db)).toBe(0);
+
+    // Confirm zero plaintext PIN ever persisted in settings, audit_logs, or event_outbox
+    const ofinSetting = db
+      .prepare('SELECT value_json FROM settings WHERE key = ?')
+      .get(`nexpilot_proposal:${pOfin.proposal_id}`) as { value_json: string };
+    expect(ofinSetting.value_json).not.toContain('1234');
+    expect(ofinSetting.value_json).not.toContain('"owner_pin"');
+    const pinAuditHit = db
+      .prepare("SELECT COUNT(*) AS c FROM audit_logs WHERE after_json LIKE '%\"owner_pin\"%' OR after_json LIKE '%\"approver_pin\"%' OR after_json LIKE '%\"pin_code\"%'")
+      .get() as { c: number };
+    expect(Number(pinAuditHit.c)).toBe(0);
+    const pinOutboxHit = db
+      .prepare("SELECT COUNT(*) AS c FROM event_outbox WHERE payload_json LIKE '%\"owner_pin\"%' OR payload_json LIKE '%\"approver_pin\"%'")
+      .get() as { c: number };
+    expect(Number(pinOutboxHit.c)).toBe(0);
+
+    // P1-1 regression: passing plaintext PIN inside proposal payload must fail closed
+    expect(() =>
+      createDryRunProposal(db, {
+        branchId,
+        actionName: 'custody.ownerFinancing.record',
+        payload: {
+          branch_id: branchId,
+          wallet_id: custodyWallet.wallet_id,
+          direction: 'in',
+          amount_piasters: 50000,
+          operational_date: '2026-12-06',
+          description: 'محاولة تمرير PIN في المقترح',
+          owner_pin: '1234',
+        },
+        proposedByAgentId: 'opencode',
+        summaryAr: 'محاولة مرفوضة لتمرير PIN',
+        actorType: 'user',
+        actorId,
+        deviceId,
+      }),
+    ).toThrow(/OWNER_PIN_REQUIRED/);
+
+    // 7. Flexible Owner Delegation Double-Lock (HTTP + ProposalGate)
+    const pForAcc = proposeAndAssertZeroLeakage(
+      'custody.revenue.record',
+      {
+        branch_id: branchId,
+        wallet_id: custodyWallet.wallet_id,
+        revenue_source_id: revSrc.revenue_source_id,
+        amount_piasters: 120000,
+        operational_date: '2026-12-07',
+        payment_method: 'cash',
+        description: 'إيراد لاختبار التفويض المرن',
+      },
+      'إيراد 1,200 ج.م لاختبار التفويض',
+    );
+
+    // Login as accountant over HTTP
+    const accLoginRes = await fetch(`${server.url}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_id: accountantId, pin_code: '7788', device_id: deviceId }),
+    });
+    expect(accLoginRes.status).toBe(200);
+    const accCookie = accLoginRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+    const accHeaders = { Cookie: accCookie, 'Content-Type': 'application/json' };
+
+    // Before delegation: accountant denied on ProposalGate AND HTTP
+    expect(() =>
+      approveAndExecuteProposal(db, {
+        proposalId: pForAcc.proposal_id,
+        approverUserId: accountantId,
+        approverPin: '7788',
+        deviceId,
+      }),
+    ).toThrow(/APPROVER_ROLE_FORBIDDEN/);
+    const deniedHttpBefore = await fetch(`${server.url}/api/proposals/approve`, {
+      method: 'POST',
+      headers: accHeaders,
+      body: JSON.stringify({
+        proposal_id: pForAcc.proposal_id,
+        approver_user_id: accountantId,
+        approver_pin: '7788',
+      }),
+    });
+    expect(deniedHttpBefore.status).toBe(403);
+
+    // Owner delegates nexpilot.proposal.approve + erp.payment.entry ONLY
+    executeRegisteredAction(
+      'core.permission.grant',
+      { user_id: accountantId, permission_code: 'nexpilot.proposal.approve', notes: 'تجربة تفويض' },
+      { ...ownerCtx, idempotencyKey: 'p14_t13_del_prop' },
+    );
+    executeRegisteredAction(
+      'core.permission.grant',
+      { user_id: accountantId, permission_code: 'erp.payment.entry', notes: 'تجربة تفويض' },
+      { ...ownerCtx, idempotencyKey: 'p14_t13_del_pay' },
+    );
+
+    // Accountant appears in bootstrap.proposal_approver_user_ids and can approve custody.revenue.record with own PIN
+    const bootRes = await fetch(`${server.url}/api/bootstrap?branch_id=${branchId}`, { headers: accHeaders });
+    const bootJson = (await bootRes.json()) as { data?: { proposal_approver_user_ids?: string[] } };
+    expect(bootJson.data?.proposal_approver_user_ids).toContain(accountantId);
+
+    const accApprovedRev = await fetch(`${server.url}/api/proposals/approve`, {
+      method: 'POST',
+      headers: accHeaders,
+      body: JSON.stringify({
+        proposal_id: pForAcc.proposal_id,
+        approver_user_id: accountantId,
+        approver_pin: '7788',
+      }),
+    });
+    expect(accApprovedRev.status).toBe(200);
+    const revDoneJson = (await accApprovedRev.json()) as { proposal: { decided_by_user_id: string } };
+    expect(revDoneJson.proposal.decided_by_user_id).toBe(accountantId);
+
+    // Double-lock: accountant STILL DENIED on openingBalance.set & ownerFinancing.record!
+    expect(() =>
+      createDryRunProposal(db, {
+        branchId,
+        actionName: 'accounting.openingBalance.set',
+        payload: {
+          branch_id: branchId,
+          account_id: 'acc_1020',
+          amount_piasters: 100000,
+          as_of_date: '2026-12-08',
+        },
+        proposedByAgentId: 'opencode',
+        summaryAr: 'محاولة بدون تفويض رصيد افتتاحي',
+        actorType: 'user',
+        actorId: accountantId,
+        deviceId,
+      }),
+    ).toThrow(/OWNER_PIN_REQUIRED|RBAC_DENIED/);
+
+    expect(() =>
+      createDryRunProposal(db, {
+        branchId,
+        actionName: 'custody.ownerFinancing.record',
+        payload: {
+          branch_id: branchId,
+          wallet_id: custodyWallet.wallet_id,
+          direction: 'in',
+          amount_piasters: 100000,
+          operational_date: '2026-12-08',
+          description: 'محاولة بدون تفويض تمويل',
+        },
+        proposedByAgentId: 'opencode',
+        summaryAr: 'محاولة بدون تفويض تمويل مالك',
+        actorType: 'user',
+        actorId: accountantId,
+        deviceId,
+      }),
+    ).toThrow(/OWNER_PIN_REQUIRED|RBAC_DENIED/);
+
+    // Owner ALSO grants read_and_propose + erp.opening.balance + erp.owner.financing -> accountant succeeds with own PIN ('7788')
+    executeRegisteredAction(
+      'nexpilot.policy.setUserAccess',
+      { user_id: accountantId, access_level: 'read_and_propose' },
+      { ...ownerCtx, idempotencyKey: 'p14_t13_pol_acc' },
+    );
+    executeRegisteredAction(
+      'core.permission.grant',
+      { user_id: accountantId, permission_code: 'erp.opening.balance', notes: 'تفويض أرصدة' },
+      { ...ownerCtx, idempotencyKey: 'p14_t13_del_ob' },
+    );
+    executeRegisteredAction(
+      'core.permission.grant',
+      { user_id: accountantId, permission_code: 'erp.owner.financing', notes: 'تفويض تمويل' },
+      { ...ownerCtx, idempotencyKey: 'p14_t13_del_of' },
+    );
+
+    const pAccOb = proposeAndAssertZeroLeakage(
+      'accounting.openingBalance.set',
+      {
+        branch_id: branchId,
+        account_id: 'acc_1020',
+        amount_piasters: 75000,
+        as_of_date: '2026-12-08',
+        description: 'رصيد افتتاحي من محاسب مفوض',
+      },
+      'رصيد افتتاحي مفوض',
+      accountantId,
+    );
+    const accObDone = approveAndExecuteProposal(db, {
+      proposalId: pAccOb.proposal_id,
+      approverUserId: accountantId,
+      approverPin: '7788',
+      deviceId,
+    });
+    expect(accObDone.decided_by_user_id).toBe(accountantId);
+
+    const pAccOf = proposeAndAssertZeroLeakage(
+      'custody.ownerFinancing.record',
+      {
+        branch_id: branchId,
+        wallet_id: custodyWallet.wallet_id,
+        direction: 'in',
+        amount_piasters: 60000,
+        operational_date: '2026-12-08',
+        description: 'تمويل مالك من محاسب مفوض',
+      },
+      'تمويل مالك مفوض',
+      accountantId,
+    );
+    const accOfDone = approveAndExecuteProposal(db, {
+      proposalId: pAccOf.proposal_id,
+      approverUserId: accountantId,
+      approverPin: '7788',
+      deviceId,
+    });
+    expect(accOfDone.decided_by_user_id).toBe(accountantId);
+
+    // Delegated user can also propose & approve custody.wallet.create with non-zero opening balance using own PIN
+    const pAccWalOb = proposeAndAssertZeroLeakage(
+      'custody.wallet.create',
+      {
+        branch_id: branchId,
+        name: 'عهدة افتتاحية من محاسب مفوض',
+        wallet_kind: 'personal_custody',
+        allow_negative: true,
+        opening_balance_piasters: -25000,
+        opening_date: '2026-12-08',
+      },
+      'إنشاء عهدة برصيد افتتاحي مفوض',
+      accountantId,
+    );
+    const accWalDone = approveAndExecuteProposal(db, {
+      proposalId: pAccWalOb.proposal_id,
+      approverUserId: accountantId,
+      approverPin: '7788',
+      deviceId,
+    });
+    expect((accWalDone.execution_result as CustodyWalletOutput).balance_piasters).toBe(-25000);
+    expect(sumTrialBalanceVariance(db)).toBe(0);
+
+    // P1-2 regression: cross-branch delegated non-owner denied on both approveAndExecuteProposal & rejectProposal
+    db.prepare(
+      `INSERT INTO branches (id, organization_id, code, name, is_active, is_local_server, created_at)
+       VALUES ('branch_br2_t13', 'org_default', 'BR2T13', 'فرع ثاني للاختبار', 1, 0, '2026-12-01T00:00:00Z')`,
+    ).run();
+    const otherBranchWallet = executeRegisteredAction(
+      'custody.wallet.create',
+      { branch_id: 'branch_br2_t13', name: 'عهدة فرع 2', wallet_kind: 'personal_custody', allow_negative: true },
+      { ...ownerCtx, branchId: 'branch_br2_t13', idempotencyKey: 'p14_t13_br2_wal' },
+    ).data as CustodyWalletOutput;
+    const otherBranchSrc = executeRegisteredAction(
+      'custody.revenueSource.create',
+      { branch_id: 'branch_br2_t13', name: 'مصدر فرع 2', source_kind: 'tickets' },
+      { ...ownerCtx, branchId: 'branch_br2_t13', idempotencyKey: 'p14_t13_br2_src' },
+    ).data as CustodyRevenueSourceOutput;
+    const pOtherBranch = createDryRunProposal(db, {
+      branchId: 'branch_br2_t13',
+      actionName: 'custody.revenue.record',
+      payload: {
+        branch_id: 'branch_br2_t13',
+        wallet_id: otherBranchWallet.wallet_id,
+        revenue_source_id: otherBranchSrc.revenue_source_id,
+        amount_piasters: 15000,
+        operational_date: '2026-12-08',
+        payment_method: 'cash',
+        description: 'إيراد فرع 2',
+      },
+      proposedByAgentId: 'opencode',
+      summaryAr: 'إيراد فرع آخر',
+      actorType: 'user',
+      actorId,
+      deviceId,
+    });
+    expect(() =>
+      approveAndExecuteProposal(db, {
+        proposalId: pOtherBranch.proposal_id,
+        approverUserId: accountantId,
+        approverPin: '7788',
+        deviceId,
+      }),
+    ).toThrow(/CROSS_BRANCH_DENIED/);
+    expect(() =>
+      rejectProposal(db, {
+        proposalId: pOtherBranch.proposal_id,
+        reviewerUserId: accountantId,
+        reason: 'محاولة رفض عبر فرع آخر',
+        deviceId,
+      }),
+    ).toThrow(/CROSS_BRANCH_DENIED/);
+
+    // HTTP GET /api/proposals succeeds while delegated, POST /api/proposals/reject works
+    const accListRes = await fetch(`${server.url}/api/proposals?branch_id=${branchId}`, { headers: accHeaders });
+    expect(accListRes.status).toBe(200);
+    const pToReject = proposeAndAssertZeroLeakage(
+      'custody.revenue.record',
+      {
+        branch_id: branchId,
+        wallet_id: custodyWallet.wallet_id,
+        revenue_source_id: revSrc.revenue_source_id,
+        amount_piasters: 5000,
+        operational_date: '2026-12-08',
+        payment_method: 'cash',
+        description: 'للرفض عبر HTTP',
+      },
+      'مقترح للرفض',
+    );
+    const accRejectRes = await fetch(`${server.url}/api/proposals/reject`, {
+      method: 'POST',
+      headers: accHeaders,
+      body: JSON.stringify({ proposal_id: pToReject.proposal_id, reason: 'رفض من محاسب مفوض' }),
+    });
+    expect(accRejectRes.status).toBe(200);
+
+    // Revoking nexpilot.proposal.approve blocks accountant immediately again
+    executeRegisteredAction(
+      'core.permission.revoke',
+      { user_id: accountantId, permission_code: 'nexpilot.proposal.approve', notes: 'سحب تفويض' },
+      { ...ownerCtx, idempotencyKey: 'p14_t13_rev_prop' },
+    );
+    const pAfterRevoke = proposeAndAssertZeroLeakage(
+      'custody.revenue.record',
+      {
+        branch_id: branchId,
+        wallet_id: custodyWallet.wallet_id,
+        revenue_source_id: revSrc.revenue_source_id,
+        amount_piasters: 10000,
+        operational_date: '2026-12-09',
+        payment_method: 'cash',
+        description: 'بعد السحب',
+      },
+      'بعد سحب التفويض',
+    );
+    expect(() =>
+      approveAndExecuteProposal(db, {
+        proposalId: pAfterRevoke.proposal_id,
+        approverUserId: accountantId,
+        approverPin: '7788',
+        deviceId,
+      }),
+    ).toThrow(/APPROVER_ROLE_FORBIDDEN/);
+
+    // 8. External MCP & unattributed ai_agent remain strictly blocked on openingBalance.set & ownerFinancing.record
+    const mcpAuth: McpTokenAuthResult = { authorized: true, source: 'static', allBranches: true };
+    for (const blockedAction of ['accounting.openingBalance.set', 'custody.ownerFinancing.record']) {
+      const mcpBlocked = handleMcpJsonRpcRequest(
+        {
+          jsonrpc: '2.0',
+          id: 99,
+          method: 'tools/call',
+          params: {
+            name: 'nexpilot.proposal.create',
+            arguments: { branch_id: branchId, action_name: blockedAction, payload: {} },
+          },
+        },
+        { db, auth: mcpAuth },
+      );
+      expect(mcpBlocked?.error?.code).toBe(-32003);
+    }
+
+    expect(() =>
+      createDryRunProposal(db, {
+        branchId,
+        actionName: 'custody.ownerFinancing.record',
+        payload: {
+          branch_id: branchId,
+          wallet_id: custodyWallet.wallet_id,
+          direction: 'in',
+          amount_piasters: 5000,
+          operational_date: '2026-12-09',
+          description: 'unattributed ai',
+        },
+        proposedByAgentId: 'external_ai',
+        summaryAr: 'محاولة غير منسوبة',
+        actorType: 'ai_agent',
+        actorId: undefined,
+        deviceId,
+      }),
+    ).toThrow(/OWNER_PIN_REQUIRED|RBAC_DENIED/);
   });
 });

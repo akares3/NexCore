@@ -14,6 +14,7 @@ export function ManagerPinModal(props: {
   title: string;
   description: string;
   users: AuthUser[];
+  extraAllowedUserIds?: readonly string[];
   requireReason?: boolean;
   defaultReason?: string;
   extraContent?: ReactNode;
@@ -22,7 +23,10 @@ export function ManagerPinModal(props: {
   onConfirm: (approval: ManagerPinApproval) => void | Promise<void>;
 }): JSX.Element | null {
   const approvers = props.users.filter(
-    (u) => u.role_code === 'owner' || u.role_code === 'manager',
+    (u) =>
+      u.role_code === 'owner' ||
+      u.role_code === 'manager' ||
+      (props.extraAllowedUserIds?.includes(u.id) ?? false),
   );
   const defaultApproverId = approvers[0]?.id ?? props.users[0]?.id ?? '';
 

@@ -85,7 +85,10 @@ export interface Phase13CapabilityMeta {
     | 'erp.payment.entry'
     | 'erp.coa.manage'
     | 'erp.fiscal.manage'
-    | 'erp.period.reopen';
+    | 'erp.period.reopen'
+    | 'nexpilot.proposal.approve'
+    | 'erp.opening.balance'
+    | 'erp.owner.financing';
   ar: string;
   en: string;
 }
@@ -98,4 +101,7 @@ export const PHASE13_CAPABILITY_ITEMS: readonly Phase13CapabilityMeta[] = [
   { code: 'erp.coa.manage', ar: 'الشجرة والتكلفة', en: 'COA & Cost Centers' },
   { code: 'erp.fiscal.manage', ar: 'السنوات والإقفال', en: 'Fiscal & Closing' },
   { code: 'erp.period.reopen', ar: 'إعادة فتح فترة', en: 'Reopen Period' },
+  { code: 'nexpilot.proposal.approve', ar: 'اعتماد مقترحات NexPilot', en: 'Approve NexPilot Proposals' },
+  { code: 'erp.opening.balance', ar: 'الأرصدة الافتتاحية', en: 'Opening Balances' },
+  { code: 'erp.owner.financing', ar: 'تمويل المالك (2050)', en: 'Owner Financing (2050)' },
 ] as const;

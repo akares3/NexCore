@@ -669,6 +669,7 @@ export interface BootstrapData {
   active_preset: VerticalPreset;
   transfers: StockTransferRecord[];
   proposals: ProposalRecord[];
+  proposal_approver_user_ids?: string[];
   setup_progress: SetupProgress;
   catalog?: CatalogPluginItem[];
   license_status?: LicenseStatusSnapshot;

@@ -2154,6 +2154,7 @@ export function PilotPage(props: {
         title={tx('اعتماد تنفيذ المقترح', 'Approve Proposal Execution')}
         description={approvingProposal?.summary_ar ?? tx('أدخل رمز PIN للمتابعة', 'Enter Owner PIN to continue')}
         users={props.bootstrap.users}
+        extraAllowedUserIds={props.bootstrap.proposal_approver_user_ids}
         requireReason={false}
         busy={proposalBusy}
         onCancel={() => setApprovingProposal(null)}

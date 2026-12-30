@@ -10,6 +10,7 @@ export {
   assertOwnerOrDelegatedCapability,
   defineAction,
   executeRegisteredAction,
+  hasDelegatedCapability,
   isActionVisibleForBranch,
   listRegisteredActions,
   registerActionPluginGuard,
